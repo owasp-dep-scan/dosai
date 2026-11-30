@@ -47,7 +47,7 @@ internal static partial class PathSegments
     ///     dotnet root and as NuGet package ids, so the same rule applies.
     /// </summary>
     public static bool IsSafeFrameworkName(string? value) =>
-        IsSafeSegment(value) && PackageIdCharacters().IsMatch(value);
+        IsSafeSegment(value) && PackageIdCharacters().IsMatch(value!);
 
     /// <summary>
     ///     True when <paramref name="value" /> is a safe segment and parses as a NuGet version:
@@ -55,7 +55,7 @@ internal static partial class PathSegments
     ///     Runtimeconfig framework versions become folder names under a shared framework.
     /// </summary>
     public static bool IsSafeNuGetVersion(string? value) =>
-        IsSafeSegment(value) && NuGetVersionCharacters().IsMatch(value);
+        IsSafeSegment(value) && NuGetVersionCharacters().IsMatch(value!);
 
     /// <summary>NuGet package id characters (the shared-framework names are ids of their reference packs).</summary>
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant)]

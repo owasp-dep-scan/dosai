@@ -2770,6 +2770,16 @@ public static class Dosai
         }
     }
 
+    // Bound for hostile trees: a generated file full of broken call sites must not turn into
+    // an unbounded unresolved-edge list; real unbuilt projects stay far below this. The cap
+    // counts distinct call sites (line, column, cleaned name), so every caller of a counted
+    // site still gets its row, and a file of member initializers under several constructors
+    // cannot exhaust it with (site, caller) keys. A site past the cap is kept when its
+    // namespace qualification resolves to a package the slice's resolver knows: hiding a
+    // package call is what a padding attack is for, and one site per resolved purl keeps the
+    // output linear in file size.
+    private const int MaxUnresolvedCallsPerFileSize = 512;
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -2783,6 +2793,8 @@ public static class Dosai
         public int AbandonedDispatchSites { get; set; }
         public string? FirstAbandonedDispatch { get; set; }
         public int DroppedInitializerCalls { get; set; }
+        public string? RelativePath { get; set; }
+        public int DroppedUnresolvedSites { get; set; }
     }
 
     private static Method CreateMethodFromSymbol(
@@ -3906,7 +3918,7 @@ public static class Dosai
             // method calls / object creation / property access / event assignment
             if (model is not null)
             {
-                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], allMethodCalls, sourceFilePath, fileName, relativePath, renderCache);
+                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
                 var operationNodes = csRoot is not null
                     // A primary constructor's base-type arguments (`class D(int x) : B(x)`) are its
                     // constructor initializer.
@@ -3931,6 +3943,8 @@ public static class Dosai
                 symbols.AbandonedDispatchSites = walker.AbandonedDispatchSites;
                 symbols.DroppedInitializerCalls = walker.DroppedInitializerCalls;
                 symbols.FirstAbandonedDispatch = walker.FirstAbandonedDispatch;
+                symbols.RelativePath = relativePath;
+                symbols.DroppedUnresolvedSites = walker.DroppedUnresolvedSites;
             }
 
             return symbols;
@@ -3945,6 +3959,9 @@ public static class Dosai
 
         var abandonedDispatchSites = 0;
         var droppedInitializerCalls = 0;
+        var droppedUnresolvedSites = 0;
+        var filesAtUnresolvedCallCap = 0;
+        var firstFilesAtUnresolvedCallCap = new List<string>();
         string? firstAbandonedDispatch = null;
         foreach (var fileResult in fileSymbols)
         {
@@ -3964,12 +3981,27 @@ public static class Dosai
             abandonedDispatchSites += fileResult.AbandonedDispatchSites;
             firstAbandonedDispatch ??= fileResult.FirstAbandonedDispatch;
             droppedInitializerCalls += fileResult.DroppedInitializerCalls;
+            if (fileResult.DroppedUnresolvedSites > 0)
+            {
+                filesAtUnresolvedCallCap++;
+                droppedUnresolvedSites += fileResult.DroppedUnresolvedSites;
+                if (firstFilesAtUnresolvedCallCap.Count < 3 && fileResult.RelativePath is { } capFile)
+                {
+                    firstFilesAtUnresolvedCallCap.Add(capFile);
+                }
+            }
         }
 
         if (droppedInitializerCalls > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
                 $"{droppedInitializerCalls} call site(s) in Visual Basic field and property initializers (As New clauses included) were not recorded: initializer-call attribution covers C# only (shared and per-constructor initializers are a follow-up)."));
+        }
+
+        if (filesAtUnresolvedCallCap > 0)
+        {
+            mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); call sites whose namespace qualification resolves to a known package were kept, so package reachability survives padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
@@ -4405,12 +4437,17 @@ public static class Dosai
         return string.Empty;
     }
 
-    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache) : DataFlowAnalyzer.DepthBoundedOperationWalker
+    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
-        // Bound for hostile trees: a generated file full of broken call sites must not turn
-        // into an unbounded unresolved-edge list; real unbuilt projects stay far below this.
-        private const int MaxUnresolvedCallsPerFile = 512;
-        private readonly HashSet<string> unresolvedCallKeys = new(StringComparer.Ordinal);
+        // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
+        private readonly HashSet<string> capCountedSites = new(StringComparer.Ordinal);
+        private readonly HashSet<string> keptPackageSiteKeys = new(StringComparer.Ordinal);
+        private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
+        private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
+        private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
+
+        /// <summary>Distinct call sites the per-file cap dropped, for the merge-time diagnostic.</summary>
+        public int DroppedUnresolvedSites => droppedSiteKeys.Count;
 
         // Roots overlap: every block, initializer and (VB) statement is handed to this walker,
         // and each nested one is already inside its parent's operation tree, which recorded a
@@ -4620,12 +4657,40 @@ public static class Dosai
                 ObjectCreationExpressionSyntax created => created.ArgumentList?.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList() ?? [],
                 _ => []
             };
+            // The site key counts callers, not rows: one entry per (line, column, cleaned
+            // name), and every caller of an admitted site still gets its row.
+            var siteKey = $"{location.Line}:{location.Character}:{cleanName}";
+            if (!capCountedSites.Contains(siteKey) && !keptPackageSiteKeys.Contains(siteKey))
+            {
+                if (capCountedSites.Count >= MaxUnresolvedCallsPerFileSize)
+                {
+                    // Past the cap, only a site whose explicit namespace qualification resolves
+                    // to a package the slice's resolver knows is kept, the first per resolved
+                    // purl per file: declaring packages is not free to an attacker, and the
+                    // bound keeps the output linear in file size.
+                    var purl = namespaceGuess is null
+                        ? null
+                        : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
+                    if (purl is null || !keptPackagePurls.Add(purl))
+                    {
+                        droppedSiteKeys.Add(siteKey);
+                        return;
+                    }
+                    keptPackageSiteKeys.Add(siteKey);
+                }
+                else
+                {
+                    capCountedSites.Add(siteKey);
+                }
+            }
+
             foreach (var callerSymbol in callers)
             {
                 var sourceId = renderCache.Signature(callerSymbol);
-                // The owner joins the key: several constructors of one class each keep their
-                // row (the line:column:name key alone suppressed the second and later).
-                if (!unresolvedCallKeys.Add($"{location.Line}:{location.Character}:{cleanName}:{sourceId}"))
+                // A repeated visit of an admitted site records only the callers that have no
+                // row yet: roots overlap, and the same site is handed to the walker once per
+                // enclosing block.
+                if (!recordedSiteCallers.Add((siteKey, sourceId)))
                 {
                     continue;
                 }

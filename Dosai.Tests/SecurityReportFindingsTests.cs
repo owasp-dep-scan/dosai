@@ -60,6 +60,41 @@ public class SecurityReportFindingsTests
     }
 
     [Fact]
+    public void UnresolvedCallCap_SliceIsIdenticalAtWorkerCountsOneAndFour()
+    {
+        using var root = new TemporaryDirectory();
+        File.WriteAllText(Path.Combine(root.Path, "App.csproj"), NewtonsoftProject);
+        File.WriteAllText(Path.Combine(root.Path, "Padded.cs"), PaddedFile(600));
+
+        var one = WithoutTimestamp(JsonSerializer.Serialize(WithSymbolAnalysisWorkers(1, () => Dosai.GetMethodsSlice(root.Path))));
+        var four = WithoutTimestamp(JsonSerializer.Serialize(WithSymbolAnalysisWorkers(4, () => Dosai.GetMethodsSlice(root.Path))));
+
+        Assert.Equal(one, four);
+    }
+
+    /// <summary>The serialized slice with the per-run timestamp masked: it is the one property that is supposed to differ between runs.</summary>
+    private static string WithoutTimestamp(string serialized)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(serialized, "\"GeneratedAt\":\"[^\"]*\"");
+        return match.Success ? serialized[..match.Index] + "\"GeneratedAt\":\"<run>\"" + serialized[(match.Index + match.Length)..] : serialized;
+    }
+
+    /// <summary>Runs <paramref name="scan" /> with the symbol-analysis worker count pinned.</summary>
+    private static T WithSymbolAnalysisWorkers<T>(int workers, Func<T> scan)
+    {
+        var previous = Depscan.Dosai.MaxSymbolAnalysisWorkers;
+        try
+        {
+            Depscan.Dosai.MaxSymbolAnalysisWorkers = workers;
+            return scan();
+        }
+        finally
+        {
+            Depscan.Dosai.MaxSymbolAnalysisWorkers = previous;
+        }
+    }
+
+    [Fact]
     public void UnresolvedCallCap_MemberInitializersFannedOutOverConstructors_DoNotExhaustTheCapEarly()
     {
         // 130 initializer call sites under 4 constructors were 520 keys: the cap counted callers,
