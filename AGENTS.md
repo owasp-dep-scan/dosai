@@ -335,6 +335,24 @@ dotnet test ./Dosai.sln
   subdirectories fell back to the latest-modern-net set. A single-file root reads its project
   context from the file's directory (`TargetFrameworkDetection.ProjectContextRoot`), for the
   parse options, the implicit-usings decision and the reported target frameworks alike.
+- Read tree files only through `SafeFileRead.OpenRead` (its `TryReadAllText`, `TryReadAllLines`
+  and `TryReadAllBytes` helpers included): one open that refuses special files, caps the read at
+  the stat size, and, under a confinement scope, proves the opened handle names a location inside
+  the root (Linux `/proc/self/fd`, Windows `GetFinalPathNameByHandleW`, macOS a component walk
+  with `O_NOFOLLOW`). Reads of SDK packs, shared runtimes, and Dosai's own files are not tree
+  content and keep raw streams; `ConfinedReadGuardTests` fails on a new raw read outside its
+  allowlist.
+- A value from tree content becomes one path segment of a machine location only through
+  `PathSegments.IsSafeSegment` (`IsSafeFrameworkName`, `IsSafeNuGetVersion` for the typed
+  shapes; multi-segment values are split first), and an in-tree package folder is compared
+  physically: every assembly read from one must resolve back into the physically resolved
+  folder. Name the refused value in a diagnostic, once per distinct value per root, and never
+  name the resolved outside location.
+- A regex over tree content uses `RegexOptions.NonBacktracking`; `RegexLinearTimeTests` reflects
+  over every static Regex member and scans the sources for new static calls. The allowlist holds
+  user-supplied `--patterns` regexes, the bounded ReDoS detector, the `dotnet --list-runtimes`
+  output parse, and the lookaround splitters that only ever see one identifier or one rendered
+  display string.
 - Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
   (methods, dataflows and crypto all do), never from `typeof(object).Assembly.Location` or
   `TRUSTED_PLATFORM_ASSEMBLIES` directly: a self-contained single-file Dosai has neither
