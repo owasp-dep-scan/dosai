@@ -1,0 +1,116 @@
+Dosai.Tests/SafeFileReadConfinementProbeTests.cs
+  s_3c9d2cf4cc7896::t_061b3128b4d834 119,121-125,139-140
+Dosai/BuildPreparation.cs
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 88-89
+Dosai/SafeFileRead.cs
+  s_3c9d2cf4cc7896::t_6abb95375e0b11 3
+  s_3c9d2cf4cc7896::t_5617ef8636542e 164-167
+  s_3c9d2cf4cc7896::t_2af18416bad599 394-396,405,407,411,417-423
+  s_3c9d2cf4cc7896::t_a39b5641dadd1a 358-359,364
+  s_3c9d2cf4cc7896::t_00153b2b24c55a 126-137,151-154,157,173-198,201-206,208-224,228-239
+  s_3c9d2cf4cc7896::t_9cfcba4d8a5cfd 161
+  s_3c9d2cf4cc7896::t_c505006b87b353 199-200,207,225-227
+  s_3c9d2cf4cc7896::t_d93a06b90d78b5 1
+  s_3c9d2cf4cc7896::t_6a378d732c0159 76-81
+  s_3c9d2cf4cc7896::t_56614423130c97 141-150,159,240-314
+  s_3c9d2cf4cc7896::t_cbbbbebfb1aa88 330
+  s_3c9d2cf4cc7896::t_80d12575da10a3 391,404,406,415-416,424-433,437,450-459
+  s_3c9d2cf4cc7896::t_a3a6aed9b1ecfc 397-399,401-402
+  s_3c9d2cf4cc7896::t_60d5123bcbbaa8 841-851
+  s_3c9d2cf4cc7896::t_ababaa6859863b 10,16-17,32-39,48-75,82-89,101-125,138-140,155-156,158,160,162-163,168-172,315-329,331-357,360-363,365-375,408,513,526-527
+  s_3c9d2cf4cc7896::t_443916f0073949 92,96
+  s_3c9d2cf4cc7896::t_a4124d8da75f91 90-91,93-95,97-100
+  s_3c9d2cf4cc7896::t_7fee9b466b4125 564-598
+  s_3c9d2cf4cc7896::t_6db8ef668b1d74 2,4
+  s_3c9d2cf4cc7896::t_dfcecb245343da 376-380,385-388,390,393,400,403,409-410,412-414,434-436,460,463,473-474,479-488,492-512,514,517,521-525
+  s_3c9d2cf4cc7896::t_d144c467e7ad39 381-384,461-462,464-472,475-478,515-516,518-519
+  s_3c9d2cf4cc7896::t_9a37e203dcecb5 389,392,489-491,520
+  s_3c9d2cf4cc7896::t_a01650e50bc8c0 438-449
+  s_3c9d2cf4cc7896::t_516932fefd0d48 528
+Dosai/DataFlowAssembly.cs
+  s_3c9d2cf4cc7896::t_a32d2a147366a5 4546-4547,4550,4555-4557
+  s_3c9d2cf4cc7896::t_6bcdcf078f0a03 233,3856,4553-4554
+Dosai/CryptoAnalysis.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 1667
+Dosai/NuGetRestoreCache.cs
+  s_3c9d2cf4cc7896::t_ea350705f1a703 99-101,191,560-561
+  s_3c9d2cf4cc7896::t_b57eb65428617f 562
+Dosai/ReportReuse.cs
+  s_3c9d2cf4cc7896::t_c0d71971800796 205-206
+Dosai/Frameworks/FrameworkDetection.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 149
+Dosai/Dosai.cs
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 2917
+  s_3c9d2cf4cc7896::t_6d36a925877c82 1947-1960,1965
+  s_3c9d2cf4cc7896::t_4172f76f087c92 95-96,1036-1037,1634-1636,2511
+Dosai/Frameworks/SecurityAnalyzer.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 585,589,593
+Dosai/RazorBuilds.cs
+  s_3c9d2cf4cc7896::t_6bcdcf078f0a03 102,163
+Dosai/GlobalUsings.cs
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 713
+Dosai/Frameworks/Providers/RazorBlazorProvider.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 28
+Dosai/TargetFrameworkDetection.cs
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 206
+Dosai/PackageUrlResolver.cs
+  s_3c9d2cf4cc7896::t_c0d71971800796 539,701,771,838,932,972
+Dosai/DependencyAssemblies.cs
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 183
+  s_3c9d2cf4cc7896::t_c0ef6bb60878c5 195
+Dosai/Frameworks/Providers/LegacyDotNetWebProvider.cs
+  s_3c9d2cf4cc7896::t_c0d71971800796 380-382
+Dosai/AssemblyCopies.cs
+  s_3c9d2cf4cc7896::t_6bcdcf078f0a03 295-297,357,489
+Dosai/CommandLine.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 540,559-560,579
+  s_3c9d2cf4cc7896::t_034235e1064c06 612-615
+  s_3c9d2cf4cc7896::t_6d36a925877c82 728
+Dosai.Tests/McpConfinementTests.cs
+  s_3c9d2cf4cc7896::t_280d315b54a494 254-334
+Dosai/AssemblyCallGraphAnalyzer.cs
+  s_3c9d2cf4cc7896::t_6bcdcf078f0a03 86
+Dosai/DataFlow.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 828,1719-1720,1787-1789
+Dosai/Frameworks/Providers/MlRuntimeProvider.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 245
+  s_3c9d2cf4cc7896::t_295a3dd074dc9e 155
+Dosai/CompilationReferenceSet.cs
+  s_3c9d2cf4cc7896::t_5793842907d155 352-353,400-402,425,432-433,437,449
+  s_3c9d2cf4cc7896::t_ebc6af7beb042d 434-436,438-440
+  s_3c9d2cf4cc7896::t_44e346fd7935de 112-141
+  s_3c9d2cf4cc7896::t_6e5731138185fa 210,226
+Dosai/AssemblyEndpointAnalyzer.cs
+  s_3c9d2cf4cc7896::t_6bcdcf078f0a03 75,93
+Dosai/Suppression.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 22
+Dosai.Tests/ConfinedReadGuardTests.cs
+  s_3c9d2cf4cc7896::t_f14ad098c820c9 1-103
+Dosai/McpServer.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 251
+  s_3c9d2cf4cc7896::t_2e26570e1476ed 157-173,264-266
+Dosai/Frameworks/Providers/ProtobufProvider.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 28,131
+Dosai/Frameworks/FrameworkContext.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 250,448
+Dosai/Frameworks/Providers/LlmSdkProvider.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 92
+Dosai/Frameworks/Providers/ServerlessProvider.cs
+  s_3c9d2cf4cc7896::t_4172f76f087c92 406,431
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f90ca10544d80cd996212187ab1fb6469218de1",
+  "prompts": {},
+  "sessions": {
+    "s_3c9d2cf4cc7896": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_e804091d-8bda-4b0a-9012-67329fe226a7",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
