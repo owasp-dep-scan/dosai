@@ -1,0 +1,21 @@
+Dosai.Tests/SecurityReportFindingsTests.cs
+  s_3c9d2cf4cc7896::t_dbf97f6ddb3d0b 1-353
+Dosai.Tests/SafeFileReadConfinementProbeTests.cs
+  s_3c9d2cf4cc7896::t_dbf97f6ddb3d0b 1-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3506fd7417bfecfecfab187a15b9a2d401cf32bb",
+  "prompts": {},
+  "sessions": {
+    "s_3c9d2cf4cc7896": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_e804091d-8bda-4b0a-9012-67329fe226a7",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
