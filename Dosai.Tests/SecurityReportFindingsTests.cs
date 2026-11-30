@@ -188,6 +188,36 @@ End Class
         Assert.DoesNotContain(crypto.Assets, asset => JsonSerializer.Serialize(asset).Contains("copy", StringComparison.Ordinal));
     }
 
+    [SkippableFact]
+    public void GlobalUsingsGeneratedFile_RootUnderADirectoryNamedLikeATargetFramework_PicksTheTargetOfItsOwnObj()
+    {
+        // The generated-file match ran on the full path, so a scan root below a directory
+        // named like a target framework made a stale <tfm> output of another major look like
+        // the project's own: the pick ran on the path relative to the project's obj now.
+        Skip.If(OperatingSystem.IsWindows(), "Nothing Windows-specific, but the fixture names a case-sensitive-looking parent.");
+        using var temp = new TemporaryDirectory();
+        var root = Path.Combine(temp.Path, "net10.0", "app");
+        Directory.CreateDirectory(Path.Combine(root, "obj", "net8.0"));
+        Directory.CreateDirectory(Path.Combine(root, "obj", "net10.0"));
+        var project = Path.Combine(root, "App.csproj");
+        File.WriteAllText(project, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>""");
+        var correct = Path.Combine(root, "obj", "net8.0", "App.GlobalUsings.g.cs");
+        File.WriteAllText(correct, "global using System.IO;\n");
+        var stale = Path.Combine(root, "obj", "net10.0", "App.GlobalUsings.g.cs");
+        File.WriteAllText(stale, "global using System.Xml;\n");
+        // The pick also refuses output older than the project file.
+        var newer = DateTime.UtcNow.AddMinutes(1);
+        File.SetLastWriteTimeUtc(correct, newer);
+        File.SetLastWriteTimeUtc(stale, newer);
+        File.SetLastWriteTimeUtc(project, DateTime.UtcNow);
+
+        GlobalUsings.ResetCache();
+        var text = GlobalUsings.Resolve(root).Tree!.GetText().ToString();
+
+        Assert.Contains("global using System.IO;", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("global using System.Xml;", text, StringComparison.Ordinal);
+    }
+
     // ------------------------------------- finding 5: project.assets.json library and asset paths
 
     private static string EvilAssembly(string directory)

@@ -556,11 +556,11 @@ public sealed class FrameworkContext
         // "Safe" includes hostile trees: unreadable or over-long subtrees are skipped with a
         // console warning and the readable remainder is returned.
         return SafeFileRead.EnumerateAllFilesSafe(path, extension)
-            .Where(file => !IsIgnoredDirectory(file));
+            .Where(file => !IsIgnoredDirectory(path, file));
     }
 
-    internal static bool IsIgnoredDirectory(string fullPath) =>
-        fullPath.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-        fullPath.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-        fullPath.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsIgnoredDirectory(string root, string fullPath) =>
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "obj") ||
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "bin") ||
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "node_modules");
 }

@@ -713,8 +713,14 @@ internal static partial class GlobalUsings
             foreach (var generated in SafeFileRead.EnumerateAllFilesSafe(objDirectory, projectName + ".GlobalUsings.g.cs"))
             {
                 // Only the file built for the project's resolved target is authoritative.
-                if (!generated.Contains($"{Path.DirectorySeparatorChar}{representative}{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                    && !generated.Contains($"{Path.DirectorySeparatorChar}{representative}.", StringComparison.OrdinalIgnoreCase))
+                // The segment test runs relative to the project's obj directory: a scan root
+                // that itself sits below a directory named like a target framework must not
+                // make every tree look like it matches, and a flat generated file named
+                // <tfm>.<project>.GlobalUsings.g.cs keeps its second shape.
+                var relativeGenerated = Path.GetRelativePath(objDirectory, generated);
+                if (!PathSegments.HasDirectorySegmentBelowRoot(objDirectory, generated, representative)
+                    && !relativeGenerated.Contains($"{Path.DirectorySeparatorChar}{representative}.", StringComparison.OrdinalIgnoreCase)
+                    && !relativeGenerated.StartsWith($"{representative}.", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

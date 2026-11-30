@@ -57,6 +57,33 @@ internal static partial class PathSegments
     public static bool IsSafeNuGetVersion(string? value) =>
         IsSafeSegment(value) && NuGetVersionCharacters().IsMatch(value!);
 
+    /// <summary>
+    ///     True when one of the directory segments of the path relative to the scan root
+    ///     (every segment but the last, which is the file name) equals
+    ///     <paramref name="segment" />, case-insensitively like the file systems that ignore
+    ///     case. Only segments below the root decide: a scan root that itself sits below a
+    ///     directory of this name (a checkout under /work/bin, a temp dir named net8.0) keeps
+    ///     its files, which a full-path substring test would have lost.
+    /// </summary>
+    public static bool HasDirectorySegmentBelowRoot(string root, string fullPath, string segment)
+    {
+        string relative;
+        try
+        {
+            relative = Path.GetRelativePath(root, fullPath);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
+        {
+            return false;
+        }
+        var segments = relative.Split('/', '\\');
+        return segments.Take(Math.Max(0, segments.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>NuGet package id characters (the shared-framework names are ids of their reference packs).</summary>
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant)]
     private static partial Regex PackageIdCharacters();

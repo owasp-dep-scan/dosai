@@ -1469,8 +1469,8 @@ public static partial class DataFlowAnalyzer
             {
                 continue;
             }
-            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+            if (PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj") ||
+                PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin") ||
                 Path.GetFileName(file).EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
             {
                 continue;

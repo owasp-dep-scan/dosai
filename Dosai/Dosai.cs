@@ -5337,8 +5337,8 @@ public static class Dosai
                     continue;
                 }
                 var relativePath = Path.GetRelativePath(path, inputFile);
-                if (HasDirectorySegment(relativePath, "obj") ||
-                    (sourceExtensions.Contains(extension) && HasDirectorySegment(relativePath, "bin")) ||
+                if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
+                    (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
                     inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
                 {
                     skippedBuildOutput++;
@@ -5372,9 +5372,4 @@ public static class Dosai
         return filesToInspect;
     }
 
-    private static bool HasDirectorySegment(string relativePath, string segment)
-    {
-        var parts = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return parts.Take(Math.Max(0, parts.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
-    }
 }

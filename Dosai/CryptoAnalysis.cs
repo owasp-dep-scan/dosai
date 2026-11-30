@@ -1653,9 +1653,9 @@ public static class CryptoAnalyzer
 
         return SafeFileRead.EnumerateAllFilesSafe(path)
             .Where(file => extensions.Contains(Path.GetExtension(file)))
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
+            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
+            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "node_modules"))
             .ToList();
     }
 
