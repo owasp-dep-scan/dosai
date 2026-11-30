@@ -691,7 +691,7 @@ public static partial class LanguageFrontendAnalyzer
     {
         // Resolved through SafeProcess: only absolute PATH entries outside the scanned tree
         // are searched, so a tree-supplied Rscript cannot run.
-        var rscript = SafeProcess.ResolveFromPath(["Rscript", "rscript"], basePath);
+        var rscript = SafeProcess.ResolveFromPath(["Rscript", "rscript"], [basePath]);
         if (rscript is null)
         {
             return false;
@@ -943,7 +943,7 @@ write.table(pd, file = "", sep = "\t", row.names = FALSE, col.names = TRUE, quot
         // through SafeProcess, which searches only absolute PATH entries outside the scan root
         // (no root is known for the availability probe).
         var candidates = name.Equals("Rscript", StringComparison.OrdinalIgnoreCase) ? new[] { name, "Rscript", "rscript" } : [name];
-        return SafeProcess.ResolveFromPath(candidates.Distinct(StringComparer.Ordinal).ToArray(), scanRoot: null);
+        return SafeProcess.ResolveFromPath(candidates.Distinct(StringComparer.Ordinal).ToArray(), excludedRoots: null);
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";

@@ -303,7 +303,7 @@ End Class
         var alias = Path.Combine(temp.Path, "alias");
         Directory.CreateSymbolicLink(alias, repo);
 
-        var resolved = SafeProcess.ResolveDotnet(null, "/opt/tools/Dosai", null, bin + Path.PathSeparator + genuineDir, alias);
+        var resolved = SafeProcess.ResolveDotnet(null, "/opt/tools/Dosai", null, bin + Path.PathSeparator + genuineDir, [alias]);
 
         Assert.Equal(genuine, resolved);
     }
@@ -319,14 +319,84 @@ End Class
         var genuineDir = Path.Combine(temp.Path, "genuine");
         var genuine = PlantDotnet(genuineDir);
 
-        Assert.Equal(genuine, SafeProcess.ResolveDotnet(null, "/opt/tools/Dosai", null, bin + Path.PathSeparator + genuineDir, repo));
+        Assert.Equal(genuine, SafeProcess.ResolveDotnet(null, "/opt/tools/Dosai", null, bin + Path.PathSeparator + genuineDir, [repo]));
     }
 
-    // The list-runtimes probe itself (Dosai.ListDotnetSharedRuntimeRoots passing scanRoot: null) is
+    // The list-runtimes probe itself (Dosai.ListDotnetSharedRuntimeRoots passing no scan root) is
     // checked end to end by ~/sandbox/dosai-sec-2026-11/f7-dotnet-path/check.sh, because the probe
-    // runs once per process behind a Lazy. The fix must add a seam so a unit test can show that the
-    // probe skips a PATH entry inside the analyzed tree and inside the working directory, then add
-    // that test here.
+    // runs once per process behind a Lazy. The seam SafeProcess.ResolveDotnetForProbe drives the
+    // probe's resolution with a chosen PATH, working directory, analysis root and MCP root,
+    // running no process.
+
+    [Fact]
+    public void ProbeDotnet_PathEntryInsideTheAnalysisRoot_IsSkipped()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        var bin = Path.Combine(repo, "node_modules", ".bin");
+        PlantDotnet(bin);
+        var genuineDir = Path.Combine(temp.Path, "genuine");
+        var genuine = PlantDotnet(genuineDir);
+        // The working directory is elsewhere, so only the analysis-root rule refuses the entry.
+        var cwd = Path.Combine(temp.Path, "cwd");
+        Directory.CreateDirectory(cwd);
+
+        var resolved = SafeProcess.ResolveDotnetForProbe(bin + Path.PathSeparator + genuineDir, workingDirectory: cwd, analysisRoot: repo, mcpRoot: null);
+
+        Assert.Equal(genuine, resolved);
+    }
+
+    [Fact]
+    public void ProbeDotnet_PathEntryInsideTheWorkingDirectory_IsSkipped()
+    {
+        using var temp = new TemporaryDirectory();
+        var cwd = Path.Combine(temp.Path, "cwd");
+        var cwdBin = Path.Combine(cwd, "node_modules", ".bin");
+        PlantDotnet(cwdBin);
+        var genuineDir = Path.Combine(temp.Path, "genuine");
+        var genuine = PlantDotnet(genuineDir);
+        // The analysis root is elsewhere, so only the working-directory rule refuses the entry.
+        var analysisRoot = Path.Combine(temp.Path, "elsewhere");
+        Directory.CreateDirectory(analysisRoot);
+
+        var resolved = SafeProcess.ResolveDotnetForProbe(cwdBin + Path.PathSeparator + genuineDir, workingDirectory: cwd, analysisRoot: analysisRoot, mcpRoot: null);
+
+        Assert.Equal(genuine, resolved);
+    }
+
+    [Fact]
+    public void ProbeDotnet_PathEntryInsideTheMcpRoot_IsSkipped()
+    {
+        using var temp = new TemporaryDirectory();
+        var mcpRepo = Path.Combine(temp.Path, "mcp-repo");
+        var bin = Path.Combine(mcpRepo, "node_modules", ".bin");
+        PlantDotnet(bin);
+        var genuineDir = Path.Combine(temp.Path, "genuine");
+        var genuine = PlantDotnet(genuineDir);
+        // No working-directory or analysis-root overlap: only the MCP root refuses the entry.
+        var elsewhere = Path.Combine(temp.Path, "elsewhere");
+        Directory.CreateDirectory(elsewhere);
+
+        var resolved = SafeProcess.ResolveDotnetForProbe(bin + Path.PathSeparator + genuineDir, workingDirectory: elsewhere, analysisRoot: elsewhere, mcpRoot: mcpRepo);
+
+        Assert.Equal(genuine, resolved);
+    }
+
+    [Fact]
+    public void ProbeDotnet_GenuineDotnetLaterOnPath_IsChosen()
+    {
+        using var temp = new TemporaryDirectory();
+        var genuineDir = Path.Combine(temp.Path, "genuine");
+        var genuine = PlantDotnet(genuineDir);
+        var analysisRoot = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(analysisRoot);
+        var cwd = Path.Combine(temp.Path, "cwd");
+        Directory.CreateDirectory(cwd);
+
+        var resolved = SafeProcess.ResolveDotnetForProbe(genuineDir, workingDirectory: cwd, analysisRoot: analysisRoot, mcpRoot: null);
+
+        Assert.Equal(genuine, resolved);
+    }
 
     private sealed class TemporaryDirectory : IDisposable
     {

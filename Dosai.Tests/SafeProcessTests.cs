@@ -180,7 +180,7 @@ run <- function(input) {
         {
             Assert.Null(SafeProcess.ResolveFromPath(
                 relative + Path.PathSeparator + "." + Path.PathSeparator + string.Empty,
-                scanRoot: null,
+                excludedRoots: null,
                 ["dosai-probe-tool"]));
         }
         finally
@@ -191,7 +191,7 @@ run <- function(input) {
         // The same tool on an absolute entry outside every scan root is found, even with the
         // unusable entries ahead of it.
         var pathValue = "." + Path.PathSeparator + string.Empty + Path.PathSeparator + relative + Path.PathSeparator + tools.Path;
-        Assert.Equal(tool, SafeProcess.ResolveFromPath(pathValue, scanRoot: null, ["dosai-probe-tool"]));
+        Assert.Equal(tool, SafeProcess.ResolveFromPath(pathValue, excludedRoots: null, ["dosai-probe-tool"]));
     }
 
     [Fact]
@@ -204,10 +204,10 @@ run <- function(input) {
         File.WriteAllText(Path.Combine(planted, "dosai-probe-tool"), string.Empty);
         var pathValue = planted + Path.PathSeparator + outside.Path;
 
-        Assert.Null(SafeProcess.ResolveFromPath(pathValue, tree.Path, ["dosai-probe-tool"]));
+        Assert.Null(SafeProcess.ResolveFromPath(pathValue, [tree.Path], ["dosai-probe-tool"]));
         // The scan-root rule is about the root being scanned: with a different root the same
         // entry is an ordinary PATH directory again.
-        Assert.Equal(Path.Combine(planted, "dosai-probe-tool"), SafeProcess.ResolveFromPath(pathValue, outside.Path, ["dosai-probe-tool"]));
+        Assert.Equal(Path.Combine(planted, "dosai-probe-tool"), SafeProcess.ResolveFromPath(pathValue, [outside.Path], ["dosai-probe-tool"]));
     }
 
     [Fact]
@@ -221,7 +221,7 @@ run <- function(input) {
 
         // The explicit operator choice wins even when it points into the scan root: the
         // outside-root rule governs DOTNET_ROOT and PATH, not DOTNET_HOST_PATH.
-        Assert.Equal(host, SafeProcess.ResolveDotnet(host, runningHost, directory.Path, directory.Path, scanRoot: directory.Path));
+        Assert.Equal(host, SafeProcess.ResolveDotnet(host, runningHost, directory.Path, directory.Path, excludedRoots: [directory.Path]));
     }
 
     [Fact]
@@ -234,13 +234,13 @@ run <- function(input) {
         Directory.CreateDirectory(other);
         File.WriteAllText(Path.Combine(other, "dotnet"), string.Empty);
 
-        Assert.Equal(runningHost, SafeProcess.ResolveDotnet(hostPath: null, runningHost, dotnetRoot: null, other, scanRoot: null));
+        Assert.Equal(runningHost, SafeProcess.ResolveDotnet(hostPath: null, runningHost, dotnetRoot: null, other, excludedRoots: null));
 
         // A process that is not the dotnet host (the shipped dosai apphost, say) must not be
         // mistaken for one; resolution continues with DOTNET_ROOT and PATH.
         var appHost = Path.Combine(directory.Path, "dosai");
         File.WriteAllText(appHost, string.Empty);
-        Assert.Equal(Path.Combine(other, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, appHost, dotnetRoot: null, other, scanRoot: null));
+        Assert.Equal(Path.Combine(other, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, appHost, dotnetRoot: null, other, excludedRoots: null));
     }
 
     [Fact]
@@ -255,8 +255,8 @@ run <- function(input) {
         Directory.CreateDirectory(onPath);
         File.WriteAllText(Path.Combine(onPath, "dotnet"), string.Empty);
 
-        Assert.Equal(Path.Combine(onPath, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: inside, onPath, tree.Path));
-        Assert.Equal(Path.Combine(inside, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: inside, onPath, scanRoot: null));
+        Assert.Equal(Path.Combine(onPath, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: inside, onPath, [tree.Path]));
+        Assert.Equal(Path.Combine(inside, "dotnet"), SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: inside, onPath, excludedRoots: null));
     }
 
     [Fact]
@@ -270,10 +270,10 @@ run <- function(input) {
         File.WriteAllText(real, string.Empty);
         var pathValue = tree.Path + Path.PathSeparator + directory.Path;
 
-        Assert.Equal(real, SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, tree.Path));
-        // Without a root to exclude, an absolute PATH entry is trusted like the operator's
+        Assert.Equal(real, SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, [tree.Path]));
+        // Without an excluded root, an absolute PATH entry is trusted like the operator's
         // own PATH; the relative-entry rules still apply.
-        Assert.Equal(planted, SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, scanRoot: null));
+        Assert.Equal(planted, SafeProcess.ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, excludedRoots: null));
     }
 
     [Fact]
@@ -287,7 +287,7 @@ run <- function(input) {
     [SkippableFact]
     public void GetDotnetSharedRuntimeRoots_StillListsInstalledSharedRuntimes()
     {
-        Skip.If(SafeProcess.ResolveDotnet(scanRoot: null) is null, "No absolute dotnet executable is resolvable on this machine.");
+        Skip.If(SafeProcess.ResolveDotnet() is null, "No absolute dotnet executable is resolvable on this machine.");
 
         Assert.Contains(Depscan.Dosai.GetDotnetSharedRuntimeRoots(), root => Directory.Exists(root));
     }

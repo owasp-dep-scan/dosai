@@ -97,6 +97,9 @@ internal static class SafeFileRead
     /// </summary>
     private static readonly AsyncLocal<string?> ConfinedRootScope = new();
 
+    /// <summary>The confinement root active in the current execution context, or null when none is set.</summary>
+    internal static string? CurrentConfinedRoot => ConfinedRootScope.Value;
+
     /// <summary>
     ///     While the returned scope is active, <see cref="EnumerateAllFilesSafe" /> does not
     ///     follow a symbolic link or junction whose final target resolves outside

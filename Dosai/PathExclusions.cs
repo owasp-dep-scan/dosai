@@ -39,7 +39,11 @@ public sealed class PathExclusions
 
     /// <summary>
     ///     Excludes <paramref name="patterns" /> under <paramref name="root" /> until the returned
-    ///     scope is disposed. A root that is a file anchors patterns at its directory.
+    ///     scope is disposed. A root that is a file anchors patterns at its directory. The same
+    ///     scope keeps child-executable resolution away from the root: a repository's own
+    ///     <c>node_modules/.bin</c> or tools directory must never supply the dotnet that
+    ///     <c>dotnet --list-runtimes</c> or a restore runs, and the list-runtimes probe is
+    ///     memoized once per process, so the first analysis's root decides for the process.
     /// </summary>
     /// <exception cref="ArgumentException">A pattern is empty or uses negation (<c>!</c>), which is not supported.</exception>
     public static IDisposable Apply(string root, IEnumerable<string>? patterns)
@@ -56,7 +60,8 @@ public sealed class PathExclusions
             CurrentScope.Value = new PathExclusions(fullRoot, compiled);
         }
 
-        return new Scope(previous);
+        var executableRoots = SafeProcess.ExcludeFromExecutableResolution(root);
+        return new Scope(previous, executableRoots);
     }
 
     /// <summary>True when the active scope excludes <paramref name="path" /> or one of its parent directories.</summary>
@@ -162,8 +167,12 @@ public sealed class PathExclusions
         return (new Regex(regex.ToString(), options), directoriesOnly);
     }
 
-    private sealed class Scope(PathExclusions? previous) : IDisposable
+    private sealed class Scope(PathExclusions? previous, IDisposable executableRoots) : IDisposable
     {
-        public void Dispose() => CurrentScope.Value = previous;
+        public void Dispose()
+        {
+            executableRoots.Dispose();
+            CurrentScope.Value = previous;
+        }
     }
 }
