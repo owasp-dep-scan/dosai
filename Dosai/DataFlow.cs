@@ -825,7 +825,7 @@ public static partial class DataFlowAnalyzer
             return defaults;
         }
 
-        var json = File.ReadAllText(patternsPath);
+        var json = SafeFileRead.TryReadAllText(patternsPath, out var patternsJson) ? patternsJson : throw new IOException($"the patterns file could not be read: {patternsPath}");
         DataFlowPatternSet userPatterns;
         try
         {
@@ -1716,7 +1716,8 @@ public static partial class DataFlowAnalyzer
             }
             try
             {
-                return MetadataReference.CreateFromFile(referencePath);
+                // Build output is tree content: bytes through the confined open.
+                return CompilationReferenceSet.CreateFromTreeFile(referencePath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
             {
@@ -1783,8 +1784,9 @@ public static partial class DataFlowAnalyzer
         try
         {
             // FileShare.Delete matches the other metadata readers: probing a file must never
-            // stop the owning build from replacing or deleting it.
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // stop the owning build from replacing or deleting it. The confined open refuses
+            // a tree file whose resolved location leaves the tree, and never blocks on a FIFO.
+            using var stream = SafeFileRead.OpenRead(filePath);
             using var peReader = new PEReader(stream);
             return peReader is { HasMetadata: true, PEHeaders.CorHeader: not null };
         }

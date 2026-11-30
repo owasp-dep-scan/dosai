@@ -251,6 +251,87 @@ public class McpConfinementTests
         return properties;
     }
 
+    private const string OutsideSwapMarker = "OUTSIDE_SECRET_mcp_41f";
+
+    [Fact]
+    public void InputFile_SwappedAfterTheArgumentCheck_IsNotRead()
+    {
+        // The argument check and the read are two operations; the swap lands exactly between
+        // them through the hook the server runs after its checks. The confined open refuses
+        // the read, and the outside content never reaches the response.
+        using var root = new TemporaryDirectory();
+        using var outside = new TemporaryDirectory();
+        var outsideSecret = Path.Combine(outside.Path, "secret.json");
+        File.WriteAllText(outsideSecret, $"{{\"slices\":[{{\"note\":\"{OutsideSwapMarker}\"}}]}}");
+        var report = Path.Combine(root.Path, "report.json");
+        File.WriteAllText(report, """{"slices":[]}""");
+
+        var swapped = false;
+        McpServer.TestingHookAfterArgumentChecks = () =>
+        {
+            if (swapped)
+            {
+                return;
+            }
+            swapped = true;
+            File.Delete(report);
+            File.CreateSymbolicLink(report, outsideSecret);
+        };
+        try
+        {
+            var response = RunServer(root.Path, null, root.Path, ToolCallRequest(21, "dosai.query", new Dictionary<string, string>
+            {
+                ["input"] = report,
+                ["query"] = "slices"
+            }));
+
+            Assert.DoesNotContain(OutsideSwapMarker, response, StringComparison.Ordinal);
+        }
+        finally
+        {
+            McpServer.TestingHookAfterArgumentChecks = null;
+        }
+    }
+
+    [Fact]
+    public void DefaultPathFile_SwappedAfterTheStartupCheck_IsNotRead()
+    {
+        // The server's default --path was checked once at startup; the file it names is
+        // swapped during the request loop, after the per-request re-check. The confined open
+        // refuses the read, and the analysis answers with the readable remainder only.
+        using var root = new TemporaryDirectory();
+        using var outside = new TemporaryDirectory();
+        var outsideSecret = Path.Combine(outside.Path, "Secret.cs");
+        File.WriteAllText(outsideSecret, $"class {OutsideSwapMarker} {{ }}");
+        WriteSourceFixture(root.Path, "Inside");
+        var swapped = Path.Combine(root.Path, "Inside.cs");
+
+        var swappedOnce = false;
+        McpServer.TestingHookAfterArgumentChecks = () =>
+        {
+            if (swappedOnce)
+            {
+                return;
+            }
+            swappedOnce = true;
+            File.Delete(swapped);
+            File.CreateSymbolicLink(swapped, outsideSecret);
+        };
+        try
+        {
+            var response = RunServer(root.Path, null, root.Path, ToolCallRequest(22, "dosai.methods", new Dictionary<string, object>
+            {
+                ["path"] = root.Path
+            }));
+
+            Assert.DoesNotContain(OutsideSwapMarker, response, StringComparison.Ordinal);
+        }
+        finally
+        {
+            McpServer.TestingHookAfterArgumentChecks = null;
+        }
+    }
+
     private static string ToolCallRequest(int id, string tool, object arguments)
     {
         return JsonSerializer.Serialize(new

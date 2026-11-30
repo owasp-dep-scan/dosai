@@ -72,7 +72,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             try
             {
-                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var stream = SafeFileRead.OpenRead(file);
                 using var peReader = new PEReader(stream);
                 if (peReader.HasMetadata)
                 {
@@ -90,7 +90,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             try
             {
-                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var stream = SafeFileRead.OpenRead(file);
                 using var peReader = new PEReader(stream);
                 if (!peReader.HasMetadata)
                 {

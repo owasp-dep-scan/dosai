@@ -230,7 +230,7 @@ public static partial class DataFlowAnalyzer
         PEReader? peReader = null;
         try
         {
-            stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream = SafeFileRead.OpenRead(assemblyPath);
             peReader = new PEReader(stream);
             if (!peReader.HasMetadata)
             {
@@ -3853,7 +3853,7 @@ public static partial class DataFlowAnalyzer
 
         try
         {
-            using var pdbStream = new FileStream(pdbPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var pdbStream = SafeFileRead.OpenRead(pdbPath);
             using var provider = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
             var reader = provider.GetMetadataReader();
             var locations = new Dictionary<int, List<AssemblySequencePoint>>();
@@ -4543,14 +4543,18 @@ public static partial class DataFlowAnalyzer
                     return null;
                 }
                 var fileName = assemblyName + ".dll";
-                var local = _analyzedDirectories.Select(directory => Path.Combine(directory, fileName)).FirstOrDefault(File.Exists);
-                var frameworkHit = local is null && FrameworkReferences.ForTree(basePath).References.Any(entry => string.Equals(Path.GetFileNameWithoutExtension(entry.Reference.FilePath ?? entry.Key), assemblyName, StringComparison.OrdinalIgnoreCase));
+                var treeLocal = _analyzedDirectories.Select(directory => Path.Combine(directory, fileName)).FirstOrDefault(File.Exists);
+                var frameworkHit = treeLocal is null && FrameworkReferences.ForTree(basePath).References.Any(entry => string.Equals(Path.GetFileNameWithoutExtension(entry.Reference.FilePath ?? entry.Key), assemblyName, StringComparison.OrdinalIgnoreCase));
                 // Not beside the input and not in the tree's reference set: a reference pack, an
                 // installed shared framework, or the NuGet global packages folder.
-                local ??= frameworkHit ? null : FrameworkReferences.FindInstalledAssembly(assemblyName);
+                var local = treeLocal ?? (frameworkHit ? null : FrameworkReferences.FindInstalledAssembly(assemblyName));
                 if (local is not null)
                 {
-                    var stream = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    // The tree's own copy goes through the confined open; a pack or shared
+                    // framework copy is machine content and keeps the raw stream.
+                    var stream = treeLocal is not null
+                        ? SafeFileRead.OpenRead(local)
+                        : new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     var peReader = new PEReader(stream);
                     _openedReferences.Add(peReader);
                     _openedReferences.Add(stream);

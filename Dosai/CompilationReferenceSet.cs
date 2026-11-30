@@ -109,6 +109,36 @@ internal sealed class CompilationReferenceSet
     /// <summary>Offers a package assembly the tree's restore output names in the NuGet cache.</summary>
     public void AddRestoreCache(string path, Func<string, PortableExecutableReference?> create) => Offer(path, Origin.RestoreCache, create);
 
+    /// <summary>
+    ///     A metadata reference from the bytes a tree file gives through the confined open,
+    ///     read from the handle instead of a mapped path: a mapped path stays locked for the
+    ///     process lifetime on Windows, and the confined open refuses a tree file whose
+    ///     resolved location leaves the tree. Throws like the path-based
+    ///     <see cref="MetadataReference.CreateFromFile(string)" /> it replaces, so the callers'
+    ///     skip-and-report handling is unchanged.
+    /// </summary>
+    internal static PortableExecutableReference CreateFromTreeFile(string path)
+    {
+        var bytes = SafeFileRead.TryReadAllBytes(path)
+            ?? throw new FileNotFoundException("the assembly could not be read through the confined open", path);
+        return MetadataReference.CreateFromImage(System.Collections.Immutable.ImmutableArray.Create(bytes));
+    }
+
+    /// <summary>
+    ///     Opens a file the reference set reads with the confined open when it is tree
+    ///     content: build output, and restore-cache assemblies with the trusted package roots
+    ///     allowed. Machine locations (framework packs, shared runtimes) keep a raw stream -
+    ///     they are not tree content, and binding depends on them while the MCP server is
+    ///     confined.
+    /// </summary>
+    private static FileStream OpenForOrigin(string path, Origin? origin) => origin switch
+    {
+        Origin.BuildOutput => SafeFileRead.OpenRead(path),
+        Origin.RestoreCache => SafeFileRead.OpenRead(path, NuGetRestoreCache.TrustedPackageFolderRoots()),
+        Origin.Framework => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete),
+        _ => SafeFileRead.OpenRead(path),
+    };
+
     /// <summary>The references in claim order (see <see cref="_slots" />).</summary>
     public List<PortableExecutableReference> References() => _slots.ConvertAll(entry => entry.Reference);
 
@@ -177,7 +207,7 @@ internal sealed class CompilationReferenceSet
         // assemblies (a second corlib beside a reference pack breaks every predefined type).
         if (name.StartsWith(FrameworkReferences.RuntimeImplementationPrefix, StringComparison.Ordinal))
         {
-            NoteRuntimeImplementation(name, ReadVersion(path));
+            NoteRuntimeImplementation(name, ReadVersion(path, origin));
             return;
         }
 
@@ -193,7 +223,7 @@ internal sealed class CompilationReferenceSet
             return;
         }
 
-        var candidateVersion = ReadVersion(path);
+        var candidateVersion = ReadVersion(path, origin);
         var existingVersion = VersionOf(existing);
         var comparison = Compare(candidateVersion, existingVersion);
         var wins = comparison > 0
@@ -319,7 +349,8 @@ internal sealed class CompilationReferenceSet
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // Only build-output files reach here (NoteEqualVersionTie), so the confined open applies.
+            using var stream = SafeFileRead.OpenRead(path);
             using var peReader = new PEReader(stream);
             if (!peReader.HasMetadata)
             {
@@ -366,8 +397,9 @@ internal sealed class CompilationReferenceSet
     {
         try
         {
-            using var leftStream = new FileStream(left, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var rightStream = new FileStream(right, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // Both sides are build-output files here (NoteEqualVersionTie), so the confined open applies.
+            using var leftStream = SafeFileRead.OpenRead(left);
+            using var rightStream = SafeFileRead.OpenRead(right);
             return leftStream.Length == rightStream.Length
                    && System.Security.Cryptography.SHA256.HashData(leftStream).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(rightStream));
         }
@@ -390,15 +422,22 @@ internal sealed class CompilationReferenceSet
     {
         if (!entry.VersionRead)
         {
-            entry.Version = ReadVersion(entry.Reference) ?? ReadVersion(entry.Key);
+            entry.Version = ReadVersion(entry.Reference) ?? ReadVersion(entry.Key, entry.Origin);
             entry.VersionRead = true;
         }
 
         return entry.Version;
     }
 
-    /// <summary>The assembly version from the file's metadata, opened without blocking the build that owns it.</summary>
-    internal static Version? ReadVersion(string path)
+    /// <summary>
+    ///     The assembly version from the file's metadata, opened without blocking the build
+    ///     that owns it. The paths callers outside the set name are build-output or
+    ///     restore-cache paths, so the confined open applies with the trusted package roots
+    ///     allowed.
+    /// </summary>
+    internal static Version? ReadVersion(string path) => ReadVersion(path, null);
+
+    private static Version? ReadVersion(string path, Origin? origin)
     {
         try
         {
@@ -407,7 +446,7 @@ internal sealed class CompilationReferenceSet
                 return null;
             }
 
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = OpenForOrigin(path, origin);
             using var peReader = new PEReader(stream);
             if (!peReader.HasMetadata)
             {

@@ -19,7 +19,7 @@ public sealed class SuppressionSet
 
     public static SuppressionSet Load(string path)
     {
-        var json = File.ReadAllText(path);
+        var json = SafeFileRead.TryReadAllText(path, out var suppressionText) ? suppressionText : throw new IOException($"could not read the suppressions file: {path}");
         var suppressions = JsonSerializer.Deserialize<List<Suppression>>(json, new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,

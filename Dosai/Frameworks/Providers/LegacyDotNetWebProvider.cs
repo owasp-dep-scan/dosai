@@ -377,7 +377,9 @@ public sealed class LegacyDotNetWebProvider : IFrameworkProvider
             XDocument document;
             try
             {
-                document = XDocument.Load(configFile);
+                document = SafeFileRead.TryReadAllText(configFile, out var configText)
+                    ? XDocument.Parse(configText)
+                    : null;
             }
             catch (Exception)
             {

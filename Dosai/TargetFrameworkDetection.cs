@@ -203,7 +203,7 @@ internal static class TargetFrameworkDetection
     {
         try
         {
-            return Directory.EnumerateFiles(directory, "*" + projectExtension, SearchOption.TopDirectoryOnly)
+            return SafeFileRead.EnumerateTopLevelFilesSafe(directory, "*" + projectExtension)
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file) && !PathExclusions.IsExcluded(file, isDirectory: false))
                 .Order(StringComparer.Ordinal)
                 .ToList();

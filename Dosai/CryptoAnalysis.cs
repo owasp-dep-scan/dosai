@@ -1664,7 +1664,7 @@ public static class CryptoAnalyzer
         PortableExecutableReference? CreateReference(string referencePath)
         {
             if (!File.Exists(referencePath)) return null;
-            try { return MetadataReference.CreateFromFile(referencePath); }
+            try { return CompilationReferenceSet.CreateFromTreeFile(referencePath); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException) { diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}"); return null; }
         }
 

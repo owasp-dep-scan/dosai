@@ -92,7 +92,8 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
     /// <summary>Loads an inspected assembly by value so no handle outlives the read.</summary>
     internal Assembly LoadWithoutLockingFile(string assemblyPath)
     {
-        using var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Inspected assemblies are tree content: the confined open keeps a swapped file out.
+        using var stream = SafeFileRead.OpenRead(assemblyPath);
         return LoadFromStream(stream);
     }
 
@@ -1032,7 +1033,8 @@ public static class Dosai
             Directory.CreateDirectory(tempExtractionDir);
             Console.WriteLine($"Extracting NuGet package: {nupkgPath} to {tempExtractionDir}");
             using var extractionPhase = DebugLog.Phase("methods.nupkg-extraction");
-            using var archive = ZipFile.OpenRead(nupkgPath);
+            // The nupkg is the scan target, so the same confined open guards it.
+            using var archive = new System.IO.Compression.ZipArchive(SafeFileRead.OpenRead(nupkgPath), System.IO.Compression.ZipArchiveMode.Read);
             // Entry names come from an untrusted archive: SafeZipExtraction refuses any name
             // whose resolved destination would leave the extraction root, and each refused
             // entry is reported once in the slice diagnostics instead of aborting the analysis.
@@ -1629,8 +1631,9 @@ public static class Dosai
         try
         {
             // FileShare.Delete matches the other metadata readers: probing a file must never
-            // stop the owning build from replacing or deleting it.
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // stop the owning build from replacing or deleting it. The confined open refuses
+            // a tree file whose resolved location leaves the tree, and never blocks on a FIFO.
+            using var fs = SafeFileRead.OpenRead(filePath);
             using var peReader = new PEReader(fs);
             return peReader is { HasMetadata: true, PEHeaders.CorHeader: not null };
         }
@@ -1941,16 +1944,25 @@ public static class Dosai
                     continue;
                 }
 
-                var fileVersionInfo = FileVersionInfo.GetVersionInfo(assemblyFilePath);
-#pragma warning disable CS0472 // The result of the expression is always the same since a value of this type is never equal to 'null'
-                var buildPart = $".{fileVersionInfo.FileBuildPart}";
-                var privatePart = $".{fileVersionInfo.FilePrivatePart}";
-#pragma warning restore CS0472 // The result of the expression is always the same since a value of this type is never equal to 'null'
+                // FileVersionInfo has no handle form, so it would open the file by path and
+                // block on a special file. While a confinement scope is active the version
+                // resource is skipped (the inventory keeps the assembly's metadata version
+                // elsewhere); outside confinement the path-based read stays as it was, since
+                // the tree walk above already placed the file.
+                var (fileMajor, fileMinor, fileBuild, filePrivate) = (0, 0, 0, 0);
+                if (SafeFileRead.CurrentConfinedRoot is null && File.Exists(assemblyFilePath))
+                {
+                    var fileVersionInfo = FileVersionInfo.GetVersionInfo(assemblyFilePath);
+                    fileMajor = fileVersionInfo.FileMajorPart;
+                    fileMinor = fileVersionInfo.FileMinorPart;
+                    fileBuild = fileVersionInfo.FileBuildPart;
+                    filePrivate = fileVersionInfo.FilePrivatePart;
+                }
 
                 var assemblyInfo = new AssemblyInformation
                 {
                     Name = fileName,
-                    Version = $"{fileVersionInfo.FileMajorPart}.{fileVersionInfo.FileMinorPart}{buildPart}{privatePart}"
+                    Version = $"{fileMajor}.{fileMinor}.{fileBuild}.{filePrivate}"
                 };
 
                 assemblyInformation.Add(assemblyInfo);
@@ -2496,7 +2508,7 @@ public static class Dosai
             try
             {
                 var fileName = Path.GetFileName(sourceFilePath);
-                var fileContent = File.ReadAllText(sourceFilePath);
+                var fileContent = SafeFileRead.TryReadAllText(sourceFilePath, out var readContent) ? readContent : string.Empty;
                 var lines = fileContent.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
                 
                 string currentModule = "Global";
@@ -2902,7 +2914,7 @@ public static class Dosai
                 continue;
             }
 
-            metadataReferences.AddBuildOutput(externalAssembly, static assembly => MetadataReference.CreateFromFile(assembly));
+            metadataReferences.AddBuildOutput(externalAssembly, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
         }
         // Restored-but-unbuilt trees: packageFolders plus the per-target compile entries in
         // project.assets.json name the package DLLs inside the NuGet cache, so semantic
@@ -4559,10 +4571,6 @@ public static class Dosai
         /// </summary>
         private void AddUnresolvedCall(IInvalidOperation operation)
         {
-            if (unresolvedCallKeys.Count >= MaxUnresolvedCallsPerFile)
-            {
-                return;
-            }
             if (operation.Syntax is not (InvocationExpressionSyntax or ObjectCreationExpressionSyntax))
             {
                 return;

@@ -25,7 +25,7 @@ public sealed partial class RazorBlazorProvider : IFrameworkProvider
             string text;
             try
             {
-                text = File.ReadAllText(templateFile);
+                text = SafeFileRead.TryReadAllText(templateFile, out var templateText) ? templateText : string.Empty;
             }
             catch (IOException)
             {

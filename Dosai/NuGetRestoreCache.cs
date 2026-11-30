@@ -96,7 +96,9 @@ public static class NuGetRestoreCache
     {
         try
         {
-            using var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // The confined open, with the machine-configured package folders allowed: under the
+            // MCP server's confinement a package assembly legitimately sits outside the root.
+            using var stream = SafeFileRead.OpenRead(assemblyPath, TrustedPackageFolderRoots());
             using var memory = new MemoryStream();
             stream.CopyTo(memory);
             return MetadataReference.CreateFromImage(ImmutableArray.Create(memory.ToArray()));
@@ -186,7 +188,7 @@ public static class NuGetRestoreCache
         JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(File.ReadAllText(assetsFile));
+            document = JsonDocument.Parse(SafeFileRead.TryReadAllText(assetsFile, out var assetsContent) ? assetsContent : throw new IOException("the assets file could not be read through the confined open"));
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -554,6 +556,9 @@ public static class NuGetRestoreCache
             return false;
         }
     }
+
+    /// <summary>The configured package folder roots, for callers that must keep reading them (the confined open's allowed roots).</summary>
+    internal static IReadOnlyList<string> TrustedPackageFolderRoots() => ConfiguredPackageFolderRoots();
 
     /// <summary>
     ///     The package folder roots the analyst's own machine configures: <c>NUGET_PACKAGES</c>,

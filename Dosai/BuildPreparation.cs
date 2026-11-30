@@ -85,8 +85,8 @@ public static class BuildPreparation
     {
         try
         {
-            var solutions = Directory.EnumerateFiles(root, "*.sln", SearchOption.TopDirectoryOnly)
-                .Concat(Directory.EnumerateFiles(root, "*.slnx", SearchOption.TopDirectoryOnly))
+            var solutions = SafeFileRead.EnumerateTopLevelFilesSafe(root, "*.sln")
+                .Concat(SafeFileRead.EnumerateTopLevelFilesSafe(root, "*.slnx"))
                 .Order(StringComparer.Ordinal)
                 .ToList();
             if (solutions.Count > 0)

@@ -25,7 +25,7 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
             string text;
             try
             {
-                text = File.ReadAllText(protoFile);
+                text = SafeFileRead.TryReadAllText(protoFile, out var protoText) ? protoText : string.Empty;
             }
             catch (IOException)
             {
@@ -128,7 +128,7 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
         {
             try
             {
-                var text = File.ReadAllText(projectFile);
+                var text = SafeFileRead.TryReadAllText(projectFile, out var projectText) ? projectText : string.Empty;
                 foreach (Match item in ProtobufItemRegex().Matches(text))
                 {
                     var include = ProtobufIncludeRegex().Match(item.Value);

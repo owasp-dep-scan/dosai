@@ -1,15 +1,20 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
 namespace Depscan;
 
 // Real-world scans race with builds, editors, and sync clients: a source file can vanish
 // or be locked between enumeration and read. Analysis is best-effort, so unreadable files
 // are reported and skipped instead of aborting the whole scan.
-internal static class SafeFileRead
+internal static partial class SafeFileRead
 {
     public static bool TryReadAllText(string path, out string content)
     {
         try
         {
-            content = File.ReadAllText(path);
+            using var stream = OpenRead(path);
+            content = ReadTextCapped(stream);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -24,7 +29,14 @@ internal static class SafeFileRead
     {
         try
         {
-            return File.ReadAllLines(path);
+            using var stream = OpenRead(path);
+            using var reader = new StreamReader(new MemoryStream(ReadCapped(stream), writable: false));
+            var lines = new List<string>();
+            while (reader.ReadLine() is { } line)
+            {
+                lines.Add(line);
+            }
+            return lines.ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -32,6 +44,487 @@ internal static class SafeFileRead
             return null;
         }
     }
+
+    /// <summary>
+    ///     The file's bytes as the one confined open sees them: at most the stat size, or
+    ///     null when the open or the read fails. Restore-cache assemblies pass their trusted
+    ///     package roots as <paramref name="additionalAllowedRoots" /> so the confinement
+    ///     check keeps allowing them.
+    /// </summary>
+    public static byte[]? TryReadAllBytes(string path, IReadOnlyList<string>? additionalAllowedRoots = null)
+    {
+        try
+        {
+            using var stream = OpenRead(path, additionalAllowedRoots);
+            return ReadCapped(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Decodes the capped bytes the way <see cref="File.ReadAllText" /> does: BOM detection, UTF-8 default.</summary>
+    private static string ReadTextCapped(Stream stream)
+    {
+        var bytes = ReadCapped(stream);
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false));
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    ///     At most the stat size of the handle: a device such as /dev/zero reports 0 and
+    ///     yields an empty read, so it costs nothing, and a file that grew after the stat
+    ///     costs only what the stat saw. A FIFO, a pipe or a socket has no stat size and is
+    ///     refused: the scan reads regular tree files, and anything else named like one is
+    ///     not content. The bytes are read straight from the handle, so no FileStream
+    ///     buffering re-reads past the cap.
+    /// </summary>
+    private static byte[] ReadCapped(Stream stream)
+    {
+        if (stream is not FileStream fileStream)
+        {
+            throw new IOException("Capped reads need a FileStream over the opened handle.");
+        }
+        var handle = fileStream.SafeFileHandle;
+        long length;
+        try
+        {
+            // A FIFO, a pipe or a socket has no seekable length: the scan reads regular tree
+            // files, so anything else named like one is refused as not a file.
+            length = RandomAccess.GetLength(handle);
+        }
+        catch (NotSupportedException ex)
+        {
+            throw new IOException("not a regular file", ex);
+        }
+        if (length <= 0)
+        {
+            return [];
+        }
+        var capped = (int)Math.Min(length, int.MaxValue);
+        var buffer = new byte[capped];
+        var read = 0;
+        while (read < capped)
+        {
+            var chunk = RandomAccess.Read(handle, buffer.AsSpan(read), read);
+            if (chunk <= 0)
+            {
+                // The file shrank between the stat and the read; decode what is there.
+                break;
+            }
+            read += chunk;
+        }
+        return read == capped ? buffer : buffer[..read];
+    }
+
+    /// <summary>
+    ///     The one open every tree read goes through. On Unix the descriptor is taken from
+    ///     libc <c>open</c> with <c>O_NONBLOCK</c>, so a FIFO named like a source file cannot
+    ///     block the scan, and the read caps at the stat size, so a device reached through a
+    ///     symlink costs nothing. While a confinement scope (<see cref="ConfineTo" />) is
+    ///     active, the open is only granted when the handle provably names a file inside the
+    ///     physically resolved confinement root (or inside one of
+    ///     <paramref name="additionalAllowedRoots" />, for reads that legitimately leave the
+    ///     tree such as restore-cache assemblies from a trusted package folder). Linux reads
+    ///     the descriptor's true path from /proc/self/fd and Windows asks
+    ///     GetFinalPathNameByHandleW, both of which report where the opened handle actually
+    ///     points; macOS cannot ask a descriptor for its path portably, so there the file is
+    ///     opened through a component walk from the confinement root with O_NOFOLLOW, which
+    ///     fails closed when any component was swapped for a link during the walk. A file
+    ///     swapped after its argument was checked is therefore refused at the open, where the
+    ///     check and the read are one operation; the refusal names the requested path only,
+    ///     never the resolved outside location.
+    /// </summary>
+    public static FileStream OpenRead(string path, IReadOnlyList<string>? additionalAllowedRoots = null)
+    {
+        var confinedRoot = CurrentConfinedRoot;
+        string? resolved = null;
+        if (confinedRoot is not null)
+        {
+            resolved = TryResolvePhysicalPath(path);
+            if (!IsAllowedWhileConfined(resolved, confinedRoot, additionalAllowedRoots))
+            {
+                throw new UnauthorizedAccessException($"Refusing to read '{path}': the file resolves outside the confinement root.");
+            }
+        }
+        var walked = OperatingSystem.IsMacOS() && confinedRoot is not null && resolved is not null;
+        var handle = walked
+            ? OpenWalkedFromRoot(confinedRoot!, resolved, additionalAllowedRoots)
+            : OpenHandle(path);
+        try
+        {
+            if (confinedRoot is not null && !walked)
+            {
+                if (!NamesResolvedLocation(handle, resolved))
+                {
+                    throw new UnauthorizedAccessException($"Refusing to read '{path}': the file resolves outside the confinement root.");
+                }
+            }
+            // Buffered reads through this stream are not used: every reader caps at the stat
+            // size with RandomAccess on the handle, so a file that grew after the stat costs
+            // only what the stat saw.
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    ///     Opens the resolved file by walking one component at a time from the confinement
+    ///     root (or the additional allowed root that contains it) with O_NOFOLLOW: a symlink
+    ///     planted at any component during the walk fails the open with ELOOP, so the handle
+    ///     is inside the walking root by construction. The physical path carries no links
+    ///     that were not re-planted mid-walk, so an in-root symlinked file keeps working
+    ///     (its resolved location walks the real file).
+    /// </summary>
+    private static SafeFileHandle OpenWalkedFromRoot(string confinedRoot, string resolved, IReadOnlyList<string>? additionalAllowedRoots)
+    {
+        var walkingRoot = confinedRoot;
+        if (!IsWithinRoot(resolved, confinedRoot))
+        {
+            // Only an additional allowed root holds this file, and those are trusted locations.
+            walkingRoot = additionalAllowedRoots!
+                .Select(root => TryResolvePhysicalPath(root) ?? root)
+                .First(candidate => IsWithinRoot(resolved, candidate));
+        }
+
+        var relative = Path.GetRelativePath(walkingRoot, resolved);
+        var rootDescriptor = Native.OpenDirectoryDescriptor(walkingRoot);
+        try
+        {
+            // Every component gets its own descriptor, so ownership passes to the returned
+            // handle only after the walk is complete; the root descriptor stays the caller's.
+            var current = rootDescriptor;
+            var currentIsOwned = false;
+            try
+            {
+                foreach (var component in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                {
+                    if (component.Length == 0)
+                    {
+                        continue;
+                    }
+                    var next = Native.OpenAt(current, component, Native.OpenWalkedFlags);
+                    if (next < 0)
+                    {
+                        throw new IOException(Marshal.GetLastPInvokeError() == Native.SymlinkLoop
+                            ? "a path component was swapped for a link during the read"
+                            : $"open failed with errno {Marshal.GetLastPInvokeError()}");
+                    }
+                    if (currentIsOwned)
+                    {
+                        Native.CloseDescriptor(current);
+                    }
+                    current = next;
+                    currentIsOwned = true;
+                }
+                var handle = new SafeFileHandle(current, ownsHandle: true);
+                currentIsOwned = false;
+                return handle;
+            }
+            finally
+            {
+                if (currentIsOwned)
+                {
+                    Native.CloseDescriptor(current);
+                }
+            }
+        }
+        finally
+        {
+            Native.CloseDescriptor(rootDescriptor);
+        }
+    }
+
+    /// <summary>True when the resolved location is the confinement root or under it, or under one of the additional allowed roots. A path that cannot be resolved is not allowed.</summary>
+    private static bool IsAllowedWhileConfined(string? resolved, string confinedRoot, IReadOnlyList<string>? additionalAllowedRoots)
+    {
+        if (resolved is null)
+        {
+            return false;
+        }
+        if (IsWithinRoot(resolved, confinedRoot))
+        {
+            return true;
+        }
+        if (additionalAllowedRoots is not null)
+        {
+            foreach (var allowedRoot in additionalAllowedRoots)
+            {
+                if (TryResolvePhysicalPath(allowedRoot) is { } resolvedRoot && IsWithinRoot(resolved, resolvedRoot))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    ///     True when the opened handle names <paramref name="resolved" />, the location the
+    ///     requested path resolved to just before the open. Linux reads the path of the
+    ///     descriptor from /proc/self/fd, Windows asks GetFinalPathNameByHandleW, and macOS
+    ///     compares the descriptor's device and inode with the ones the path has now (fcntl's
+    ///     F_GETPATH is variadic, and variadic calls pass their arguments on the stack on
+    ///     Apple silicon, which a fixed-arity P/Invoke cannot satisfy). A mismatch is a swap
+    ///     between the resolution and the open, and refuses the read.
+    /// </summary>
+    private static bool NamesResolvedLocation(SafeFileHandle handle, string? resolved)
+    {
+        if (resolved is null)
+        {
+            return false;
+        }
+        var descriptor = handle.DangerousGetHandle().ToInt64();
+        if (descriptor is < 0 or > int.MaxValue)
+        {
+            return false;
+        }
+        var fd = (int)descriptor;
+        var addRefSucceeded = false;
+        handle.DangerousAddRef(ref addRefSucceeded);
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                var handlePath = new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
+                return handlePath is not null
+                    && string.Equals(TryResolvePhysicalPath(handlePath) ?? handlePath, resolved, PathComparison);
+            }
+            if (OperatingSystem.IsMacOS())
+            {
+                var handleIdentity = Native.StatIdentityOfDescriptor(fd);
+                var pathIdentity = Native.StatIdentityOfPath(resolved);
+                return handleIdentity is { } onDisk && pathIdentity is { } onPath && onDisk.Equals(onPath);
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                var handlePath = Native.GetFinalPath(handle);
+                return handlePath is not null
+                    && string.Equals(TryResolvePhysicalPath(handlePath) ?? handlePath, resolved, PathComparison);
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Opens <paramref name="path" /> for reading without blocking on special files: on
+    ///     Unix through libc <c>open</c> with <c>O_RDONLY | O_NONBLOCK | O_CLOEXEC |
+    ///     O_NOCTTY</c> (the constants differ between Linux and macOS), on Windows through
+    ///     <see cref="File.OpenHandle" /> with anything that is not a disk file refused.
+    ///     The handle owns the descriptor; the caller closes it.
+    /// </summary>
+    private static SafeFileHandle OpenHandle(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!Native.IsDiskFile(handle))
+            {
+                handle.Dispose();
+                throw new IOException("not a regular disk file");
+            }
+            return handle;
+        }
+
+        var descriptor = Native.OpenNonBlocking(path);
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            throw error == Native.NotFound
+                ? new FileNotFoundException("the file does not exist", path)
+                : new IOException($"open failed with errno {error}");
+        }
+        return new SafeFileHandle(descriptor, ownsHandle: true);
+    }
+
+    /// <summary>The path the opened handle actually names, or null when the platform query fails.</summary>
+    private static string? TryGetHandlePath(SafeFileHandle handle)
+    {
+        var descriptor = handle.DangerousGetHandle().ToInt64();
+        if (descriptor is < 0 or > int.MaxValue)
+        {
+            return null;
+        }
+        var fd = (int)descriptor;
+        var addRefSucceeded = false;
+        handle.DangerousAddRef(ref addRefSucceeded);
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                return new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                return Native.GetFinalPath(handle);
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     The libc and kernel32 calls of the one open, with the per-OS branches side by
+    ///     side. The Unix open constants differ between Linux and macOS and are written as
+    ///     their documented values, never as a single hard-coded number. The identity of a
+    ///     macOS descriptor comes from non-variadic libc <c>fstat</c> and <c>stat</c> (device
+    ///     and inode only; on Apple silicon a variadic call such as F_GETPATH passes its
+    ///     arguments on the stack, which a fixed-arity P/Invoke cannot satisfy).
+    /// </summary>
+    private static partial class Native
+    {
+        private const int OpenReadOnly = 0x0000;
+        public const int NotFound = 2; // ENOENT
+        private const int Interrupted = 4; // EINTR
+        public const int SymlinkLoop = 62; // ELOOP on Linux and macOS alike
+        public const int FileTypeDisk = 1;
+
+        /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on Linux, 0x0100 on macOS.</summary>
+        private static int NoFollow => OperatingSystem.IsLinux() ? 0x20000 : 0x0100;
+
+        /// <summary>O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY for the running Unix. The
+        /// values differ between the two: on Linux 0x800/0x80000/0x400, on macOS 0x4/0x1000000/0x20000
+        /// (0x100000 is O_DIRECTORY there, which would refuse a plain file).</summary>
+        private static int OpenFlags => OperatingSystem.IsLinux()
+            ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0400 /* O_NOCTTY */
+            : OpenReadOnly | 0x0004 /* O_NONBLOCK */ | 0x1000000 /* O_CLOEXEC */ | 0x20000 /* O_NOCTTY */;
+
+        /// <summary>The open flags of the confinement walk: the plain ones plus O_NOFOLLOW, which fails a component that was swapped for a symlink.</summary>
+        public static int OpenWalkedFlags => OpenFlags | NoFollow;
+
+        public static int OpenNonBlocking(string path)
+        {
+            while (true)
+            {
+                var descriptor = Open(path, OpenFlags);
+                if (descriptor >= 0 || Marshal.GetLastPInvokeError() != Interrupted)
+                {
+                    return descriptor;
+                }
+            }
+        }
+
+        public static int OpenDirectoryDescriptor(string directory)
+        {
+            // O_DIRECTORY keeps the walking root from being swapped for a file (Linux 0x10000, macOS 0x100000).
+            var flags = OpenFlags | (OperatingSystem.IsLinux() ? 0x10000 : 0x100000);
+            return OpenInterruptTolerant(directory, flags);
+        }
+
+        public static int OpenAt(int descriptor, string name, int flags)
+        {
+            while (true)
+            {
+                var opened = OpenAtCore(descriptor, name, flags);
+                if (opened >= 0 || Marshal.GetLastPInvokeError() != Interrupted)
+                {
+                    return opened;
+                }
+            }
+        }
+
+        private static int OpenInterruptTolerant(string path, int flags)
+        {
+            while (true)
+            {
+                var descriptor = Open(path, flags);
+                if (descriptor >= 0 || Marshal.GetLastPInvokeError() != Interrupted)
+                {
+                    return descriptor;
+                }
+            }
+        }
+
+        public static void CloseDescriptor(int descriptor) => Close(descriptor);
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial int Open(string path, int flags);
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "openat", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial int OpenAtCore(int descriptor, string path, int flags);
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "close")]
+        private static partial int Close(int descriptor);
+
+        /// <summary>Device and inode of a descriptor (macOS <c>fstat</c>), or null when it fails.</summary>
+        public static (long Device, long Inode)? StatIdentityOfDescriptor(int descriptor)
+        {
+            var buffer = new byte[256];
+            return Fstat(descriptor, buffer) == 0 ? IdentityOfBuffer(buffer) : null;
+        }
+
+        /// <summary>Device and inode of a path (macOS <c>stat</c>), or null when it fails.</summary>
+        public static (long Device, long Inode)? StatIdentityOfPath(string path)
+        {
+            var buffer = new byte[256];
+            return Stat(path, buffer) == 0 ? IdentityOfBuffer(buffer) : null;
+        }
+
+        /// <summary>macOS struct stat: st_dev is the u32 at 0, st_ino the u64 at 8.</summary>
+        private static (long, long) IdentityOfBuffer(byte[] buffer) =>
+            (BitConverter.ToInt32(buffer, 0), BitConverter.ToInt64(buffer, 8));
+
+        public static string BufferToString(byte[] buffer)
+        {
+            var length = Array.IndexOf(buffer, (byte)0);
+            if (length < 0)
+            {
+                length = buffer.Length;
+            }
+            return System.Text.Encoding.UTF8.GetString(buffer, 0, length);
+        }
+
+        /// <summary>True when the handle names a regular disk file.</summary>
+        public static bool IsDiskFile(SafeFileHandle handle) => GetFileType(handle) == FileTypeDisk;
+
+        /// <summary>GetFinalPathNameByHandleW with the device prefixes removed, or null.</summary>
+        public static string? GetFinalPath(SafeFileHandle handle)
+        {
+            var length = GetFinalPathNameByHandle(handle, [], 0, 0);
+            if (length <= 0)
+            {
+                return null;
+            }
+            var buffer = new char[length];
+            length = GetFinalPathNameByHandle(handle, buffer, buffer.Length, 0);
+            if (length <= 0)
+            {
+                return null;
+            }
+            var path = new string(buffer, 0, length);
+            // \\?\C:\... and \\?\UNC\server\share\... are the device forms the query answers in.
+            if (path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal))
+            {
+                return @"\\" + path[8..];
+            }
+            return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        }
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "fstat")]
+        private static partial int Fstat(int descriptor, byte[] buffer);
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "stat", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial int Stat(string path, byte[] buffer);
+
+        [LibraryImport("kernel32", SetLastError = true)]
+        private static partial int GetFileType(SafeFileHandle handle);
+
+        [LibraryImport("kernel32", SetLastError = true, EntryPoint = "GetFinalPathNameByHandleW", StringMarshalling = StringMarshalling.Utf16)]
+        private static partial int GetFinalPathNameByHandle(SafeFileHandle handle, char[] buffer, int length, int flags);
+    }
+
 
     /// <summary>
     ///     Recursive file enumeration that survives hostile trees: an unreadable, over-long, or
@@ -65,6 +558,41 @@ internal static class SafeFileRead
         }, new HashSet<string>(PathComparer), depth: 0))
         {
             yield return file;
+        }
+    }
+
+    /// <summary>
+    ///     One directory's files, lazily: the confinement-aware, exclusion-aware,
+    ///     name-ordered walk the tree readers share. The root's own files only.
+    /// </summary>
+    public static IEnumerable<string> EnumerateTopLevelFilesSafe(string root, string searchPattern = "*.*", Action<string>? reportDiagnostic = null)
+    {
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        var report = reportDiagnostic ?? ReportToStandardError;
+        List<FileInfo> fileEntries;
+        try
+        {
+            fileEntries = new DirectoryInfo(root).EnumerateFiles(searchPattern, SearchOption.TopDirectoryOnly)
+                .OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PathTooLongException or DirectoryNotFoundException)
+        {
+            report($"Skipping unreadable directory {new DirectoryInfo(root).FullName}: {ex.Message}");
+            yield break;
+        }
+        foreach (var file in fileEntries)
+        {
+            if (PathExclusions.IsExcluded(file.FullName, isDirectory: false))
+            {
+                DebugLog.NoteExcluded(isDirectory: false);
+                continue;
+            }
+            if (LeavesConfinement(file))
+            {
+                report($"Skipping {file.FullName}: its link target resolves outside the confinement root.");
+                continue;
+            }
+            yield return file.FullName;
         }
     }
 
@@ -307,6 +835,17 @@ internal static class SafeFileRead
         if (depth > MaxEnumerationDepth)
         {
             report($"Directory enumeration depth limit reached at {directory.FullName}; deeper files are skipped.");
+            yield break;
+        }
+
+        // A directory listed by its parent can be swapped for a link that leaves the root
+        // before the walk descends into it; the entry-level check in the parent saw the
+        // directory as it was when listed, so the descent decides against the location as it
+        // is now. One resolve per directory, and only while a confinement scope is active.
+        var confinedRoot = CurrentConfinedRoot;
+        if (confinedRoot is not null && IsOutsideRootPhysically(directory.FullName, confinedRoot, confinedRoot))
+        {
+            report($"Skipping {directory.FullName}: the directory now resolves outside the confinement root.");
             yield break;
         }
 

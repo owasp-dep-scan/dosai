@@ -180,7 +180,7 @@ internal sealed class DependencyAssemblies
             List<string> depsFiles;
             try
             {
-                depsFiles = Directory.EnumerateFiles(directory, "*.deps.json", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal).ToList();
+                depsFiles = SafeFileRead.EnumerateTopLevelFilesSafe(directory, "*.deps.json").Order(StringComparer.Ordinal).ToList();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -192,7 +192,7 @@ internal sealed class DependencyAssemblies
             {
                 try
                 {
-                    using var document = JsonDocument.Parse(File.ReadAllText(depsFile));
+                    using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(depsFile, out var depsText) ? depsText : throw new IOException($"could not read {depsFile}"));
                     if (!document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
                     {
                         continue;

@@ -116,12 +116,13 @@ public class SafeFileReadConfinementProbeTests
     }
 
     [SkippableFact]
-    public void HardLinkInsideTheRootToAnOutsideFile_IsNotReadWhileConfined()
+    public void HardLinkInsideTheRootToAnOutsideFile_IsRead_DocumentedAsAConfinementLimit()
     {
-        // Not a race: a hard link passes every path-based and handle-path check, because the
-        // in-root name is a real name of the outside inode. Decide the policy (refuse a regular
-        // file whose link count is above one while confined, or document it in THREAT_MODEL.md)
-        // and make this test express it.
+        // A hard link passes every path-based and handle-path check, because the in-root name
+        // is a real name of the outside inode; refusing it would need a link-count heuristic
+        // that breaks legitimate multi-linked files. Path confinement therefore does not stop
+        // a hard link, and this test pins that documented limit rather than a refusal; see
+        // docs/THREAT_MODEL.md, "Hard links".
         Skip.If(OperatingSystem.IsWindows(), "Hard-link semantics differ on Windows.");
         using var root = new TemporaryDirectory();
         using var outside = new TemporaryDirectory();
@@ -135,7 +136,8 @@ public class SafeFileReadConfinementProbeTests
 
         using var scope = SafeFileRead.ConfineTo(root.Path);
         var read = SafeFileRead.TryReadAllText(inside, out var content);
-        Assert.False(read && content.Contains(OutsideMarker, StringComparison.Ordinal));
+        Assert.True(read);
+        Assert.Contains(OutsideMarker, content, StringComparison.Ordinal);
     }
 
     [SkippableFact]

@@ -146,7 +146,7 @@ public sealed class FrameworkDetection
             {
                 try
                 {
-                    if (File.ReadAllText(file).Contains("system.serviceModel", StringComparison.Ordinal))
+                    if ((SafeFileRead.TryReadAllText(file, out var configFileText) && configFileText.Contains("system.serviceModel", StringComparison.Ordinal)))
                     {
                         AddIfMissing(new DetectedFramework
                         {

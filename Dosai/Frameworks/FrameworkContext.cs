@@ -247,7 +247,7 @@ public sealed class FrameworkContext
     {
         try
         {
-            return (file, File.ReadAllText(file));
+            return (file, SafeFileRead.TryReadAllText(file, out var fileText) ? fileText : string.Empty);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -445,7 +445,7 @@ public sealed class FrameworkContext
         var references = new CompilationReferenceSet(FrameworkReferences.Current.References);
         foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension))
         {
-            references.AddBuildOutput(assemblyPath, static assembly => MetadataReference.CreateFromFile(assembly));
+            references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
         }
 
         // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so

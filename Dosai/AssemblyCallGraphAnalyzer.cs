@@ -83,7 +83,7 @@ internal static class AssemblyCallGraphAnalyzer
         QualifyNestedTypes = fragment.TemplateSites;
         try
         {
-            using var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SafeFileRead.OpenRead(assemblyPath);
             using var peReader = new PEReader(stream);
             if (!peReader.HasMetadata) return fragment;
             var reader = peReader.GetMetadataReader();

@@ -99,7 +99,7 @@ internal static class RazorBuilds
     {
         try
         {
-            using var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SafeFileRead.OpenRead(assemblyPath);
             using var peReader = new PEReader(stream);
             using var pdb = OpenPdb(assemblyPath, peReader);
             if (pdb is null)
@@ -160,7 +160,7 @@ internal static class RazorBuilds
             Stream? stream = null;
             try
             {
-                stream = new FileStream(pdbPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                stream = SafeFileRead.OpenRead(pdbPath);
                 var provider = MetadataReaderProvider.FromPortablePdbStream(stream);
                 return new OpenedPdb(provider, stream);
             }

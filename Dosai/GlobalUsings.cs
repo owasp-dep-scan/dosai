@@ -710,7 +710,7 @@ internal static partial class GlobalUsings
         var candidates = new List<(string Path, DateTime Written)>();
         try
         {
-            foreach (var generated in Directory.EnumerateFiles(objDirectory, projectName + ".GlobalUsings.g.cs", SearchOption.AllDirectories))
+            foreach (var generated in SafeFileRead.EnumerateAllFilesSafe(objDirectory, projectName + ".GlobalUsings.g.cs"))
             {
                 // Only the file built for the project's resolved target is authoritative.
                 if (!generated.Contains($"{Path.DirectorySeparatorChar}{representative}{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
