@@ -77,7 +77,14 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
 
     protected override Assembly? Load(AssemblyName assemblyName)
     {
-        var fileName = assemblyName.Name + Constants.AssemblyExtension;
+        // The reference name comes from the inspected assembly's metadata and joins the probed
+        // directories as one segment; a name carrying separators would probe past the layout.
+        var referenceName = assemblyName.Name;
+        if (!PathSegments.IsSafeSegment(referenceName))
+        {
+            return null;
+        }
+        var fileName = referenceName + Constants.AssemblyExtension;
         return Probe(_inspectedDirectories, fileName, LoadWithoutLockingFile)
                ?? Probe(_sharedFrameworkDirectories, fileName, LoadFromAssemblyPath);
     }
@@ -1750,7 +1757,12 @@ public static class Dosai
         {
             foreach (var (name, version) in readRuntimeConfigFrameworks(path))
             {
-                if (string.IsNullOrWhiteSpace(name))
+                // Both values are tree content (the runtimeconfig sits in the analyzed tree) and
+                // join each shared root as one segment: a rooted or traversing name or version
+                // would make any directory with the layout a probing directory, and the probing
+                // opens whatever file is found there. Skip them; probing falls back to the
+                // installed frameworks.
+                if (!PathSegments.IsSafeFrameworkName(name) || !PathSegments.IsSafeNuGetVersion(version))
                 {
                     continue;
                 }
@@ -5233,11 +5245,22 @@ public static class Dosai
             using var discoveryPhase = DebugLog.Enabled ? DebugLog.Phase($"discovery {string.Join("/", fileExtensions)}") : null;
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
+            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
             foreach (var inputFile in SafeFileRead.EnumerateAllFilesSafe(path))
             {
                 var extension = Path.GetExtension(inputFile);
                 if (!buckets.TryGetValue(extension, out var bucket))
                 {
+                    continue;
+                }
+                // An assembly reached only through a link whose target is outside the tree is
+                // tree content pointing at a machine location: its types would join the
+                // compilation exactly like a package folder planted in the assets file, so it
+                // is not the tree's build output and never becomes a reference.
+                var isAssemblyFile = !sourceExtensions.Contains(extension);
+                if (isAssemblyFile && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
+                {
+                    skippedBuildOutput++;
                     continue;
                 }
                 var relativePath = Path.GetRelativePath(path, inputFile);

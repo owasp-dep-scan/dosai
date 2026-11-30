@@ -181,6 +181,26 @@ internal static class SafeFileRead
     }
 
     /// <summary>
+    ///     True when <paramref name="path" /> only reaches <paramref name="root" /> through a
+    ///     link: its physical location (every existing component resolved through its links)
+    ///     lies outside the root's physical location, so the tree's content points at a file
+    ///     elsewhere on the machine. Assemblies are the case that matters - their types join
+    ///     the compilation - so callers pass assembly paths here; a resolution failure keeps
+    ///     the file, which is the historical behavior. <paramref name="physicalRoot" /> is the
+    ///     root's resolved form when the caller already has it.
+    /// </summary>
+    internal static bool IsOutsideRootPhysically(string path, string root, string? physicalRoot = null)
+    {
+        var physicalPath = TryResolvePhysicalPath(path);
+        if (physicalPath is null)
+        {
+            return false;
+        }
+        physicalRoot ??= TryResolvePhysicalPath(root);
+        return physicalRoot is null || !IsWithinRoot(physicalPath, physicalRoot);
+    }
+
+    /// <summary>
     ///     Fully resolved form of <paramref name="path" />: every existing component is
     ///     substituted with its final link target, walking down from the path root, and
     ///     components past the first missing one are kept as written - they cannot be links yet,

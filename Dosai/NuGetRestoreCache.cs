@@ -194,8 +194,9 @@ public static class NuGetRestoreCache
         }
         using (document)
         {
+            var relativeAssetsFile = Path.GetRelativePath(scanRoot, assetsFile);
             var libraryPaths = ReadLibraryPaths(document.RootElement);
-            var packageFolders = ReadTrustedPackageFolders(document.RootElement, scanRoot, trust, reportedRefusals, diagnostics);
+            var packageFolders = ReadTrustedPackageFolders(document.RootElement, scanRoot, relativeAssetsFile, libraryPaths.Keys.ToList(), trust, reportedRefusals, diagnostics);
             if (packageFolders.Count == 0 || libraryPaths.Count == 0 || !document.RootElement.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
             {
                 return libraryPaths.Count;
@@ -229,11 +230,23 @@ public static class NuGetRestoreCache
                     {
                         assetNames = ReadAssetNames(library.Value, "runtime");
                     }
+                    if (!TrySplitIntoSegments(libraryPath, out var librarySegments))
+                    {
+                        Refuse(reportedRefusals, diagnostics, $"library:{libraryPath}",
+                            $"library path '{libraryPath}' of package '{library.Name}' in {relativeAssetsFile} was skipped: only a relative path of plain path segments is accepted.");
+                        continue;
+                    }
                     foreach (var assetName in assetNames)
                     {
+                        if (!TrySplitIntoSegments(assetName, out var assetSegments))
+                        {
+                            Refuse(reportedRefusals, diagnostics, $"asset:{assetName}",
+                                $"asset path '{assetName}' of package '{library.Name}' in {relativeAssetsFile} was skipped: only a relative path of plain path segments is accepted.");
+                            continue;
+                        }
                         foreach (var packageFolder in packageFolders)
                         {
-                            var candidate = Path.Combine(packageFolder, libraryPath, assetName.Replace('/', Path.DirectorySeparatorChar));
+                            var candidate = Path.Combine([packageFolder.FullPath, .. librarySegments, .. assetSegments]);
                             var fileName = Path.GetFileName(candidate);
                             if (!fileName.EndsWith(Constants.AssemblyExtension, StringComparison.OrdinalIgnoreCase) || referenceFileNames.Contains(fileName))
                             {
@@ -242,6 +255,17 @@ public static class NuGetRestoreCache
                             if (!File.Exists(candidate))
                             {
                                 continue;
+                            }
+                            if (packageFolder.InTree && ResolvesOutsideTheFolder(candidate, packageFolder.FullPath))
+                            {
+                                // The folder and the path are the tree's own, so the tree can link
+                                // them anywhere: the assembly only counts when it resolves back
+                                // into the folder. Machine-configured folders keep the lexical
+                                // path alone, because some installations legitimately link
+                                // package directories and the tree cannot plant links there.
+                                Refuse(reportedRefusals, diagnostics, $"escape:{libraryPath}:{assetName}",
+                                    $"package assembly '{libraryPath}/{assetName}' of package '{library.Name}' in {relativeAssetsFile} was skipped: its resolved location leaves the package folder.");
+                                break;
                             }
                             referencePaths.Add(candidate);
                             referenceFileNames.Add(fileName);
@@ -252,6 +276,47 @@ public static class NuGetRestoreCache
             }
 
             return libraryPaths.Count;
+        }
+    }
+
+    /// <summary>
+    ///     True when the candidate's physical location (every existing component resolved
+    ///     through its links) leaves the package folder's physical location: an in-tree folder
+    ///     is tree content, and a link inside it, or one on the way to it, can point anywhere.
+    ///     A candidate that cannot be resolved counts as outside, never as accepted.
+    /// </summary>
+    private static bool ResolvesOutsideTheFolder(string candidate, string packageFolder)
+    {
+        var physicalCandidate = SafeFileRead.TryResolvePhysicalPath(candidate);
+        var physicalFolder = SafeFileRead.TryResolvePhysicalPath(packageFolder);
+        return physicalCandidate is null || physicalFolder is null || !SafeFileRead.IsWithinRoot(physicalCandidate, physicalFolder);
+    }
+
+    /// <summary>
+    ///     Splits a tree-content path into plain segments (<see cref="PathSegments.IsSafeSegment" />
+    ///     for every one, on both separators) so it can be joined onto a machine directory
+    ///     without an absolute value discarding the directory or <c>..</c> walking out of it.
+    /// </summary>
+    private static bool TrySplitIntoSegments(string value, out string[] segments)
+    {
+        var parts = value.Split('/', '\\');
+        foreach (var part in parts)
+        {
+            if (!PathSegments.IsSafeSegment(part))
+            {
+                segments = [];
+                return false;
+            }
+        }
+        segments = parts;
+        return true;
+    }
+
+    private static void Refuse(HashSet<string> reportedRefusals, List<string> diagnostics, string key, string message)
+    {
+        if (reportedRefusals.Add(key))
+        {
+            diagnostics.Add(message);
         }
     }
 
@@ -297,6 +362,9 @@ public static class NuGetRestoreCache
         NotAbsolute,
         UnresolvablePath,
         OutsideTrustedRoots,
+
+        /// <summary>The entry names a folder inside the scanned tree, but that folder resolves through a link to a location outside it.</summary>
+        TreeFolderResolvesOutside,
     }
 
     /// <summary>
@@ -305,28 +373,47 @@ public static class NuGetRestoreCache
     ///     sits in is tree content, so only locations the operator's environment, the scanned
     ///     tree, or its own NuGet.config configure are accepted. The UNC check is a
     ///     string-shape test that runs first, so refusing a network location never touches
-    ///     it. Internal for tests.
+    ///     it. An in-tree folder is compared physically: the folder itself can be a link, and
+    ///     a link resolves to a location the written path never names. Internal for tests.
     /// </summary>
     internal static PackageFolderRefusal ClassifyPackageFolder(string entry, string scanRoot, IReadOnlyList<string>? configuredRoots = null)
+        => Classify(entry, scanRoot, configuredRoots).Refusal;
+
+    /// <summary>One accepted <c>packageFolders</c> entry with what the trust decision used.</summary>
+    private readonly record struct TrustedPackageFolder(string Entry, string FullPath, bool InTree);
+
+    /// <summary>
+    ///     The full decision for one entry: why it may not be read (<see cref="PackageFolderRefusal.None" />
+    ///     means it may), the normalized folder, and whether the scanned tree itself decides
+    ///     where the folder sits (so the caller must re-check every read physically).
+    /// </summary>
+    private static (PackageFolderRefusal Refusal, string? FullPath, bool InTree) Classify(string entry, string scanRoot, IReadOnlyList<string>? configuredRoots)
     {
         if (IsUncShaped(entry))
         {
-            return PackageFolderRefusal.UncPath;
+            return (PackageFolderRefusal.UncPath, null, false);
         }
 
         if (!Path.IsPathRooted(entry))
         {
-            return PackageFolderRefusal.NotAbsolute;
+            return (PackageFolderRefusal.NotAbsolute, null, false);
         }
 
         if (NormalizeFolder(entry) is not { } full)
         {
-            return PackageFolderRefusal.UnresolvablePath;
+            return (PackageFolderRefusal.UnresolvablePath, null, false);
         }
 
-        if (IsUnderRoot(scanRoot, full))
+        var isTreeFolder = IsTreePackageFolder(full, scanRoot, out var resolvesOutside);
+        if (isTreeFolder)
         {
-            return PackageFolderRefusal.None;
+            return (PackageFolderRefusal.None, full, true);
+        }
+        if (resolvesOutside)
+        {
+            // The written path claims the tree, but the folder resolves out of it through a
+            // link: refused, with the packages it was to supply named in the diagnostic.
+            return (PackageFolderRefusal.TreeFolderResolvesOutside, full, false);
         }
 
         configuredRoots ??= ConfiguredPackageFolderRoots();
@@ -334,11 +421,47 @@ public static class NuGetRestoreCache
         {
             if (string.Equals(full, configured, SafeFileRead.PathComparison))
             {
-                return PackageFolderRefusal.None;
+                return (PackageFolderRefusal.None, full, false);
             }
         }
 
-        return PackageFolderRefusal.OutsideTrustedRoots;
+        return (PackageFolderRefusal.OutsideTrustedRoots, full, false);
+    }
+
+    /// <summary>
+    ///     True when the folder sits in the scanned tree, compared physically: an entry can
+    ///     name an in-tree link whose target is outside, and only the resolved location says
+    ///     where the tree's content actually sits. The written path is compared against the
+    ///     scan root in both spellings (the root the caller gave and its physical form),
+    ///     because the tree is regularly reached through an alias, as /tmp is /private/tmp on
+    ///     macOS. When the written path claims the tree while the physical location is outside
+    ///     it, <paramref name="resolvesOutside" /> is true and the entry is refused. An
+    ///     unresolvable side keeps the lexical answer, and every read from the folder stays
+    ///     subject to the physical containment check.
+    /// </summary>
+    private static bool IsTreePackageFolder(string full, string scanRoot, out bool resolvesOutside)
+    {
+        resolvesOutside = false;
+        var physicalFull = SafeFileRead.TryResolvePhysicalPath(full);
+        var physicalRoot = SafeFileRead.TryResolvePhysicalPath(scanRoot);
+        if (physicalFull is not null && physicalRoot is not null)
+        {
+            if (SafeFileRead.IsWithinRoot(physicalFull, physicalRoot))
+            {
+                return true;
+            }
+            // The written path may claim the tree through its alias spelling while the folder
+            // resolves outside it: a link in the tree points out, so the entry is refused
+            // rather than followed.
+            if (IsUnderRoot(physicalRoot, full) || IsUnderRoot(scanRoot, full))
+            {
+                resolvesOutside = true;
+                return false;
+            }
+            return false;
+        }
+
+        return IsUnderRoot(scanRoot, full) || (physicalRoot is not null && IsUnderRoot(physicalRoot, full));
     }
 
     /// <summary>
@@ -346,23 +469,41 @@ public static class NuGetRestoreCache
     ///     Each refused entry is skipped with a diagnostic naming it, once per distinct entry
     ///     per root, and resolution proceeds with what is left.
     /// </summary>
-    private static List<string> ReadTrustedPackageFolders(JsonElement root, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics)
+    private static List<TrustedPackageFolder> ReadTrustedPackageFolders(JsonElement root, string scanRoot, string relativeAssetsFile, IReadOnlyCollection<string> libraryIds, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics)
     {
-        var trusted = new List<string>();
+        var trusted = new List<TrustedPackageFolder>();
         foreach (var entry in ReadPackageFolderEntries(root))
         {
-            var refusal = ClassifyPackageFolder(entry, scanRoot, trust.ConfiguredRoots);
-            if (refusal == PackageFolderRefusal.None)
+            var (refusal, fullPath, inTree) = Classify(entry, scanRoot, trust.ConfiguredRoots);
+            if (refusal == PackageFolderRefusal.None && fullPath is not null)
             {
-                trusted.Add(entry);
+                trusted.Add(new TrustedPackageFolder(entry, fullPath, inTree));
             }
             else if (reportedRefusals.Add(entry))
             {
-                diagnostics.Add(RefusalDiagnostic(entry, refusal));
+                diagnostics.Add(refusal == PackageFolderRefusal.TreeFolderResolvesOutside
+                    ? TreeEscapeDiagnostic(entry, relativeAssetsFile, libraryIds)
+                    : RefusalDiagnostic(entry, refusal));
             }
         }
 
         return trusted;
+    }
+
+    /// <summary>
+    ///     The refusal for a folder that names an in-tree location but resolves outside it
+    ///     through a link: the diagnostic names the entry, the assets file, and the packages
+    ///     the folder was to supply (up to eight, then the count), never the resolved outside
+    ///     location.
+    /// </summary>
+    private static string TreeEscapeDiagnostic(string entry, string relativeAssetsFile, IReadOnlyCollection<string> libraryIds)
+    {
+        const int MaxNamedPackages = 8;
+        var named = libraryIds.Take(MaxNamedPackages).Order(StringComparer.Ordinal).ToList();
+        var packages = named.Count > 0
+            ? string.Join(", ", named) + (libraryIds.Count > MaxNamedPackages ? $" and {libraryIds.Count - MaxNamedPackages} more" : string.Empty)
+            : "the packages it holds";
+        return $"packageFolders entry '{entry}' in {relativeAssetsFile} was skipped: it resolves outside the scanned tree, so {libraryIds.Count} declared package(s) ({packages}) were not read from it.";
     }
 
     private static string RefusalDiagnostic(string entry, PackageFolderRefusal refusal) => refusal switch

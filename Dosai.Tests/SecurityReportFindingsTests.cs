@@ -398,6 +398,68 @@ End Class
         Assert.Equal(genuine, resolved);
     }
 
+    // -------- finding 5, review variant: assembly reference names with separators never probe
+
+    [Fact]
+    public void FindInstalledAssembly_NameThatIsAPath_IsNotProbed()
+    {
+        // A crafted assembly can carry an AssemblyRef whose name holds separators; probing it
+        // against the packs, the shared frameworks or the NuGet cache would read any DLL those
+        // trees hold (dir/name.dll combined with a traversing name names a sibling directory).
+        Assert.Null(FrameworkReferences.FindInstalledAssembly("../Evil"));
+        Assert.Null(FrameworkReferences.FindInstalledAssembly("a/b"));
+        Assert.Null(FrameworkReferences.FindInstalledAssembly("C:Evil"));
+    }
+
+    [Theory]
+    [InlineData("lib", true)]
+    [InlineData("net10.0", true)]
+    [InlineData("Microsoft.AspNetCore.App", true)]
+    [InlineData("Microsoft.WindowsDesktop.App.WPF", true)]
+    [InlineData("1.0.0", true)]
+    [InlineData("", false)]
+    [InlineData(".", false)]
+    [InlineData("..", false)]
+    [InlineData("a/b", false)]
+    [InlineData("a\\b", false)]
+    [InlineData("a:b", false)]
+    [InlineData("/abs", false)]
+    [InlineData("\\\\server\\share", false)]
+    [InlineData("C:\\abs", false)]
+    [InlineData("a\nb", false)]
+    public void PathSegments_IsSafeSegment_MatchesPlainSegmentsOnly(string value, bool expected)
+    {
+        Assert.Equal(expected, PathSegments.IsSafeSegment(value));
+    }
+
+    [Theory]
+    [InlineData("Microsoft.AspNetCore.App", true)]
+    [InlineData("Microsoft.WindowsDesktop.App.WPF", true)]
+    [InlineData("a b", false)] // a space is not a package id character
+    [InlineData("a/b", false)]
+    [InlineData("../outside", false)]
+    [InlineData("-leading", false)] // ids start with an alphanumeric
+    [InlineData("", false)]
+    public void PathSegments_IsSafeFrameworkName_MatchesPackageIdCharacters(string value, bool expected)
+    {
+        Assert.Equal(expected, PathSegments.IsSafeFrameworkName(value));
+    }
+
+    [Theory]
+    [InlineData("10.0.0", true)]
+    [InlineData("11.0.0-preview.1", true)]
+    [InlineData("10", true)]
+    [InlineData("10.0.0+build", true)]
+    [InlineData("../../outside", false)]
+    [InlineData("/abs/evil", false)]
+    [InlineData("10.0.0/..", false)]
+    [InlineData("", false)]
+    [InlineData("latest", false)]
+    public void PathSegments_IsSafeNuGetVersion_MatchesNuGetVersionsOnly(string value, bool expected)
+    {
+        Assert.Equal(expected, PathSegments.IsSafeNuGetVersion(value));
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()

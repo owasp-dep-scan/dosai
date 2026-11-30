@@ -633,6 +633,16 @@ internal static class FrameworkReferences
         IEnumerable<string>? nugetPackageRoots = null,
         IEnumerable<string>? sharedRoots = null)
     {
+        // The framework name is tree content (a FrameworkReference include, an assets-file
+        // framework reference, a runtimeconfig framework name) and joins every pack, cache and
+        // shared root as one path segment, so a name that is itself a path would select any
+        // directory with the pack layout and its DLLs would join the compilation.
+        if (!PathSegments.IsSafeFrameworkName(frameworkName))
+        {
+            notes.Add($"Framework name '{frameworkName}' was not used to resolve a reference pack: only a framework or package name of plain id characters is accepted.");
+            return null;
+        }
+
         // The desktop sub-frameworks (.WPF/.WindowsForms) share one reference pack and one
         // shared framework.
         var isDesktop = frameworkName.StartsWith("Microsoft.WindowsDesktop.App", StringComparison.OrdinalIgnoreCase);
@@ -765,6 +775,12 @@ internal static class FrameworkReferences
     /// </summary>
     internal static string? FindInstalledAssembly(string assemblyName)
     {
+        // The name comes from an inspected assembly's reference rows and joins machine
+        // directories as one segment; a name with separators would probe past the layout.
+        if (!PathSegments.IsSafeSegment(assemblyName))
+        {
+            return null;
+        }
         var fileName = assemblyName + ".dll";
         try
         {

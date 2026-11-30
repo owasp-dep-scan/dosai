@@ -4535,6 +4535,13 @@ public static partial class DataFlowAnalyzer
             MetadataReader? reader = null;
             try
             {
+                // The reference name comes from the inspected assembly's metadata rows and joins
+                // the probed directories as one segment; a name carrying separators would probe
+                // past the layout, so it is refused like a missing reference.
+                if (!PathSegments.IsSafeSegment(assemblyName))
+                {
+                    return null;
+                }
                 var fileName = assemblyName + ".dll";
                 var local = _analyzedDirectories.Select(directory => Path.Combine(directory, fileName)).FirstOrDefault(File.Exists);
                 var frameworkHit = local is null && FrameworkReferences.ForTree(basePath).References.Any(entry => string.Equals(Path.GetFileNameWithoutExtension(entry.Reference.FilePath ?? entry.Key), assemblyName, StringComparison.OrdinalIgnoreCase));
