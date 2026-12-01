@@ -2784,7 +2784,7 @@ public static partial class Dosai
     // output linear in file size.
     private const int MaxUnresolvedCallsPerFileSize = 512;
 
-    /// <summary>A callee spelling above this length spans a nested call chain; such a site is skipped before its text is rendered.</summary>
+    /// <summary>A callee spelling above this length spans a call chain; such a site is recorded by its member name instead of the rendered chain.</summary>
     private const int MaxUnresolvedCalleeTextLength = 256;
 
     private sealed class SourceFileSymbols
@@ -4447,8 +4447,8 @@ public static partial class Dosai
     private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
-        private readonly HashSet<string> capCountedSites = new(StringComparer.Ordinal);
-        private readonly HashSet<string> keptPackageSiteKeys = new(StringComparer.Ordinal);
+        private int capCountedSites;
+        private readonly HashSet<(int Line, int Column, int CalleeStart)> recordedSites = [];
         private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
         private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
@@ -4625,19 +4625,25 @@ public static partial class Dosai
             var calleeSyntax = operation.Syntax is InvocationExpressionSyntax invocation
                 ? (SyntaxNode)invocation.Expression
                 : ((ObjectCreationExpressionSyntax)operation.Syntax).Type;
-            // A callee spelling that long spans a nested call chain, and rendering it is
-            // quadratic in the chain length; no real callee name is anywhere near this long,
-            // so such a site is skipped like a nameless one.
-            if (calleeSyntax.Span.Length > MaxUnresolvedCalleeTextLength)
+            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
+            var siteIsKnown = recordedSites.Contains((location.Line, location.Character, calleeSyntax.SpanStart));
+            var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
+            (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
+            if (underCap)
             {
-                return;
+                // The filters run before the cap counts the site, so only sites that give rows
+                // use up the cap, as they always did.
+                if (!PassesUnresolvedSiteFilters(operation, out resolution))
+                {
+                    return;
+                }
             }
-            var cleanName = CleanUnresolvedName(SafeSyntaxText.Text(calleeSyntax));
+
+            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax));
             if (string.IsNullOrWhiteSpace(cleanName))
             {
                 return;
             }
-            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
             var isCreation = operation.Syntax is ObjectCreationExpressionSyntax;
             var segments = cleanName.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             // The type part of the name: everything for a constructor call, everything but
@@ -4656,48 +4662,31 @@ public static partial class Dosai
                 namespaceGuess = string.Join(".", typeSegments[..^1]);
             }
 
-            // The site key counts callers, not rows: one entry per (line, column, cleaned
-            // name), and every caller of an admitted site still gets its row.
             var siteKey = $"{location.Line}:{location.Character}:{cleanName}";
-            if (!capCountedSites.Contains(siteKey) && !keptPackageSiteKeys.Contains(siteKey))
+            if (!underCap)
             {
-                if (capCountedSites.Count >= MaxUnresolvedCallsPerFileSize)
+                // Past the cap, a site is kept only when its explicit namespace qualification
+                // resolves to a package the slice's resolver knows, the first per resolved purl
+                // per file: declaring packages is not free to an attacker, and the bound keeps
+                // the output linear in file size. The purl is resolved from syntax first, so a
+                // file of padding pays no semantic binding per site.
+                var purl = namespaceGuess is null
+                    ? null
+                    : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
+                if (purl is null || keptPackagePurls.Contains(purl) || !PassesUnresolvedSiteFilters(operation, out resolution))
                 {
-                    // Past the cap, only a site whose explicit namespace qualification resolves
-                    // to a package the slice's resolver knows is kept, the first per resolved
-                    // purl per file: declaring packages is not free to an attacker, and the
-                    // bound keeps the output linear in file size.
-                    var purl = namespaceGuess is null
-                        ? null
-                        : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
-                    if (purl is null || !keptPackagePurls.Add(purl))
-                    {
-                        droppedSiteKeys.Add(siteKey);
-                        return;
-                    }
-                    keptPackageSiteKeys.Add(siteKey);
+                    droppedSiteKeys.Add(siteKey);
+                    return;
                 }
-                else
-                {
-                    capCountedSites.Add(siteKey);
-                }
+                keptPackagePurls.Add(purl);
             }
-
-            // Semantic work only for admitted sites: on normal trees every site is admitted,
-            // so the rows are exactly what the per-site filters produced before.
-            var (callers, fromInitializer) = ResolveCallers(operation, operation.Syntax.SpanStart);
-            if (callers.Count == 0)
+            else if (!siteIsKnown)
             {
-                return;
+                capCountedSites++;
             }
-            // Only sites whose target itself is missing: an invocation into an available method
-            // can still bind to IInvalidOperation when an argument carries a poisoned (error)
-            // type and overload resolution fails - GetSymbolInfo then returns real candidates,
-            // and emitting an unresolved edge for it would blame a reference that exists.
-            if (!IsMissingTarget(operation.Syntax))
-            {
-                return;
-            }
+            recordedSites.Add((location.Line, location.Character, calleeSyntax.SpanStart));
+            var callers = resolution.Callers ?? [];
+            var fromInitializer = resolution.FromInitializer;
 
             var argumentTexts = operation.Syntax switch
             {
@@ -4752,6 +4741,42 @@ public static partial class Dosai
                     ]
                 });
             }
+        }
+
+        /// <summary>
+        ///     The walker's per-site filters, in their historical order: the site has a caller,
+        ///     and its target itself is missing. An invocation into an available method can
+        ///     still bind to <c>IInvalidOperation</c> when an argument carries a poisoned (error)
+        ///     type and overload resolution fails - GetSymbolInfo then returns real candidates,
+        ///     and emitting an unresolved edge for it would blame a reference that exists.
+        /// </summary>
+        private bool PassesUnresolvedSiteFilters(IInvalidOperation operation, out (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution)
+        {
+            resolution = ResolveCallers(operation, operation.Syntax.SpanStart);
+            return resolution.Callers.Count > 0 && IsMissingTarget(operation.Syntax);
+        }
+
+        /// <summary>
+        ///     The callee's spelling. A callee longer than <see cref="MaxUnresolvedCalleeTextLength" />
+        ///     spans a call chain (<c>a.B(...).C(...).Missing</c>), and rendering it for every call
+        ///     of the chain is quadratic in the chain length, so such a callee is recorded by its
+        ///     member name alone; its receiver is a value chain, never a namespace qualification.
+        /// </summary>
+        private static string UnresolvedCalleeText(SyntaxNode callee)
+        {
+            if (callee.Span.Length <= MaxUnresolvedCalleeTextLength)
+            {
+                return SafeSyntaxText.Text(callee);
+            }
+            return callee switch
+            {
+                MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
+                MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
+                Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
+                Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple => simple.Identifier.ValueText,
+                _ => string.Empty
+            };
         }
 
         private static string CleanUnresolvedName(string name)

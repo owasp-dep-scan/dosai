@@ -189,6 +189,8 @@ past the cap are not recorded and one further line names the cap, the files that
 the sites not recorded, and the first few files in file order; call sites whose namespace
 qualification resolves to a package the run knows are kept past the cap, so padding a file with
 calls that never bind cannot hide a package call from `MethodCalls` and `PackageReachability`.
+Only sites that give a row count against the cap, and an unresolved call whose callee spans more
+than 256 characters (the end of a long call chain) is recorded under its member name alone.
 Restore-output refusals are also per-root diagnostics: a `packageFolders` entry that is a UNC
 path, not absolute, unresolvable, outside every trusted root, or naming an in-tree folder that
 resolves outside the scanned tree is skipped with a line naming the entry and the reason, and a
