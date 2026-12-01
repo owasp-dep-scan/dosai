@@ -582,6 +582,10 @@ public static partial class Dosai
 
     private static MethodsSlice BuildMethodsSlice(string path, Frameworks.FrameworkAnalysisOptions? frameworkOptions, BuildPreparationMode buildPreparation)
     {
+        // A tree must never supply the dotnet that the runtime probe or a restore runs: the
+        // root is excluded from executable resolution for this analysis and everything it
+        // starts (the probe is memoized once per process, so the first analysis decides).
+        using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
         var assemblyDiagnostics = new List<string>();

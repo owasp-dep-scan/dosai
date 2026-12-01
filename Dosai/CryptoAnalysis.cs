@@ -314,6 +314,10 @@ public static partial class CryptoAnalyzer
 
     private static CryptoAnalysisResult AnalyzeCore(string path, MethodsSlice? methodsSlice, BuildPreparationMode buildPreparation, CryptoDataFlowDetail dataFlowDetail, string? methodsReportPath, string? dataFlowsReportPath)
     {
+        // A tree must never supply the dotnet that the runtime probe or a restore runs: the
+        // root is excluded from executable resolution for this analysis and everything it
+        // starts (the probe is memoized once per process, so the first analysis decides).
+        using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
             throw new FileNotFoundException($"Path does not exist: {path}", path);
