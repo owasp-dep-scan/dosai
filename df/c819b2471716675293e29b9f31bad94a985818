@@ -1,0 +1,38 @@
+Dosai/CryptoAnalysis.cs
+  s_4407196b7aea68::t_6ff11a89b51850 716,1419
+  s_4407196b7aea68::t_e76990b4653afa 997,1005,1315-1322,1331-1333
+Dosai.Tests/RegexLinearTimeTests.cs
+  s_4407196b7aea68::t_6ff11a89b51850 13
+Dosai/Reachability.cs
+  s_4407196b7aea68::t_da034eb7f02fdb 34
+  s_4407196b7aea68::t_6ff11a89b51850 33
+Dosai/Frameworks/Providers/ProtobufProvider.cs
+  s_4407196b7aea68::t_6ff11a89b51850 210
+Dosai/Frameworks/Providers/RazorBlazorProvider.cs
+  s_4407196b7aea68::t_6cad15a4eb7974 543-544
+  s_4407196b7aea68::t_071c7a697a028e 557-560,562-563,565
+Dosai.Tests/SecurityReportFindingsTests.cs
+  s_4407196b7aea68::t_c1b460a38f05a0 1-4,14,112,220,347,463
+  s_4407196b7aea68::t_64777ed2a783e9 389-391
+Dosai/DataFlow.cs
+  s_4407196b7aea68::t_419efe1ed1c296 5248-5249
+  s_4407196b7aea68::t_60cbf52f1c1b4f 319,4810,5231-5247,5250-5254
+  s_4407196b7aea68::t_6ff11a89b51850 1527,5939,6198
+  s_4407196b7aea68::t_be6fc0b9ee57d0 5255-5256
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dfc819b2471716675293e29b9f31bad94a985818",
+  "prompts": {},
+  "sessions": {
+    "s_4407196b7aea68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d7d76d27-a724-463c-b21d-c7ff06acc3fd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
