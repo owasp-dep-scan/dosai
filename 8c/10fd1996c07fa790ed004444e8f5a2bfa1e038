@@ -1,0 +1,81 @@
+Dosai/NuGetRestoreCache.cs
+  s_3c9d2cf4cc7896::t_8def479f23111c 338
+Dosai/TargetFrameworkDetection.cs
+  s_3c9d2cf4cc7896::t_11ab21dac6b8b2 314
+  s_3c9d2cf4cc7896::t_22b3cb98bd173d 321
+Dosai/CryptoAnalysis.cs
+  s_3c9d2cf4cc7896::t_db6873211c602c 1407-1409
+  s_3c9d2cf4cc7896::t_4b6f886ff4c77f 709-714
+  s_3c9d2cf4cc7896::t_2aeeee8c66c11c 1363-1365
+  s_3c9d2cf4cc7896::t_25f4419bcf5a51 168,179-183,878,880,882,887,892,911,915,926,931,936,976,978,980,991,993,995,997,999,1001,1003,1005,1007,1009,1011,1013,1015,1017,1066,1324-1359
+  s_3c9d2cf4cc7896::t_6d1b5f62cc6a18 1302,1320-1323
+Dosai/PathSegments.cs
+  s_3c9d2cf4cc7896::t_deecd8ad9c84e2 88,92
+Dosai/DataFlow.cs
+  s_3c9d2cf4cc7896::t_4ce4774cd07aa8 5916-5918
+  s_3c9d2cf4cc7896::t_49f2d8085cbb48 6174-6202
+  s_3c9d2cf4cc7896::t_4b6f886ff4c77f 1520-1525
+  s_3c9d2cf4cc7896::t_6a36ca89898329 1636,1638,1640,1645,1650,1663-1665
+  s_3c9d2cf4cc7896::t_8def479f23111c 2795
+  s_3c9d2cf4cc7896::t_fd0f502e2175d8 319-321,4806-4810
+  s_3c9d2cf4cc7896::t_3139772e94c178 4811-4814,6203
+Dosai/MsBuildImports.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 769,773,778,919,924,927
+  s_3c9d2cf4cc7896::t_e8604a267fb533 131-132,151-152,559
+Dosai/Reachability.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 12,15
+  s_3c9d2cf4cc7896::t_e34dc0e8983c35 34
+  s_3c9d2cf4cc7896::t_4ce4774cd07aa8 31-33
+Dosai/AssemblyEndpointAnalyzer.cs
+  s_3c9d2cf4cc7896::t_3c4f3a3bd61e3b 548
+  s_3c9d2cf4cc7896::t_bb564b6bdb7cb2 398-399
+Dosai/LanguageFrontendAnalyzer.cs
+  s_3c9d2cf4cc7896::t_21fa3084a9293a 36
+  s_3c9d2cf4cc7896::t_7f6511c8beea2e 234,444,541,565,657,952-966
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 15,18,21,24,27,30,39,42,45
+Dosai/AssemblyCallGraphAnalyzer.cs
+  s_3c9d2cf4cc7896::t_127a495d7ac902 1652-1656
+  s_3c9d2cf4cc7896::t_7f6511c8beea2e 9,675
+  s_3c9d2cf4cc7896::t_e8d8debb626617 1657
+Dosai/TreeFrameworks.cs
+  s_3c9d2cf4cc7896::t_deecd8ad9c84e2 350,353
+Dosai/Frameworks/Providers/ProtobufProvider.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 260,264,268,271,274,277
+  s_3c9d2cf4cc7896::t_a746ab37d37677 209-211,214,242-255
+  s_3c9d2cf4cc7896::t_4af1fe0e468eb1 256-257
+Dosai/Frameworks/Providers/RazorBlazorProvider.cs
+  s_3c9d2cf4cc7896::t_ab7383fec147a3 62-63,383,385,397,539-578
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 516,525,528,532,536
+Dosai/Dosai.cs
+  s_3c9d2cf4cc7896::t_2c2d135226b1bc 2783-2785
+  s_3c9d2cf4cc7896::t_7f6511c8beea2e 3856
+  s_3c9d2cf4cc7896::t_6ba4154bf728a6 4610-4613,4621-4627,4631,4682-4703
+  s_3c9d2cf4cc7896::t_8f165410efcb59 118
+  s_3c9d2cf4cc7896::t_127a495d7ac902 5392-5394
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 29,32,35,38,41,44,47
+Dosai/PackageUrlResolver.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 1179
+  s_3c9d2cf4cc7896::t_367f81f16bf217 1184,1189
+Dosai/GlobalUsings.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 804,808,811,814
+Dosai/Frameworks/FrameworkRegistry.cs
+  s_3c9d2cf4cc7896::t_bb564b6bdb7cb2 129-132
+Dosai/Frameworks/ProviderHelpers.cs
+  s_3c9d2cf4cc7896::t_9794751d62eb6f 307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c10fd1996c07fa790ed004444e8f5a2bfa1e038",
+  "prompts": {},
+  "sessions": {
+    "s_3c9d2cf4cc7896": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_e804091d-8bda-4b0a-9012-67329fe226a7",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
