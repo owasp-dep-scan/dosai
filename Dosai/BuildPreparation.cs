@@ -85,8 +85,8 @@ public static class BuildPreparation
     {
         try
         {
-            var solutions = Directory.EnumerateFiles(root, "*.sln", SearchOption.TopDirectoryOnly)
-                .Concat(Directory.EnumerateFiles(root, "*.slnx", SearchOption.TopDirectoryOnly))
+            var solutions = SafeFileRead.EnumerateTopLevelFilesSafe(root, "*.sln")
+                .Concat(SafeFileRead.EnumerateTopLevelFilesSafe(root, "*.slnx"))
                 .Order(StringComparer.Ordinal)
                 .ToList();
             if (solutions.Count > 0)
@@ -134,7 +134,7 @@ public static class BuildPreparation
         // name could let the tree supply dotnet through a PATH entry while the child runs
         // with the tree as its working directory. The tree stays the working directory so
         // restore and build keep seeing the repository they are run against.
-        var dotnet = SafeProcess.ResolveDotnet(root);
+        var dotnet = SafeProcess.ResolveDotnet([root]);
         if (dotnet is null)
         {
             Console.Error.WriteLine($"dosai: no absolute dotnet executable found for {verb}; analyzing the tree as-is.");

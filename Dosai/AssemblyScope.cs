@@ -145,8 +145,7 @@ internal static class AssemblyScope
                 continue;
             }
 
-            var relativePath = Path.GetRelativePath(path, file);
-            if (!includeBuildArtifacts && HasDirectorySegment(relativePath, ObjSegment))
+            if (!includeBuildArtifacts && PathSegments.HasDirectorySegmentBelowRoot(path, file, ObjSegment))
             {
                 continue;
             }
@@ -166,7 +165,7 @@ internal static class AssemblyScope
         var excludedBin = new List<string>();
         foreach (var file in scoped)
         {
-            (excludesBin && HasDirectorySegment(Path.GetRelativePath(path, file), BinSegment) ? excludedBin : files).Add(file);
+            (excludesBin && PathSegments.HasDirectorySegmentBelowRoot(path, file, BinSegment) ? excludedBin : files).Add(file);
         }
 
         return (files, excludedBin);
@@ -188,9 +187,4 @@ internal static class AssemblyScope
         extension.Equals(Constants.AssemblyExtension, StringComparison.OrdinalIgnoreCase) ||
         extension.Equals(Constants.ExeExtension, StringComparison.OrdinalIgnoreCase);
 
-    private static bool HasDirectorySegment(string relativePath, string segment)
-    {
-        var parts = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return parts.Take(Math.Max(0, parts.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
-    }
 }

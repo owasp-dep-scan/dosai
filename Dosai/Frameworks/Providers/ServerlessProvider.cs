@@ -403,7 +403,7 @@ foreach (var tree in ctx.CSharpTrees)
         {
             try
             {
-                using var document = JsonDocument.Parse(File.ReadAllText(hostJson));
+                using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(hostJson, out var hostJsonText) ? hostJsonText : throw new IOException($"could not read {hostJson}"));
                 if (document.RootElement.TryGetProperty("extensions", out var extensions) &&
                     extensions.TryGetProperty("http", out var http) &&
                     http.TryGetProperty("routePrefix", out var routePrefix) &&
@@ -428,7 +428,7 @@ foreach (var tree in ctx.CSharpTrees)
         {
             try
             {
-                using var document = JsonDocument.Parse(File.ReadAllText(functionJson));
+                using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(functionJson, out var functionJsonText) ? functionJsonText : throw new IOException($"could not read {functionJson}"));
                 if (!document.RootElement.TryGetProperty("bindings", out var bindings))
                 {
                     continue;

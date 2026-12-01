@@ -316,6 +316,9 @@ public sealed class DataFlowResult
 
 public static partial class DataFlowAnalyzer
 {
+    /// <summary>Longest operation text rendered whole for code-sink matching; a longer node is matched on a window of this many characters.</summary>
+    private const int MaxInvalidSinkTextLength = 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -359,6 +362,10 @@ public static partial class DataFlowAnalyzer
 
     private static DataFlowResult AnalyzeCore(string path, string? patternsPath, string? patternPacks, string? suppressionsPath, BuildPreparationMode buildPreparation)
     {
+        // A tree must never supply the dotnet that the runtime probe or a restore runs: the
+        // root is excluded from executable resolution for this analysis and everything it
+        // starts (the probe is memoized once per process, so the first analysis decides).
+        using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
             throw new FileNotFoundException($"Path does not exist: {path}", path);
@@ -825,7 +832,7 @@ public static partial class DataFlowAnalyzer
             return defaults;
         }
 
-        var json = File.ReadAllText(patternsPath);
+        var json = SafeFileRead.TryReadAllText(patternsPath, out var patternsJson) ? patternsJson : throw new IOException($"the patterns file could not be read: {patternsPath}");
         DataFlowPatternSet userPatterns;
         try
         {
@@ -1469,8 +1476,8 @@ public static partial class DataFlowAnalyzer
             {
                 continue;
             }
-            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+            if (PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj") ||
+                PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin") ||
                 Path.GetFileName(file).EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -1514,6 +1521,12 @@ public static partial class DataFlowAnalyzer
             for (var index = 0; index < lines.Length; index++)
             {
                 var line = lines[index];
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    // A blank line carries no source, sink or assignment, and a hostile file
+                    // of blank lines must not pay the per-line scan budget.
+                    continue;
+                }
                 UpdateLanguageContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
                 var sourceMatch = MatchLanguageSource(line, language, patterns);
                 var assignedName = ExtractAssignedName(line, language);
@@ -1624,21 +1637,21 @@ public static partial class DataFlowAnalyzer
         var trimmed = line.Trim();
         if (language == "fsharp")
         {
-            var module = Regex.Match(trimmed, @"^(?:namespace|module)\s+([\w\.]+)");
+            var module = DataFlowLineRegexes.FSharpModuleLineRegex().Match(trimmed);
             if (module.Success) namespaceName = module.Groups[1].Value;
-            var type = Regex.Match(trimmed, @"^type\s+(\w+)");
+            var type = DataFlowLineRegexes.FSharpTypeLineRegex().Match(trimmed);
             if (type.Success) className = type.Groups[1].Value;
-            var fn = Regex.Match(trimmed, @"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)");
+            var fn = DataFlowLineRegexes.FSharpFunctionLineRegex().Match(trimmed);
             if (fn.Success) methodName = fn.Groups[1].Value;
         }
         else if (language == "r")
         {
-            var fn = Regex.Match(trimmed, @"^(\w+)\s*(?:<-|=)\s*function\s*\(");
+            var fn = DataFlowLineRegexes.RFunctionLineRegex().Match(trimmed);
             if (fn.Success) methodName = fn.Groups[1].Value;
         }
         else
         {
-            var fn = Regex.Match(trimmed, @"(?:(\w+)::)?(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{");
+            var fn = DataFlowLineRegexes.CppFunctionLineRegex().Match(trimmed);
             if (fn.Success)
             {
                 if (fn.Groups[1].Success) className = fn.Groups[1].Value;
@@ -1651,9 +1664,9 @@ public static partial class DataFlowAnalyzer
     {
         var match = language switch
         {
-            "r" => Regex.Match(line, @"\b([A-Za-z_][\w.]*)\s*(?:<-|=)"),
-            "fsharp" => Regex.Match(line, @"\blet\s+(?:mutable\s+)?([A-Za-z_][\w']*)\s*="),
-            _ => Regex.Match(line, @"\b(?:auto|char\*|std::string|string|const\s+char\*)?\s*([A-Za-z_][\w]*)\s*=")
+            "r" => DataFlowLineRegexes.RAssignmentLineRegex().Match(line),
+            "fsharp" => DataFlowLineRegexes.FSharpAssignmentLineRegex().Match(line),
+            _ => DataFlowLineRegexes.CppAssignmentLineRegex().Match(line)
         };
         return match.Success ? match.Groups[1].Value : null;
     }
@@ -1716,7 +1729,8 @@ public static partial class DataFlowAnalyzer
             }
             try
             {
-                return MetadataReference.CreateFromFile(referencePath);
+                // Build output is tree content: bytes through the confined open.
+                return CompilationReferenceSet.CreateFromTreeFile(referencePath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
             {
@@ -1783,8 +1797,9 @@ public static partial class DataFlowAnalyzer
         try
         {
             // FileShare.Delete matches the other metadata readers: probing a file must never
-            // stop the owning build from replacing or deleting it.
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // stop the owning build from replacing or deleting it. The confined open refuses
+            // a tree file whose resolved location leaves the tree, and never blocks on a FIFO.
+            using var stream = SafeFileRead.OpenRead(filePath);
             using var peReader = new PEReader(stream);
             return peReader is { HasMetadata: true, PEHeaders.CorHeader: not null };
         }
@@ -2781,7 +2796,7 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, HashSet<string>> _memberKeysByReceiver = new(StringComparer.Ordinal);
 
         /// <summary>Spacing-tolerant hardening marker, shared by the declarator and assignment hooks.</summary>
-        private static readonly Regex HardeningMarkerRegex = new(@"XmlResolver\s*=\s*null|DtdProcessing\s*=\s*(DtdProcessing\s*\.\s*)?(Prohibit|Ignore)", RegexOptions.Compiled);
+        private static readonly Regex HardeningMarkerRegex = new(@"XmlResolver\s*=\s*null|DtdProcessing\s*=\s*(DtdProcessing\s*\.\s*)?(Prohibit|Ignore)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
         public override void Visit(IOperation? operation)
         {
@@ -4792,7 +4807,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var operationText = SyntaxText(operation.Syntax);
+            var operationText = BoundedSinkText(operation.Syntax);
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
@@ -5211,6 +5226,34 @@ public static partial class DataFlowAnalyzer
                 : new TaintTrace(nodeIds, taintKinds, fieldPaths,
                     sanitizedFor is { Count: > 0 } ? sanitizedFor : null,
                     sanitizedFor is { Count: > 0 } ? sanitizers!.Where(pattern => pattern.SanitizesCategories.Any(category => sanitizedFor.Contains(category, StringComparer.OrdinalIgnoreCase))).Distinct().ToList() : null);
+        }
+
+        /// <summary>
+        ///     The operation's text for code-sink matching, bounded: rendering the whole text of
+        ///     every invalid call on a chain spans every call before it, which made a file of
+        ///     chained calls quadratic. A longer node is matched on a window of
+        ///     <see cref="MaxInvalidSinkTextLength" /> characters around the opening of its
+        ///     argument list, where a code pattern such as <c>Html.Raw(</c> sits, so a sink with
+        ///     a long argument (a multi-line SQL literal) is still found.
+        /// </summary>
+        private string BoundedSinkText(SyntaxNode syntax)
+        {
+            // FullSpan, not Span: Span trims trivia by walking the first and last token paths,
+            // which costs the depth of a chain on every node of it.
+            var span = syntax.FullSpan;
+            if (span.Length <= MaxInvalidSinkTextLength)
+            {
+                return SyntaxText(syntax);
+            }
+            var pivot = syntax switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.FullSpan.Start,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.FullSpan.Start,
+                _ => span.Start
+            };
+            var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
+            var end = Math.Min(span.End, start + MaxInvalidSinkTextLength);
+            return syntax.SyntaxTree.GetText().ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end));
         }
 
         private string SyntaxText(SyntaxNode syntax)
@@ -5893,7 +5936,9 @@ public static partial class DataFlowAnalyzer
     {
         public const int MaxAnalyzedPatternLength = 200;
 
-        /// <summary>Matches a group whose body contains an inner quantifier: e.g. (a+)*, ((a)*)+, (a{2,3})*.</summary>
+        /// <summary>Matches a group whose body contains an inner quantifier: e.g. (a+)*, ((a)*)+, (a{2,3})*.
+        /// These two parse user-supplied pattern strings, so backtracking semantics must stay
+        /// (RegexLinearTimeTests allowlists them); the input is bounded to MaxAnalyzedPatternLength.</summary>
         [GeneratedRegex(@"\([^()]*[+*{][^()]*\)[+*\{]")]
         private static partial Regex NestedQuantifierRegex();
 
@@ -5931,8 +5976,9 @@ public static partial class DataFlowAnalyzer
                 {
                     // The syntax names the invoked method, so a call that is not IsMatch/Match/Matches
                     // cannot qualify; skipping it before GetOperation keeps a file without regex calls
-                    // from being bound a third time (deep fluent chains bind superlinearly).
-                    if (InvokedMemberName(invocation) is { } invokedName && invokedName is not ("IsMatch" or "Match" or "Matches"))
+                    // from being bound a third time (deep fluent chains bind superlinearly). A callee
+                    // that is not a name (a call chain such as "()()()") is no regex call either.
+                    if (InvokedMemberName(invocation) is not ("IsMatch" or "Match" or "Matches"))
                     {
                         continue;
                     }
@@ -6148,4 +6194,34 @@ public sealed class FrameworkTaintSeedIndex
             seed.LineNumber == lineNumber);
 
     private static string Key(string? fileName, string methodName) => $"{fileName}|{methodName}";
+}
+
+/// <summary>Line scanners of the language frontends' fallback assignment and declaration
+/// pass. Cached and NonBacktracking: the text is the scanned file itself, so a hostile file
+/// must not buy quadratic matching.</summary>
+internal static partial class DataFlowLineRegexes
+{
+    [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpModuleLineRegex();
+
+    [GeneratedRegex(@"^type\s+(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpTypeLineRegex();
+
+    [GeneratedRegex(@"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpFunctionLineRegex();
+
+    [GeneratedRegex(@"^(\w+)\s*(?:<-|=)\s*function\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex RFunctionLineRegex();
+
+    [GeneratedRegex(@"(?:(\w+)::)?(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex CppFunctionLineRegex();
+
+    [GeneratedRegex(@"\b([A-Za-z_][\w.]*)\s*(?:<-|=)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex RAssignmentLineRegex();
+
+    [GeneratedRegex(@"\blet\s+(?:mutable\s+)?([A-Za-z_][\w']*)\s*=", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpAssignmentLineRegex();
+
+    [GeneratedRegex(@"\b(?:auto|char\*|std::string|string|const\s+char\*)?\s*([A-Za-z_][\w]*)\s*=", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex CppAssignmentLineRegex();
 }

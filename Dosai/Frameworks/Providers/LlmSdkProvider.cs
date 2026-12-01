@@ -89,7 +89,7 @@ public sealed partial class LlmSdkProvider : IFrameworkProvider
         {
             try
             {
-                AddPrompt(ctx, results, File.ReadAllText(promptFile), promptFile, 1);
+                AddPrompt(ctx, results, SafeFileRead.TryReadAllText(promptFile, out var promptText) ? promptText : string.Empty, promptFile, 1);
             }
             catch (IOException)
             {

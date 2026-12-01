@@ -25,7 +25,7 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
             string text;
             try
             {
-                text = File.ReadAllText(protoFile);
+                text = SafeFileRead.TryReadAllText(protoFile, out var protoText) ? protoText : string.Empty;
             }
             catch (IOException)
             {
@@ -128,7 +128,7 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
         {
             try
             {
-                var text = File.ReadAllText(projectFile);
+                var text = SafeFileRead.TryReadAllText(projectFile, out var projectText) ? projectText : string.Empty;
                 foreach (Match item in ProtobufItemRegex().Matches(text))
                 {
                     var include = ProtobufIncludeRegex().Match(item.Value);
@@ -206,12 +206,13 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
         var keywordIndex = text.IndexOf(keyword + " ", start, StringComparison.Ordinal);
         while (keywordIndex >= 0)
         {
-            var nameMatch = System.Text.RegularExpressions.Regex.Match(text[(keywordIndex + keyword.Length)..], @"^\s*(\w+)");
+            // The name is scanned in place: matching a fresh substring copy of the whole rest
+            // of the file per keyword hit was quadratic on a file of hits.
+            var name = ScanNameAfter(text, keywordIndex + keyword.Length);
             var openBrace = text.IndexOf('{', keywordIndex);
             var semicolon = text.IndexOf(';', keywordIndex);
-            if (nameMatch.Success)
+            if (name.Length > 0)
             {
-                var name = nameMatch.Groups[1].Value;
                 if (openBrace >= 0 && (semicolon < 0 || openBrace < semicolon))
                 {
                     var depth = 1;
@@ -238,25 +239,41 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
         return null;
     }
 
+
+    /// <summary>The word character run after the keyword's whitespace, scanned in place.</summary>
+    private static string ScanNameAfter(string text, int position)
+    {
+        while (position < text.Length && (text[position] == ' ' || text[position] == '\t' || text[position] == '\r' || text[position] == '\n'))
+        {
+            position++;
+        }
+        var start = position;
+        while (position < text.Length && (char.IsLetterOrDigit(text[position]) || text[position] == '_'))
+        {
+            position++;
+        }
+        return text[start..position];
+    }
+
     private sealed record KeywordBlock(string Name, string Header, string Body, int End);
 
-    [GeneratedRegex(@"^\s*package\s+([\w\.]+)\s*;", RegexOptions.Multiline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*package\s+([\w\.]+)\s*;", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex PackageRegex();
 
     // google.api.http annotation body, e.g. { post: "/v1/echo" body: "*" } or { get: "/v1/x/{id}" }
-    [GeneratedRegex(@"(?<verb>get|post|put|patch|delete)\s*:\s*\""(?<path>[^\""]+)\""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<verb>get|post|put|patch|delete)\s*:\s*\""(?<path>[^\""]+)\""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex HttpRuleRegex();
 
     // rpc Name (stream? Input) returns (stream? Output), the scanner already stripped braces.
-    [GeneratedRegex(@"rpc\s+(?<name>\w+)\s*\(\s*(?<inStream>stream\s+)?(?<input>[\w\.]+)\s*\)\s*returns\s*\(\s*(?<outStream>stream\s+)?(?<output>[\w\.]+)\s*\)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"rpc\s+(?<name>\w+)\s*\(\s*(?<inStream>stream\s+)?(?<input>[\w\.]+)\s*\)\s*returns\s*\(\s*(?<outStream>stream\s+)?(?<output>[\w\.]+)\s*\)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex RpcSignatureRegex();
 
-    [GeneratedRegex(@"<Protobuf\b[^>]*>", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<Protobuf\b[^>]*>", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex ProtobufItemRegex();
 
-    [GeneratedRegex(@"Include=\""(?<include>[^\""]+)\""", RegexOptions.Compiled)]
+    [GeneratedRegex(@"Include=\""(?<include>[^\""]+)\""", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex ProtobufIncludeRegex();
 
-    [GeneratedRegex(@"GrpcServices=\""(?<grpc>[^\""]+)\""", RegexOptions.Compiled)]
+    [GeneratedRegex(@"GrpcServices=\""(?<grpc>[^\""]+)\""", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex ProtobufGrpcServicesRegex();
 }

@@ -347,9 +347,9 @@ internal static partial class TreeFrameworks
     private static bool PropertyIsTrue(string root, string project, string projectDirectory, string content, string propertyName) =>
         MsBuildImports.PropertyValue(root, projectDirectory, project, content, propertyName)?.Equals("true", StringComparison.OrdinalIgnoreCase) == true;
 
-    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProjectSdkAttributeRegex();
 
-    [GeneratedRegex(@"<AssemblyName\b[^>]*>([^<]*)</AssemblyName\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<AssemblyName\b[^>]*>([^<]*)</AssemblyName\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex AssemblyNameRegex();
 }

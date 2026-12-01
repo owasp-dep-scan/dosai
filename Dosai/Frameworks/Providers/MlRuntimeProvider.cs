@@ -152,7 +152,7 @@ public sealed class MlRuntimeProvider : IFrameworkProvider
             }
             // Matched by enumeration rather than by path so a case-insensitive filesystem still
             // resolves the artifact recorded during discovery.
-            var artifact = Directory.EnumerateFiles(directory, name).FirstOrDefault();
+            var artifact = SafeFileRead.EnumerateTopLevelFilesSafe(directory, name).FirstOrDefault();
             return artifact is null ? 0 : new FileInfo(artifact).Length;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -242,7 +242,7 @@ public sealed class MlRuntimeProvider : IFrameworkProvider
     {
         try
         {
-            using var stream = File.OpenRead(path);
+            using var stream = SafeFileRead.OpenRead(path);
             if (stream.Length > MaxHashableArtifactBytes)
             {
                 return null;

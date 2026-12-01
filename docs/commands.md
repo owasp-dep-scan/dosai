@@ -181,6 +181,23 @@ The MCP `dosai.methods` tool takes the same list as an optional `sections` argum
 
 Reflection-based assembly inventory is enriched with IL method-body call graph extraction for managed binaries. Portable PDBs improve call locations: an IL call record and its edge carry the source file relative to `--path` like source rows do, a tree-built assembly's deterministic (`/_/`) or foreign build paths are placed in the tree, and a file with no place in the tree leaves `Path` out with `FileName` still set (issue #79). The binary call graph includes direct calls, constructor calls, generated async/iterator call collapse, delegate/event callback targets, and shared CHA/RTA-style virtual candidates for instantiated application types. Roslyn semantic quality depends on available references. F#, R, and VC++ frontends are conservative and may over-approximate calls when full project metadata is absent. VC++ extraction does not yet perform full libclang semantic analysis. Should Roslyn throw while resolving an implementing member for a dispatch candidate, Dosai abandons that one candidate, keeps the direct edge and the call's other candidates, and appends `Dispatch resolution failed at N call site(s), first <file>:<line> (...)` to `Diagnostics` instead of aborting the scan. (A call to a generic method declared on a generic interface used to hit this and abort `methods`; it now resolves, issue #64.)
 
+Two diagnostics explain degraded call binding. When call sites could not bind because an
+assembly was missing, `Diagnostics` carries the `Semantic binding failed for N call sites ...`
+line, which names the reason (no framework references, missing reference packs, or missing
+target assemblies). When a file holds more than 512 distinct unresolved call sites, the sites
+past the cap are not recorded and one further line names the cap, the files that reached it,
+the sites not recorded, and the first few files in file order; call sites whose namespace
+qualification resolves to a package the run knows are kept past the cap, so padding a file with
+calls that never bind cannot hide a package call from `MethodCalls` and `PackageReachability`.
+Only sites that give a row count against the cap, and an unresolved call whose callee spans more
+than 256 characters (the end of a long call chain) is recorded under its member name alone.
+Restore-output refusals are also per-root diagnostics: a `packageFolders` entry that is a UNC
+path, not absolute, unresolvable, outside every trusted root, or naming an in-tree folder that
+resolves outside the scanned tree is skipped with a line naming the entry and the reason, and a
+library path or compile asset whose segments are not plain path segments (or whose resolved
+location leaves an in-tree package folder) is skipped with a line naming the assets file, the
+package, and the refused value.
+
 `methods` also accepts `--mcp-allowlist <file>` (schema 4.1.0): a policy file of approved MCP
 stdio transport commands (one per line, `#` comments). Commands on the list are not flagged by the
 MCP transport security assessment that runs with the endpoint security findings.

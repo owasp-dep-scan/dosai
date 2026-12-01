@@ -126,10 +126,10 @@ public static class FrameworkRegistry
     ///     entry-point set also makes the referential-integrity guarantee structural: an id is only ever
     ///     written if the entry point it names exists.
     /// </remarks>
-    private static readonly System.Text.RegularExpressions.Regex FallbackPolicy = new(@"\bFallbackPolicy\s*=", System.Text.RegularExpressions.RegexOptions.Compiled);
-    private static readonly System.Text.RegularExpressions.Regex ControllersRequireAuthorization = new(@"\bMap(?:Controllers|DefaultControllerRoute|ControllerRoute)\s*\([^;]*?\)\s*\.\s*RequireAuthorization\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.Singleline);
-    private static readonly System.Text.RegularExpressions.Regex PagesRequireAuthorization = new(@"\bMapRazorPages\s*\(\s*\)\s*\.\s*RequireAuthorization\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled);
-    private static readonly System.Text.RegularExpressions.Regex GlobalAuthorizeFilter = new(@"\bFilters\s*\.\s*Add\s*(?:<\s*AuthorizeFilter\s*>|\(\s*new\s+AuthorizeFilter\b)", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex FallbackPolicy = new(@"\bFallbackPolicy\s*=", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+    private static readonly System.Text.RegularExpressions.Regex ControllersRequireAuthorization = new(@"\bMap(?:Controllers|DefaultControllerRoute|ControllerRoute)\s*\([^;]*?\)\s*\.\s*RequireAuthorization\s*\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+    private static readonly System.Text.RegularExpressions.Regex PagesRequireAuthorization = new(@"\bMapRazorPages\s*\(\s*\)\s*\.\s*RequireAuthorization\s*\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+    private static readonly System.Text.RegularExpressions.Regex GlobalAuthorizeFilter = new(@"\bFilters\s*\.\s*Add\s*(?:<\s*AuthorizeFilter\s*>|\(\s*new\s+AuthorizeFilter\b)", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     /// <summary>
     ///     Authorization configured for the whole application rather than per endpoint: an

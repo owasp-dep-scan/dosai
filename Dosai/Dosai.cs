@@ -26,25 +26,25 @@ namespace Depscan;
 
 internal static partial class FSharpRegex
 {
-    [GeneratedRegex(@"^\s*module\s+([\w\.]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*module\s+([\w\.]+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Module();
 
-    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Type();
 
-    [GeneratedRegex(@"^\s*let\s+(rec\s+)?(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*let\s+(rec\s+)?(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Function();
 
-    [GeneratedRegex(@"^\s*member\s+(\w+|\.)\.(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*member\s+(\w+|\.)\.(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Member();
 
-    [GeneratedRegex(@"^\s*new\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*new\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Constructor();
 
-    [GeneratedRegex(@"^\s*open\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*open\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Open();
 
-    [GeneratedRegex(@"(\w+)\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(\w+)\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex MethodCall();
 }
 
@@ -77,7 +77,14 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
 
     protected override Assembly? Load(AssemblyName assemblyName)
     {
-        var fileName = assemblyName.Name + Constants.AssemblyExtension;
+        // The reference name comes from the inspected assembly's metadata and joins the probed
+        // directories as one segment; a name carrying separators would probe past the layout.
+        var referenceName = assemblyName.Name;
+        if (!PathSegments.IsSafeSegment(referenceName))
+        {
+            return null;
+        }
+        var fileName = referenceName + Constants.AssemblyExtension;
         return Probe(_inspectedDirectories, fileName, LoadWithoutLockingFile)
                ?? Probe(_sharedFrameworkDirectories, fileName, LoadFromAssemblyPath);
     }
@@ -85,7 +92,8 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
     /// <summary>Loads an inspected assembly by value so no handle outlives the read.</summary>
     internal Assembly LoadWithoutLockingFile(string assemblyPath)
     {
-        using var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Inspected assemblies are tree content: the confined open keeps a swapped file out.
+        using var stream = SafeFileRead.OpenRead(assemblyPath);
         return LoadFromStream(stream);
     }
 
@@ -107,7 +115,7 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
 /// <summary>
 /// Dotnet Source and Assembly Inspector
 /// </summary>
-public static class Dosai
+public static partial class Dosai
 {
     #region Signature Helpers
 
@@ -574,6 +582,10 @@ public static class Dosai
 
     private static MethodsSlice BuildMethodsSlice(string path, Frameworks.FrameworkAnalysisOptions? frameworkOptions, BuildPreparationMode buildPreparation)
     {
+        // A tree must never supply the dotnet that the runtime probe or a restore runs: the
+        // root is excluded from executable resolution for this analysis and everything it
+        // starts (the probe is memoized once per process, so the first analysis decides).
+        using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
         var assemblyDiagnostics = new List<string>();
@@ -1025,7 +1037,8 @@ public static class Dosai
             Directory.CreateDirectory(tempExtractionDir);
             Console.WriteLine($"Extracting NuGet package: {nupkgPath} to {tempExtractionDir}");
             using var extractionPhase = DebugLog.Phase("methods.nupkg-extraction");
-            using var archive = ZipFile.OpenRead(nupkgPath);
+            // The nupkg is the scan target, so the same confined open guards it.
+            using var archive = new System.IO.Compression.ZipArchive(SafeFileRead.OpenRead(nupkgPath), System.IO.Compression.ZipArchiveMode.Read);
             // Entry names come from an untrusted archive: SafeZipExtraction refuses any name
             // whose resolved destination would leave the extraction root, and each refused
             // entry is reported once in the slice diagnostics instead of aborting the analysis.
@@ -1622,8 +1635,9 @@ public static class Dosai
         try
         {
             // FileShare.Delete matches the other metadata readers: probing a file must never
-            // stop the owning build from replacing or deleting it.
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // stop the owning build from replacing or deleting it. The confined open refuses
+            // a tree file whose resolved location leaves the tree, and never blocks on a FIFO.
+            using var fs = SafeFileRead.OpenRead(filePath);
             using var peReader = new PEReader(fs);
             return peReader is { HasMetadata: true, PEHeaders.CorHeader: not null };
         }
@@ -1750,7 +1764,12 @@ public static class Dosai
         {
             foreach (var (name, version) in readRuntimeConfigFrameworks(path))
             {
-                if (string.IsNullOrWhiteSpace(name))
+                // Both values are tree content (the runtimeconfig sits in the analyzed tree) and
+                // join each shared root as one segment: a rooted or traversing name or version
+                // would make any directory with the layout a probing directory, and the probing
+                // opens whatever file is found there. Skip them; probing falls back to the
+                // installed frameworks.
+                if (!PathSegments.IsSafeFrameworkName(name) || !PathSegments.IsSafeNuGetVersion(version))
                 {
                     continue;
                 }
@@ -1849,9 +1868,11 @@ public static class Dosai
     /// and Microsoft.AspNetCore.App) by executing 'dotnet --list-runtimes'. The executable is
     /// resolved to an absolute path first (SafeProcess.ResolveDotnet): a bare "dotnet" would
     /// let the scanned tree supply one through a PATH entry. The probe runs once per process
-    /// across every tree, so no single scan root applies; relative PATH entries are still
-    /// rejected, and the child runs from a neutral directory, so no working-directory lookup
-    /// can resolve into a tree being scanned either.
+    /// across every tree, so no single scan root applies; instead the resolution refuses every
+    /// location a tree can plant an executable in: the current working directory, the root of
+    /// the analysis that triggered the probe, and the MCP server's confinement root (SafeProcess.ProbeExcludedRoots).
+    /// Relative PATH entries are still rejected, and the child runs from a neutral directory,
+    /// so no working-directory lookup can resolve into a tree being scanned either.
     /// </summary>
     /// <returns>A HashSet of directory paths containing the shared runtime assemblies.</returns>
     private static HashSet<string> ListDotnetSharedRuntimeRoots()
@@ -1859,7 +1880,7 @@ public static class Dosai
         var runtimePaths = new HashSet<string>();
         try
         {
-            var dotnet = SafeProcess.ResolveDotnet(scanRoot: null);
+            var dotnet = SafeProcess.ResolveDotnet(SafeProcess.ProbeExcludedRoots());
             if (dotnet is null)
             {
                 DebugLog.Log("'dotnet --list-runtimes' unavailable: no absolute dotnet executable resolved from DOTNET_HOST_PATH, DOTNET_ROOT or PATH; installed shared frameworks are not probed.");
@@ -1927,16 +1948,25 @@ public static class Dosai
                     continue;
                 }
 
-                var fileVersionInfo = FileVersionInfo.GetVersionInfo(assemblyFilePath);
-#pragma warning disable CS0472 // The result of the expression is always the same since a value of this type is never equal to 'null'
-                var buildPart = $".{fileVersionInfo.FileBuildPart}";
-                var privatePart = $".{fileVersionInfo.FilePrivatePart}";
-#pragma warning restore CS0472 // The result of the expression is always the same since a value of this type is never equal to 'null'
+                // FileVersionInfo has no handle form, so it would open the file by path and
+                // block on a special file. While a confinement scope is active the version
+                // resource is skipped (the inventory keeps the assembly's metadata version
+                // elsewhere); outside confinement the path-based read stays as it was, since
+                // the tree walk above already placed the file.
+                var (fileMajor, fileMinor, fileBuild, filePrivate) = (0, 0, 0, 0);
+                if (SafeFileRead.CurrentConfinedRoot is null && File.Exists(assemblyFilePath))
+                {
+                    var fileVersionInfo = FileVersionInfo.GetVersionInfo(assemblyFilePath);
+                    fileMajor = fileVersionInfo.FileMajorPart;
+                    fileMinor = fileVersionInfo.FileMinorPart;
+                    fileBuild = fileVersionInfo.FileBuildPart;
+                    filePrivate = fileVersionInfo.FilePrivatePart;
+                }
 
                 var assemblyInfo = new AssemblyInformation
                 {
                     Name = fileName,
-                    Version = $"{fileVersionInfo.FileMajorPart}.{fileVersionInfo.FileMinorPart}{buildPart}{privatePart}"
+                    Version = $"{fileMajor}.{fileMinor}.{fileBuild}.{filePrivate}"
                 };
 
                 assemblyInformation.Add(assemblyInfo);
@@ -2482,7 +2512,7 @@ public static class Dosai
             try
             {
                 var fileName = Path.GetFileName(sourceFilePath);
-                var fileContent = File.ReadAllText(sourceFilePath);
+                var fileContent = SafeFileRead.TryReadAllText(sourceFilePath, out var readContent) ? readContent : string.Empty;
                 var lines = fileContent.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
                 
                 string currentModule = "Global";
@@ -2744,6 +2774,19 @@ public static class Dosai
         }
     }
 
+    // Bound for hostile trees: a generated file full of broken call sites must not turn into
+    // an unbounded unresolved-edge list; real unbuilt projects stay far below this. The cap
+    // counts distinct call sites (line, column, cleaned name), so every caller of a counted
+    // site still gets its row, and a file of member initializers under several constructors
+    // cannot exhaust it with (site, caller) keys. A site past the cap is kept when its
+    // namespace qualification resolves to a package the slice's resolver knows: hiding a
+    // package call is what a padding attack is for, and one site per resolved purl keeps the
+    // output linear in file size.
+    private const int MaxUnresolvedCallsPerFileSize = 512;
+
+    /// <summary>A callee spelling above this length spans a call chain; such a site is recorded by its member name instead of the rendered chain.</summary>
+    private const int MaxUnresolvedCalleeTextLength = 256;
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -2757,6 +2800,8 @@ public static class Dosai
         public int AbandonedDispatchSites { get; set; }
         public string? FirstAbandonedDispatch { get; set; }
         public int DroppedInitializerCalls { get; set; }
+        public string? RelativePath { get; set; }
+        public int DroppedUnresolvedSites { get; set; }
     }
 
     private static Method CreateMethodFromSymbol(
@@ -2888,7 +2933,7 @@ public static class Dosai
                 continue;
             }
 
-            metadataReferences.AddBuildOutput(externalAssembly, static assembly => MetadataReference.CreateFromFile(assembly));
+            metadataReferences.AddBuildOutput(externalAssembly, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
         }
         // Restored-but-unbuilt trees: packageFolders plus the per-target compile entries in
         // project.assets.json name the package DLLs inside the NuGet cache, so semantic
@@ -3812,7 +3857,7 @@ public static class Dosai
                     }
 
                     // `#:package Id@Version`, optionally followed by RC2's `Name=Value` item metadata.
-                    var packageMatch = Regex.Match(directiveText, @"^#:\s*package\s+([A-Za-z0-9_.\-]+)(?:@(\S+))?");
+                    var packageMatch = PackageDirectiveRegex().Match(directiveText);
                     if (!packageMatch.Success)
                     {
                         continue;
@@ -3880,7 +3925,7 @@ public static class Dosai
             // method calls / object creation / property access / event assignment
             if (model is not null)
             {
-                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], allMethodCalls, sourceFilePath, fileName, relativePath, renderCache);
+                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
                 var operationNodes = csRoot is not null
                     // A primary constructor's base-type arguments (`class D(int x) : B(x)`) are its
                     // constructor initializer.
@@ -3905,6 +3950,8 @@ public static class Dosai
                 symbols.AbandonedDispatchSites = walker.AbandonedDispatchSites;
                 symbols.DroppedInitializerCalls = walker.DroppedInitializerCalls;
                 symbols.FirstAbandonedDispatch = walker.FirstAbandonedDispatch;
+                symbols.RelativePath = relativePath;
+                symbols.DroppedUnresolvedSites = walker.DroppedUnresolvedSites;
             }
 
             return symbols;
@@ -3919,6 +3966,9 @@ public static class Dosai
 
         var abandonedDispatchSites = 0;
         var droppedInitializerCalls = 0;
+        var droppedUnresolvedSites = 0;
+        var filesAtUnresolvedCallCap = 0;
+        var firstFilesAtUnresolvedCallCap = new List<string>();
         string? firstAbandonedDispatch = null;
         foreach (var fileResult in fileSymbols)
         {
@@ -3938,12 +3988,27 @@ public static class Dosai
             abandonedDispatchSites += fileResult.AbandonedDispatchSites;
             firstAbandonedDispatch ??= fileResult.FirstAbandonedDispatch;
             droppedInitializerCalls += fileResult.DroppedInitializerCalls;
+            if (fileResult.DroppedUnresolvedSites > 0)
+            {
+                filesAtUnresolvedCallCap++;
+                droppedUnresolvedSites += fileResult.DroppedUnresolvedSites;
+                if (firstFilesAtUnresolvedCallCap.Count < 3 && fileResult.RelativePath is { } capFile)
+                {
+                    firstFilesAtUnresolvedCallCap.Add(capFile);
+                }
+            }
         }
 
         if (droppedInitializerCalls > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
                 $"{droppedInitializerCalls} call site(s) in Visual Basic field and property initializers (As New clauses included) were not recorded: initializer-call attribution covers C# only (shared and per-constructor initializers are a follow-up)."));
+        }
+
+        if (filesAtUnresolvedCallCap > 0)
+        {
+            mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); call sites whose namespace qualification resolves to a known package were kept, so package reachability survives padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
@@ -4379,12 +4444,17 @@ public static class Dosai
         return string.Empty;
     }
 
-    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache) : DataFlowAnalyzer.DepthBoundedOperationWalker
+    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
-        // Bound for hostile trees: a generated file full of broken call sites must not turn
-        // into an unbounded unresolved-edge list; real unbuilt projects stay far below this.
-        private const int MaxUnresolvedCallsPerFile = 512;
-        private readonly HashSet<string> unresolvedCallKeys = new(StringComparer.Ordinal);
+        // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
+        private int capCountedSites;
+        private readonly HashSet<(int SiteStart, int CalleeStart)> recordedSites = [];
+        private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
+        private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
+        private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
+
+        /// <summary>Distinct call sites the per-file cap dropped, for the merge-time diagnostic.</summary>
+        public int DroppedUnresolvedSites => droppedSiteKeys.Count;
 
         // Roots overlap: every block, initializer and (VB) statement is handed to this walker,
         // and each nested one is already inside its parent's operation tree, which recorded a
@@ -4541,34 +4611,40 @@ public static class Dosai
         ///     to the dependency-only fallback on unbuilt trees. Record the site from syntax
         ///     with the weakest evidence kind, so consumers can tell "called but unresolvable"
         ///     from "not called at all". C# syntax only: the other frontends own their
-        ///     inventories, and <c>IInvalidOperation</c> also covers non-call syntax.
+        ///     inventories, and <c>IInvalidOperation</c> also covers non-call syntax. The
+        ///     admission decision runs on syntax alone, before any semantic binding: a hostile
+        ///     file of call sites that never bind must pay the cap's cheap path, not a Roslyn
+        ///     binding per site.
         /// </summary>
         private void AddUnresolvedCall(IInvalidOperation operation)
         {
-            if (unresolvedCallKeys.Count >= MaxUnresolvedCallsPerFile)
-            {
-                return;
-            }
             if (operation.Syntax is not (InvocationExpressionSyntax or ObjectCreationExpressionSyntax))
             {
                 return;
             }
-            var (callers, fromInitializer) = ResolveCallers(operation, operation.Syntax.SpanStart);
-            if (callers.Count == 0)
+            var calleeSyntax = operation.Syntax is InvocationExpressionSyntax invocation
+                ? (SyntaxNode)invocation.Expression
+                : ((ObjectCreationExpressionSyntax)operation.Syntax).Type;
+            // Cheapest checks first: a callee that is itself a long call chain has no name to
+            // record, and a hostile file of such chains must not pay a line lookup, a rendering
+            // or a semantic binding per site. FullSpan, not Span: a node's Span trims its trivia,
+            // which walks down the first and last token paths, so on a deep chain every Span
+            // costs the chain's depth.
+            if (calleeSyntax.FullSpan.Length > MaxUnresolvedCalleeTextLength && !HasMemberName(calleeSyntax))
             {
                 return;
             }
-            // Only sites whose target itself is missing: an invocation into an available method
-            // can still bind to IInvalidOperation when an argument carries a poisoned (error)
-            // type and overload resolution fails - GetSymbolInfo then returns real candidates,
-            // and emitting an unresolved edge for it would blame a reference that exists.
-            if (!IsMissingTarget(operation.Syntax))
+            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.Start);
+            var siteIsKnown = recordedSites.Contains(siteId);
+            var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
+            (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
+            if (underCap && !PassesUnresolvedSiteFilters(operation, out resolution))
             {
+                // The filters run before the cap counts the site, so only sites that give rows
+                // use up the cap, as they always did.
                 return;
             }
-            var cleanName = CleanUnresolvedName(operation.Syntax is InvocationExpressionSyntax invocation
-                ? SafeSyntaxText.Text(invocation.Expression)
-                : SafeSyntaxText.Text(((ObjectCreationExpressionSyntax)operation.Syntax).Type));
+            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax));
             if (string.IsNullOrWhiteSpace(cleanName))
             {
                 return;
@@ -4592,6 +4668,32 @@ public static class Dosai
                 namespaceGuess = string.Join(".", typeSegments[..^1]);
             }
 
+            var siteKey = $"{location.Line}:{location.Character}:{cleanName}";
+            if (!underCap)
+            {
+                // Past the cap, a site is kept only when its explicit namespace qualification
+                // resolves to a package the slice's resolver knows, the first per resolved purl
+                // per file: declaring packages is not free to an attacker, and the bound keeps
+                // the output linear in file size. The purl is resolved from syntax first, so a
+                // file of padding pays no semantic binding per site.
+                var purl = namespaceGuess is null
+                    ? null
+                    : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
+                if (purl is null || keptPackagePurls.Contains(purl) || !PassesUnresolvedSiteFilters(operation, out resolution))
+                {
+                    droppedSiteKeys.Add(siteKey);
+                    return;
+                }
+                keptPackagePurls.Add(purl);
+            }
+            else if (!siteIsKnown)
+            {
+                capCountedSites++;
+            }
+            recordedSites.Add(siteId);
+            var callers = resolution.Callers ?? [];
+            var fromInitializer = resolution.FromInitializer;
+
             var argumentTexts = operation.Syntax switch
             {
                 InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList(),
@@ -4601,9 +4703,10 @@ public static class Dosai
             foreach (var callerSymbol in callers)
             {
                 var sourceId = renderCache.Signature(callerSymbol);
-                // The owner joins the key: several constructors of one class each keep their
-                // row (the line:column:name key alone suppressed the second and later).
-                if (!unresolvedCallKeys.Add($"{location.Line}:{location.Character}:{cleanName}:{sourceId}"))
+                // A repeated visit of an admitted site records only the callers that have no
+                // row yet: roots overlap, and the same site is handed to the walker once per
+                // enclosing block.
+                if (!recordedSiteCallers.Add((siteKey, sourceId)))
                 {
                     continue;
                 }
@@ -4644,6 +4747,48 @@ public static class Dosai
                     ]
                 });
             }
+        }
+
+        /// <summary>
+        ///     The walker's per-site filters, in their historical order: the site has a caller,
+        ///     and its target itself is missing. An invocation into an available method can
+        ///     still bind to <c>IInvalidOperation</c> when an argument carries a poisoned (error)
+        ///     type and overload resolution fails - GetSymbolInfo then returns real candidates,
+        ///     and emitting an unresolved edge for it would blame a reference that exists.
+        /// </summary>
+        private bool PassesUnresolvedSiteFilters(IInvalidOperation operation, out (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution)
+        {
+            resolution = ResolveCallers(operation, operation.Syntax.SpanStart);
+            return resolution.Callers.Count > 0 && IsMissingTarget(operation.Syntax);
+        }
+
+        /// <summary>
+        ///     The callee's spelling. A callee longer than <see cref="MaxUnresolvedCalleeTextLength" />
+        ///     spans a call chain (<c>a.B(...).C(...).Missing</c>), and rendering it for every call
+        ///     of the chain is quadratic in the chain length, so such a callee is recorded by its
+        ///     member name alone; its receiver is a value chain, never a namespace qualification.
+        /// </summary>
+        private static bool HasMemberName(SyntaxNode callee) => callee is MemberAccessExpressionSyntax
+            or MemberBindingExpressionSyntax
+            or Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax
+            or AliasQualifiedNameSyntax
+            or Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax;
+
+        private static string UnresolvedCalleeText(SyntaxNode callee)
+        {
+            if (callee.FullSpan.Length <= MaxUnresolvedCalleeTextLength)
+            {
+                return SafeSyntaxText.Text(callee);
+            }
+            return callee switch
+            {
+                MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
+                MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
+                Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
+                Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple => simple.Identifier.ValueText,
+                _ => string.Empty
+            };
         }
 
         private static string CleanUnresolvedName(string name)
@@ -5231,6 +5376,7 @@ public static class Dosai
             using var discoveryPhase = DebugLog.Enabled ? DebugLog.Phase($"discovery {string.Join("/", fileExtensions)}") : null;
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
+            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
             foreach (var inputFile in SafeFileRead.EnumerateAllFilesSafe(path))
             {
                 var extension = Path.GetExtension(inputFile);
@@ -5238,9 +5384,17 @@ public static class Dosai
                 {
                     continue;
                 }
-                var relativePath = Path.GetRelativePath(path, inputFile);
-                if (HasDirectorySegment(relativePath, "obj") ||
-                    (sourceExtensions.Contains(extension) && HasDirectorySegment(relativePath, "bin")) ||
+                // An assembly reached only through a link whose target is outside the tree is
+                // tree content pointing at a machine location: its types would join the
+                // compilation exactly like a package folder planted in the assets file, so it
+                // is not the tree's build output. Source files keep following links.
+                if (!sourceExtensions.Contains(extension) && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
+                {
+                    skippedBuildOutput++;
+                    continue;
+                }
+                if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
+                    (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
                     inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
                 {
                     skippedBuildOutput++;
@@ -5274,9 +5428,6 @@ public static class Dosai
         return filesToInspect;
     }
 
-    private static bool HasDirectorySegment(string relativePath, string segment)
-    {
-        var parts = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return parts.Take(Math.Max(0, parts.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
-    }
+    [GeneratedRegex(@"^#:\s*package\s+([A-Za-z0-9_.\-]+)(?:@(\S+))?", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex PackageDirectiveRegex();
 }

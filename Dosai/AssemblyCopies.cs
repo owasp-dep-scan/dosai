@@ -292,8 +292,9 @@ internal sealed class AssemblyCopies
         try
         {
             // FileShare.Delete matches the other metadata readers: probing a file must never
-            // stop the owning build from replacing or deleting it.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // stop the owning build from replacing or deleting it. The confined open refuses
+            // a tree file whose resolved location leaves the tree, and never blocks on a FIFO.
+            using var stream = SafeFileRead.OpenRead(path);
             using var peReader = new PEReader(stream);
             if (peReader is not { HasMetadata: true, PEHeaders.CorHeader: not null })
             {
@@ -353,7 +354,7 @@ internal sealed class AssemblyCopies
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SafeFileRead.OpenRead(path);
             using var peReader = new PEReader(stream);
             if (peReader is not { HasMetadata: true, PEHeaders.CorHeader: { } corHeader })
             {
@@ -485,7 +486,7 @@ internal sealed class AssemblyCopies
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SafeFileRead.OpenRead(path);
             return Convert.ToHexString(SHA256.HashData(stream));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

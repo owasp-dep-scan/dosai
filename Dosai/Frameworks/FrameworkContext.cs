@@ -247,7 +247,7 @@ public sealed class FrameworkContext
     {
         try
         {
-            return (file, File.ReadAllText(file));
+            return (file, SafeFileRead.TryReadAllText(file, out var fileText) ? fileText : string.Empty);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -445,7 +445,7 @@ public sealed class FrameworkContext
         var references = new CompilationReferenceSet(FrameworkReferences.Current.References);
         foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension))
         {
-            references.AddBuildOutput(assemblyPath, static assembly => MetadataReference.CreateFromFile(assembly));
+            references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
         }
 
         // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
@@ -556,11 +556,11 @@ public sealed class FrameworkContext
         // "Safe" includes hostile trees: unreadable or over-long subtrees are skipped with a
         // console warning and the readable remainder is returned.
         return SafeFileRead.EnumerateAllFilesSafe(path, extension)
-            .Where(file => !IsIgnoredDirectory(file));
+            .Where(file => !IsIgnoredDirectory(path, file));
     }
 
-    internal static bool IsIgnoredDirectory(string fullPath) =>
-        fullPath.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-        fullPath.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-        fullPath.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsIgnoredDirectory(string root, string fullPath) =>
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "obj") ||
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "bin") ||
+        PathSegments.HasDirectorySegmentBelowRoot(root, fullPath, "node_modules");
 }

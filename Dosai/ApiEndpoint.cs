@@ -226,8 +226,8 @@ public static partial class ApiEndpointAnalyzer
 
         return SafeFileRead.EnumerateAllFilesSafe(path)
             .Where(file => Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
+            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
             .Where(file => !Path.GetFileName(file).EndsWith(".g.vb", StringComparison.OrdinalIgnoreCase))
             .ToList();
     }

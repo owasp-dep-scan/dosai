@@ -536,12 +536,7 @@ public sealed partial class PackageUrlResolver
         {
             // Sorted: within a scope the first source read wins, and the file system's enumeration
             // order must not decide which one that is.
-            return Directory.EnumerateFiles(root, searchPattern, new EnumerationOptions
-            {
-                RecurseSubdirectories = true,
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint
-            }).Where(file => !PathExclusions.IsExcluded(file, isDirectory: false)).Order(StringComparer.Ordinal).ToList();
+            return SafeFileRead.EnumerateAllFilesSafe(root, searchPattern).Order(StringComparer.Ordinal).ToList();
         }
         catch (DirectoryNotFoundException)
         {
@@ -703,7 +698,7 @@ public sealed partial class PackageUrlResolver
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(filePath));
+            using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(filePath, out var filePathText) ? filePathText : throw new IOException($"could not read {filePath}"));
             if (!document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
             {
                 return;
@@ -773,7 +768,7 @@ public sealed partial class PackageUrlResolver
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(filePath));
+            using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(filePath, out var filePathText) ? filePathText : throw new IOException($"could not read {filePath}"));
             if (!document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
             {
                 return;
@@ -840,7 +835,7 @@ public sealed partial class PackageUrlResolver
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(filePath));
+            using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(filePath, out var filePathText) ? filePathText : throw new IOException($"could not read {filePath}"));
             if (!document.RootElement.TryGetProperty("dependencies", out var frameworks) || frameworks.ValueKind != JsonValueKind.Object)
             {
                 return;
@@ -887,7 +882,7 @@ public sealed partial class PackageUrlResolver
         {
             var count = 0;
             var inNugetSection = false;
-            foreach (var line in File.ReadLines(filePath))
+            foreach (var line in SafeFileRead.TryReadAllLines(filePath) ?? [])
             {
                 if (line.Length == 0 || line[0] != ' ')
                 {
@@ -934,7 +929,7 @@ public sealed partial class PackageUrlResolver
     {
         try
         {
-            var document = XDocument.Load(filePath);
+            var document = SafeFileRead.TryReadAllText(filePath, out var filePathText) ? XDocument.Parse(filePathText) : throw new IOException($"could not read {filePath}");
             var tables = TablesForSource(filePath);
             if (document.Root?.Name.LocalName == "packages")
             {
@@ -974,7 +969,7 @@ public sealed partial class PackageUrlResolver
     {
         try
         {
-            var document = XDocument.Load(filePath);
+            var document = SafeFileRead.TryReadAllText(filePath, out var filePathText) ? XDocument.Parse(filePathText) : throw new IOException($"could not read {filePath}");
             var tables = TablesForSource(filePath);
             var count = 0;
             foreach (var reference in document.Descendants("PackageReference"))
@@ -1181,16 +1176,16 @@ public sealed partial class PackageUrlResolver
     internal static string? DeclaredNuGetPurl(string name, string? version) =>
         version is { Length: > 0 } && ExactNuGetVersionRegex().IsMatch(version) ? BuildNuGetPurl(name, version) : null;
 
-    [GeneratedRegex(@"^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ExactNuGetVersionRegex();
 
     private static string EscapePurl(string value) => Uri.EscapeDataString(value).Replace("%2E", ".", StringComparison.Ordinal).Replace("%2D", "-", StringComparison.Ordinal).Replace("%5F", "_", StringComparison.Ordinal);
 
-    [GeneratedRegex(@"^\s+(?<name>[A-Za-z0-9_.\-]+)\s+\((?<version>[^)\s]+)")]
+    [GeneratedRegex(@"^\s+(?<name>[A-Za-z0-9_.\-]+)\s+\((?<version>[^)\s]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PaketPackageLineRegex();
 
     // A NuGet version as a packages.config folder name carries it: two to four numeric parts and
     // an optional prerelease label.
-    [GeneratedRegex(@"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.\-]*)?$")]
+    [GeneratedRegex(@"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.\-]*)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PackageFolderVersionRegex();
 }

@@ -537,7 +537,7 @@ public class CommandLine
             var outputFile = parseResult.GetValue(outputFileOption)!;
             LogFilePaths(("input file", input), ("output file", outputFile));
             using var commandPhase = DebugLog.Phase("report");
-            var result = JsonSerializer.Deserialize<DataFlowResult>(File.ReadAllText(input), JsonOptions());
+            var result = JsonSerializer.Deserialize<DataFlowResult>(SafeFileRead.TryReadAllText(input, out var inputJson) ? inputJson : throw new IOException($"could not read {input}"), JsonOptions());
             if (result is null)
             {
                 Console.Error.WriteLine("Could not read data-flow result.");
@@ -556,8 +556,8 @@ public class CommandLine
             var outputFile = parseResult.GetValue(outputFileOption)!;
             LogFilePaths(("--old", oldInput), ("--new", newInput), ("output file", outputFile));
             using var commandPhase = DebugLog.Phase("diff");
-            var oldResult = JsonSerializer.Deserialize<DataFlowResult>(File.ReadAllText(oldInput), JsonOptions());
-            var newResult = JsonSerializer.Deserialize<DataFlowResult>(File.ReadAllText(newInput), JsonOptions());
+            var oldResult = JsonSerializer.Deserialize<DataFlowResult>(ReadCommandFile(oldInput), JsonOptions());
+            var newResult = JsonSerializer.Deserialize<DataFlowResult>(ReadCommandFile(newInput), JsonOptions());
             if (oldResult is null || newResult is null)
             {
                 Console.Error.WriteLine("Could not read one or both data-flow results.");
@@ -576,7 +576,7 @@ public class CommandLine
             var query = parseResult.GetValue(queryOption)!;
             LogFilePaths(("input file", input), ("output file", outputFile));
             using var commandPhase = DebugLog.Phase("query");
-            File.WriteAllText(outputFile, DosaiQueryEngine.QueryJson(File.ReadAllText(input), query));
+            File.WriteAllText(outputFile, DosaiQueryEngine.QueryJson(ReadCommandFile(input), query));
             LogWrittenBytes("query export", outputFile);
             return 0;
         }));
@@ -608,6 +608,10 @@ public class CommandLine
 
         return parseResult.Invoke();
     }
+
+    /// <summary>Text of a file a command names as input (diff and query inputs): the confined read, so a swapped file does not leave the tree.</summary>
+    private static string ReadCommandFile(string path) =>
+        SafeFileRead.TryReadAllText(path, out var content) ? content : throw new IOException($"could not read {path}");
 
     private static JsonSerializerOptions JsonOptions() => new()
     {
@@ -721,7 +725,7 @@ public class CommandLine
 
         try
         {
-            var commands = File.ReadAllLines(mcpAllowlistPath)
+            var commands = (SafeFileRead.TryReadAllLines(mcpAllowlistPath) ?? [])
                 .Select(line => line.Trim())
                 .Where(line => line.Length > 0 && !line.StartsWith('#'))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);

@@ -154,6 +154,23 @@ public static class McpServer
         var localPatterns = GetString(arguments, "patterns") ?? patternsPath;
         var localPatternPacks = GetString(arguments, "patternPacks") ?? patternPacks;
 
+        // The server defaults were checked once at startup and an argument the client sent was
+        // checked above; both are re-checked here on every request, against the links as they
+        // resolve now, so the check sits directly before the reads the tool performs. A file
+        // swapped after these checks is refused by the confined open that reads it.
+        if (confinedRoot is not null)
+        {
+            if (path is not null && !IsUnderRoot(path, confinedRoot))
+            {
+                throw new ArgumentException($"{PathArgumentLabel("path")} is outside the --mcp-root confinement: {path}");
+            }
+            if (localPatterns is not null && !IsUnderRoot(localPatterns, confinedRoot))
+            {
+                throw new ArgumentException($"{PathArgumentLabel("patterns")} is outside the --mcp-root confinement: {localPatterns}");
+            }
+        }
+        TestingHookAfterArgumentChecks?.Invoke();
+
         // One list of every path-valued argument (PathArgumentNames), checked with links
         // resolved, so a future path argument joins the list instead of an if-chain that can
         // miss it. The server-level defaults were already checked at startup.
@@ -231,7 +248,7 @@ public static class McpServer
         var inputFile = GetString(arguments, "input");
         if (!string.IsNullOrWhiteSpace(inputFile))
         {
-            return File.ReadAllText(inputFile);
+            return SafeFileRead.TryReadAllText(inputFile, out var inputText) ? inputText : throw new IOException($"could not read the input file: {inputFile}");
         }
         return JsonSerializer.Serialize(DataFlowAnalyzer.Analyze(RequirePath(path), patternsPath, patternPacks), JsonOptions);
     }
@@ -244,6 +261,9 @@ public static class McpServer
     ///     pinned against the schema declared in <see cref="Tool" /> by a test, so a new
     ///     path-valued argument fails the suite until it joins this list.
     /// </summary>
+    /// <summary>Test seam: runs once per tool call, after the argument checks and before dispatch, so a test can swap a file exactly between the check and the read.</summary>
+    internal static Action? TestingHookAfterArgumentChecks;
+
     internal static readonly string[] PathArgumentNames = ["path", "patterns", "input"];
 
     private static string PathArgumentLabel(string argumentName) => argumentName switch

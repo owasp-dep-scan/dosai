@@ -710,11 +710,17 @@ internal static partial class GlobalUsings
         var candidates = new List<(string Path, DateTime Written)>();
         try
         {
-            foreach (var generated in Directory.EnumerateFiles(objDirectory, projectName + ".GlobalUsings.g.cs", SearchOption.AllDirectories))
+            foreach (var generated in SafeFileRead.EnumerateAllFilesSafe(objDirectory, projectName + ".GlobalUsings.g.cs"))
             {
                 // Only the file built for the project's resolved target is authoritative.
-                if (!generated.Contains($"{Path.DirectorySeparatorChar}{representative}{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                    && !generated.Contains($"{Path.DirectorySeparatorChar}{representative}.", StringComparison.OrdinalIgnoreCase))
+                // The segment test runs relative to the project's obj directory: a scan root
+                // that itself sits below a directory named like a target framework must not
+                // make every tree look like it matches, and a flat generated file named
+                // <tfm>.<project>.GlobalUsings.g.cs keeps its second shape.
+                var relativeGenerated = Path.GetRelativePath(objDirectory, generated);
+                if (!PathSegments.HasDirectorySegmentBelowRoot(objDirectory, generated, representative)
+                    && !relativeGenerated.Contains($"{Path.DirectorySeparatorChar}{representative}.", StringComparison.OrdinalIgnoreCase)
+                    && !relativeGenerated.StartsWith($"{representative}.", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -795,17 +801,17 @@ internal static partial class GlobalUsings
         return digits > 0 && int.TryParse(span[..digits], NumberStyles.Integer, CultureInfo.InvariantCulture, out var major) ? major : 0;
     }
 
-    [GeneratedRegex(@"^\s*(?<kind>[A-Za-z]+)\s+(?<value>.+)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?<kind>[A-Za-z]+)\s+(?<value>.+)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex FileBasedDirectiveRegex();
 
     // `Name=Value` (the documented form) or `Name Value`; the name must be an MSBuild property name.
-    [GeneratedRegex(@"^(?<name>[A-Za-z_][A-Za-z0-9_\-]*)\s*(?:=|\s)\s*(?<value>.*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<name>[A-Za-z_][A-Za-z0-9_\-]*)\s*(?:=|\s)\s*(?<value>.*)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PropertyDirectiveRegex();
 
-    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProjectSdkAttributeRegex();
 
-    [GeneratedRegex(@"<Sdk\b[^>]*?\bName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<Sdk\b[^>]*?\bName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProjectSdkElementRegex();
 }
 

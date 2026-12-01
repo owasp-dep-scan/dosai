@@ -202,7 +202,8 @@ internal static class ReportReuse
     {
         try
         {
-            using var stream = new FileStream(reportPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // A previous report is a tool argument, so the confined read applies to it too.
+            using var stream = SafeFileRead.OpenRead(reportPath);
             var report = JsonSerializer.Deserialize<T>(stream, Options);
             if (report is null)
             {

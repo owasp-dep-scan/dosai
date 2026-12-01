@@ -582,15 +582,15 @@ public static class ConfigSecurityAnalyzer
                 var fileName = Path.GetFileName(file);
                 if (fileName.StartsWith("appsettings", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 {
-                    AssessAppSettings(file, File.ReadAllText(file), findings, ids);
+                    AssessAppSettings(file, SafeFileRead.TryReadAllText(file, out var appSettingsText) ? appSettingsText : string.Empty, findings, ids);
                 }
                 else if (fileName.Equals("web.config", StringComparison.OrdinalIgnoreCase))
                 {
-                    AssessWebConfig(file, File.ReadAllText(file), findings, ids);
+                    AssessWebConfig(file, SafeFileRead.TryReadAllText(file, out var webConfigText) ? webConfigText : string.Empty, findings, ids);
                 }
                 else if (fileName.Equals("launchSettings.json", StringComparison.OrdinalIgnoreCase))
                 {
-                    AssessLaunchSettings(file, File.ReadAllText(file), findings, ids);
+                    AssessLaunchSettings(file, SafeFileRead.TryReadAllText(file, out var launchSettingsText) ? launchSettingsText : string.Empty, findings, ids);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or System.Xml.XmlException)
