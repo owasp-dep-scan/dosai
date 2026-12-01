@@ -713,7 +713,7 @@ public static partial class CryptoAnalyzer
             if (string.IsNullOrWhiteSpace(line))
             {
                 // None of the per-line checks can match a blank line, and a hostile file of
-                // blank lines must not pay the per-line regex budget (finding 6).
+                // blank lines must not pay the per-line regex budget.
                 continue;
             }
             UpdateTextContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
@@ -994,7 +994,7 @@ public static partial class CryptoAnalyzer
     [
         (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback|RemoteCertificateValidationCallback)\s*(?:\+?=)\s*(?:(?:\([^()]*\)|\w+)\s*=>\s*(?:true\b|\{\s*return\s+true\s*;\s*\})|delegate\s*(?:\([^()]*\))?\s*\{\s*return\s+true\s*;\s*\})", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-DISABLED", "High", "TLS certificate validation callback accepts every certificate.", "Remove the callback, or validate the chain and pin explicitly.", null),
-        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback)\s*(?:\+?=)[^=]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
+        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback)\s*(?:\+?=)(?:[^=]|$)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-CUSTOM", "Medium", "A custom TLS certificate validation callback replaces platform validation.", "Keep platform validation (check sslPolicyErrors == None) and add pinning on top of it.", null),
         (new Regex(@"DangerousAcceptAnyServerCertificateValidator", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-DISABLED", "High", "TLS certificate validation is explicitly disabled.", "Remove dangerous validation bypasses.", null),
@@ -1002,7 +1002,7 @@ public static partial class CryptoAnalyzer
             "DOSAI-CRYPTO-ECB-MODE", "High", "ECB cipher mode is used.", "Use an authenticated mode such as AES-GCM, or CBC with random IV and authentication.", null),
         (new Regex(@"SecurityAlgorithms\.None\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-NONE", "High", "JWT 'none' signing algorithm is referenced.", "Require a strong signing algorithm and validate tokens.", null),
-        (new Regex(@"\b(?:RequireSignedTokens|ValidateIssuerSigningKey)\s*=\s*false\b|\bSignatureValidator\s*=[^=]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
+        (new Regex(@"\b(?:RequireSignedTokens|ValidateIssuerSigningKey)\s*=\s*false\b|\bSignatureValidator\s*=(?:[^=]|$)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-VALIDATION-DISABLED", "High", "JWT signature validation is disabled or replaced.", "Keep RequireSignedTokens and signing-key validation on, and do not override SignatureValidator.", null),
         (new Regex(@"\b(?:ValidateLifetime|RequireExpirationTime|ValidateAudience|ValidateIssuer)\s*=\s*false\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-VALIDATION-DISABLED", "Medium", "JWT claim validation (lifetime, audience or issuer) is disabled.", "Validate token lifetime, audience and issuer.", null),
@@ -1312,7 +1312,14 @@ public static partial class CryptoAnalyzer
     {
         foreach (Match assignment in IvAssignment.Matches(line))
         {
-            if (assignment.Index < literalIndex && IsIvOrNonceName(assignment.Groups["name"].Value))
+            // The operator must not start "==", "=>" or "::"; the pattern stops at the operator
+            // and this check reads the character after it, which a lookahead did before.
+            var next = assignment.Index + assignment.Length;
+            var follower = next < line.Length ? line[next] : '\0';
+            var isAssignment = line[next - 1] == '='
+                ? follower is not ('=' or '>')
+                : follower != ':';
+            if (isAssignment && assignment.Index < literalIndex && IsIvOrNonceName(assignment.Groups["name"].Value))
             {
                 return true;
             }
@@ -1321,10 +1328,9 @@ public static partial class CryptoAnalyzer
         return false;
     }
 
-    // The lookaheads of the original ((?<![=>]) after "=" and (?!:) after ":") fail
-    // NonBacktracking construction; the character-class forms accept the same sites, so
-    // matches and the named group are unchanged.
-    private static readonly Regex IvAssignment = new(@"(?<name>[A-Za-z_]\w*)\s*(?:=[^=>]|=(?=$)|:(?=$)|:$)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    // Lookaheads have no NonBacktracking form, so the pattern ends at the operator and
+    // AssignsToIvBefore checks the character after it.
+    private static readonly Regex IvAssignment = new(@"(?<name>[A-Za-z_]\w*)\s*[=:]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpModuleRegex();
@@ -1410,7 +1416,7 @@ public static partial class CryptoAnalyzer
     {
         // Backtracking stays for this splitter on purpose: it runs on a single identifier (the
         // input is the length of a name, never a file) and its (?!...) lookahead has no
-        // NonBacktracking form (finding 6's allowlist).
+        // NonBacktracking form (RegexLinearTimeTests allowlists it).
         foreach (Match match in Regex.Matches(identifier, @"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+"))
         {
             yield return match.Value.ToLowerInvariant();

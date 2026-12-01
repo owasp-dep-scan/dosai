@@ -316,7 +316,7 @@ public sealed class DataFlowResult
 
 public static partial class DataFlowAnalyzer
 {
-    /// <summary>Operations above this span are nested chains, not sink statements; their text is never rendered for code-sink matching.</summary>
+    /// <summary>Longest operation text rendered whole for code-sink matching; a longer node is matched on a window of this many characters.</summary>
     private const int MaxInvalidSinkTextLength = 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -1524,7 +1524,7 @@ public static partial class DataFlowAnalyzer
                 if (string.IsNullOrWhiteSpace(line))
                 {
                     // A blank line carries no source, sink or assignment, and a hostile file
-                    // of blank lines must not pay the per-line scan budget (finding 6).
+                    // of blank lines must not pay the per-line scan budget.
                     continue;
                 }
                 UpdateLanguageContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
@@ -4807,16 +4807,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            // Rendering the operation's text spans every nested call before it on a chain, so
-            // a hostile file of chained invalid calls made this quadratic (finding 6). Code
-            // sinks are matched against bounded text: no sink pattern legitimately matches a
-            // node this large.
-            if (operation.Syntax.Span.Length > MaxInvalidSinkTextLength)
-            {
-                return;
-            }
-
-            var operationText = SyntaxText(operation.Syntax);
+            var operationText = BoundedSinkText(operation.Syntax);
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
@@ -5235,6 +5226,32 @@ public static partial class DataFlowAnalyzer
                 : new TaintTrace(nodeIds, taintKinds, fieldPaths,
                     sanitizedFor is { Count: > 0 } ? sanitizedFor : null,
                     sanitizedFor is { Count: > 0 } ? sanitizers!.Where(pattern => pattern.SanitizesCategories.Any(category => sanitizedFor.Contains(category, StringComparer.OrdinalIgnoreCase))).Distinct().ToList() : null);
+        }
+
+        /// <summary>
+        ///     The operation's text for code-sink matching, bounded: rendering the whole text of
+        ///     every invalid call on a chain spans every call before it, which made a file of
+        ///     chained calls quadratic. A longer node is matched on a window of
+        ///     <see cref="MaxInvalidSinkTextLength" /> characters around the opening of its
+        ///     argument list, where a code pattern such as <c>Html.Raw(</c> sits, so a sink with
+        ///     a long argument (a multi-line SQL literal) is still found.
+        /// </summary>
+        private string BoundedSinkText(SyntaxNode syntax)
+        {
+            var span = syntax.Span;
+            if (span.Length <= MaxInvalidSinkTextLength)
+            {
+                return SyntaxText(syntax);
+            }
+            var pivot = syntax switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.SpanStart,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.SpanStart,
+                _ => span.Start
+            };
+            var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
+            var end = Math.Min(span.End, start + MaxInvalidSinkTextLength);
+            return syntax.SyntaxTree.GetText().ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end));
         }
 
         private string SyntaxText(SyntaxNode syntax)
@@ -5919,7 +5936,7 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>Matches a group whose body contains an inner quantifier: e.g. (a+)*, ((a)*)+, (a{2,3})*.
         /// These two parse user-supplied pattern strings, so backtracking semantics must stay
-        /// (finding 6's allowlist); the input is bounded to MaxAnalyzedPatternLength.</summary>
+        /// (RegexLinearTimeTests allowlists them); the input is bounded to MaxAnalyzedPatternLength.</summary>
         [GeneratedRegex(@"\([^()]*[+*{][^()]*\)[+*\{]")]
         private static partial Regex NestedQuantifierRegex();
 
@@ -6178,7 +6195,7 @@ public sealed class FrameworkTaintSeedIndex
 
 /// <summary>Line scanners of the language frontends' fallback assignment and declaration
 /// pass. Cached and NonBacktracking: the text is the scanned file itself, so a hostile file
-/// must not buy quadratic matching (finding 6).</summary>
+/// must not buy quadratic matching.</summary>
 internal static partial class DataFlowLineRegexes
 {
     [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]

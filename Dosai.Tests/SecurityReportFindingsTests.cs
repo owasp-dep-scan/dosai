@@ -1,8 +1,7 @@
-// Drop-in regression tests for the security reports reviewed on 2026-11-30 (findings 2, 3, 5,
-// 7 and the variants found during review). They compile against main at b5a6365 and every
-// test below is red there unless marked "control". Copy into Dosai.Tests/ (rename to taste),
-// then make them green. Finding 1 lives in SafeFileReadConfinementProbeTests.cs, finding 6
-// (regex) in RegexLinearTimeTests.cs.
+// Regression tests for hostile-tree handling: the per-file unresolved-call cap, scan roots that
+// sit below a build-output directory name, tree content that names machine locations (assets
+// library and asset paths, framework names, runtimeconfig values), and the dotnet executable the
+// runtime probe and restore resolve. Tests marked "control" pin behaviour that must not change.
 using System.Diagnostics;
 using System.Text.Json;
 using Depscan;
@@ -12,7 +11,7 @@ namespace Depscan.Tests;
 
 public class SecurityReportFindingsTests
 {
-    // ---------------------------------------------------------------- finding 2: unresolved cap
+    // ------------------------------------------------------------- unresolved-call cap
 
     private const string NewtonsoftProject = """
 <Project Sdk="Microsoft.NET.Sdk">
@@ -110,7 +109,7 @@ public class SecurityReportFindingsTests
         Assert.Contains(slice.MethodCalls, call => call.Namespace == "Newtonsoft.Json" && call.CalledMethod == "SerializeObject");
     }
 
-    // ------------------------------------------------- finding 3: scan root under a build dir
+    // ------------------------------------------------ scan root under a build directory name
 
     private static void WriteSmallWebApp(string root)
     {
@@ -218,7 +217,7 @@ End Class
         Assert.DoesNotContain("global using System.Xml;", text, StringComparison.Ordinal);
     }
 
-    // ------------------------------------- finding 5: project.assets.json library and asset paths
+    // ----------------------------------------- project.assets.json library and asset paths
 
     private static string EvilAssembly(string directory)
     {
@@ -345,7 +344,7 @@ End Class
         Assert.DoesNotContain(probing, directory => directory.Contains("outside", StringComparison.Ordinal));
     }
 
-    // ------------------------------------------- finding 7: dotnet resolved from inside the tree
+    // ----------------------------------------------- dotnet resolved from inside the tree
 
     private static string PlantDotnet(string directory)
     {
@@ -387,11 +386,9 @@ End Class
         Assert.Equal(genuine, SafeProcess.ResolveDotnet(null, "/opt/tools/Dosai", null, bin + Path.PathSeparator + genuineDir, [repo]));
     }
 
-    // The list-runtimes probe itself (Dosai.ListDotnetSharedRuntimeRoots passing no scan root) is
-    // checked end to end by ~/sandbox/dosai-sec-2026-11/f7-dotnet-path/check.sh, because the probe
-    // runs once per process behind a Lazy. The seam SafeProcess.ResolveDotnetForProbe drives the
-    // probe's resolution with a chosen PATH, working directory, analysis root and MCP root,
-    // running no process.
+    // The list-runtimes probe runs once per process behind a Lazy, so these tests drive its
+    // resolution through SafeProcess.ResolveDotnetForProbe with a chosen PATH, working directory,
+    // analysis root and MCP root, running no process.
 
     [Fact]
     public void ProbeDotnet_PathEntryInsideTheAnalysisRoot_IsSkipped()
@@ -463,7 +460,7 @@ End Class
         Assert.Equal(genuine, resolved);
     }
 
-    // -------- finding 5, review variant: assembly reference names with separators never probe
+    // ------------------------------- assembly reference names with separators never probe
 
     [Fact]
     public void FindInstalledAssembly_NameThatIsAPath_IsNotProbed()

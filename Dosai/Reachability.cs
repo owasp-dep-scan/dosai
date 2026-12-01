@@ -30,8 +30,8 @@ internal static partial class GraphIdNormalizer
 
     // Lookarounds have no NonBacktracking form, and this one runs on rendered display
     // strings (a type name and its adornments), never on file text, so the input is bounded
-    // by name length: it stays on the backtracking allowlist on purpose (finding 6).
-    [GeneratedRegex(@"(?<![\w. | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking])System\.(Boolean|Byte|SByte|Char|Decimal|Double|Single|Int16|UInt16|Int32|UInt32|Int64|UInt64|Object|String|Void|IntPtr|UIntPtr)(?![\w.`])", RegexOptions.Compiled)]
+    // by name length: it stays on the backtracking allowlist on purpose.
+    [GeneratedRegex(@"(?<![\w.])System\.(Boolean|Byte|SByte|Char|Decimal|Double|Single|Int16|UInt16|Int32|UInt32|Int64|UInt64|Object|String|Void|IntPtr|UIntPtr)(?![\w.`])", RegexOptions.Compiled)]
     private static partial Regex PredefinedTypeNameRegex();
 
     /// <summary>

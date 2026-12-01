@@ -207,7 +207,7 @@ public sealed partial class ProtobufProvider : IFrameworkProvider
         while (keywordIndex >= 0)
         {
             // The name is scanned in place: matching a fresh substring copy of the whole rest
-            // of the file per keyword hit was quadratic on a file of hits (finding 6).
+            // of the file per keyword hit was quadratic on a file of hits.
             var name = ScanNameAfter(text, keywordIndex + keyword.Length);
             var openBrace = text.IndexOf('{', keywordIndex);
             var semicolon = text.IndexOf(';', keywordIndex);

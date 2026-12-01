@@ -10,7 +10,7 @@ namespace Depscan.Tests;
 public class RegexLinearTimeTests
 {
     // Every regex that runs on tree content uses RegexOptions.NonBacktracking, so a hostile
-    // file cannot buy quadratic matching (finding 6). This test reflects over every static
+    // file cannot buy quadratic matching. This test reflects over every static
     // member of the Dosai assembly that carries a Regex and fails when one is missing the
     // option, outside the allowlist below. The allowlist holds the patterns that do not run
     // on tree content, or whose input is bounded by something other than a file: user-supplied

@@ -540,9 +540,8 @@ foreach (var tree in ctx.CSharpTrees)
     ///     The head of an <c>@attribute [Authorize(...)]</c> directive. The directive's
     ///     argument text is not part of the pattern: a bounded code scan takes it (below), so
     ///     a file that opens many directives without closing them cannot make every match
-    ///     scan ahead for <c>)</c> - the shape that stayed quadratic even under
-    ///     NonBacktracking. Attribute arguments beyond the bound are absurd in practice, and
-    ///     the roles and policies they could name are read from the part that is scanned.
+    ///     scan ahead for <c>)</c>, the shape that stayed quadratic even under
+    ///     NonBacktracking.
     /// </summary>
     [GeneratedRegex(@"@attribute\s*\[\s*(?:Microsoft\.AspNetCore\.Authorization\.)?Authorize(?:Attribute)?\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex AuthorizeDirectiveHeadRegex();
@@ -555,13 +554,16 @@ foreach (var tree in ctx.CSharpTrees)
     {
         foreach (Match directive in AuthorizeDirectiveHeadRegex().Matches(text))
         {
+            // The search for ")" is bounded too: an unbounded IndexOf per directive scans to
+            // the end of a file of unclosed directives, which is quadratic again. A directive
+            // whose argument list does not close within the bound contributes no arguments,
+            // as an unclosed one never did.
             var start = directive.Index + directive.Length;
-            var end = text.IndexOf(')', start);
-            if (end < 0 || end - start > MaxAuthorizeArgumentLength)
+            var end = text.IndexOf(')', start, Math.Min(MaxAuthorizeArgumentLength, text.Length - start));
+            if (end >= 0)
             {
-                end = Math.Min(start + MaxAuthorizeArgumentLength, text.Length);
+                yield return text[start..end];
             }
-            yield return text[start..end];
         }
     }
 
