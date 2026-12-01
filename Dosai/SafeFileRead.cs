@@ -77,27 +77,17 @@ internal static partial class SafeFileRead
     ///     yields an empty read, so it costs nothing, and a file that grew after the stat
     ///     costs only what the stat saw. A FIFO, a pipe or a socket has no stat size and is
     ///     refused: the scan reads regular tree files, and anything else named like one is
-    ///     not content. The bytes are read straight from the handle, so no FileStream
-    ///     buffering re-reads past the cap.
+    ///     not content. The bytes are read straight from the handle at explicit offsets, so
+    ///     no stream buffering re-reads past the cap.
     /// </summary>
     private static byte[] ReadCapped(Stream stream)
     {
-        if (stream is not FileStream fileStream)
+        if (stream is not SafeFileStream safe)
         {
-            throw new IOException("Capped reads need a FileStream over the opened handle.");
+            throw new IOException("Capped reads need the confined open's stream.");
         }
-        var handle = fileStream.SafeFileHandle;
-        long length;
-        try
-        {
-            // A FIFO, a pipe or a socket has no seekable length: the scan reads regular tree
-            // files, so anything else named like one is refused as not a file.
-            length = RandomAccess.GetLength(handle);
-        }
-        catch (NotSupportedException ex)
-        {
-            throw new IOException("not a regular file", ex);
-        }
+        var handle = safe.Handle;
+        var length = safe.Length;
         if (length <= 0)
         {
             return [];
@@ -136,7 +126,7 @@ internal static partial class SafeFileRead
     ///     check and the read are one operation; the refusal names the requested path only,
     ///     never the resolved outside location.
     /// </summary>
-    public static FileStream OpenRead(string path, IReadOnlyList<string>? additionalAllowedRoots = null)
+    public static Stream OpenRead(string path, IReadOnlyList<string>? additionalAllowedRoots = null)
     {
         var confinedRoot = CurrentConfinedRoot;
         string? resolved = null;
@@ -161,10 +151,12 @@ internal static partial class SafeFileRead
                     throw new UnauthorizedAccessException($"Refusing to read '{path}': the file resolves outside the confinement root.");
                 }
             }
-            // Buffered reads through this stream are not used: every reader caps at the stat
-            // size with RandomAccess on the handle, so a file that grew after the stat costs
-            // only what the stat saw.
-            return new FileStream(handle, FileAccess.Read);
+            // A SafeFileStream over the handle, never a FileStream built from the handle:
+            // the handle-based FileStream returned zero reads on seek-back after EOF on
+            // macOS (a PEReader seeked back after its metadata pass and read nothing), while
+            // RandomAccess at explicit offsets reads the same file correctly, so the stream
+            // reads only through RandomAccess.
+            return new SafeFileStream(handle);
         }
         catch
         {
@@ -383,7 +375,7 @@ internal static partial class SafeFileRead
     ///     and inode only; on Apple silicon a variadic call such as F_GETPATH passes its
     ///     arguments on the stack, which a fixed-arity P/Invoke cannot satisfy).
     /// </summary>
-    private static partial class Native
+    internal static partial class Native
     {
         private const int OpenReadOnly = 0x0000;
         public const int NotFound = 2; // ENOENT
@@ -511,6 +503,60 @@ internal static partial class SafeFileRead
             }
             return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
         }
+
+        /// <summary>Reads at the descriptor's own position: RandomAccess.Read with an explicit offset does not honor the offset for a foreign SafeFileHandle (its reads advance the descriptor position instead), so the confined stream reads sequentially and seeks with lseek.</summary>
+        public static int ReadFromDescriptor(SafeFileHandle handle, Span<byte> buffer)
+        {
+            var addRefSucceeded = false;
+            handle.DangerousAddRef(ref addRefSucceeded);
+            try
+            {
+                var descriptor = (int)handle.DangerousGetHandle();
+                return Read(descriptor, buffer);
+            }
+            finally
+            {
+                handle.DangerousRelease();
+            }
+        }
+
+        public static unsafe int Read(int descriptor, Span<byte> buffer)
+        {
+            while (true)
+            {
+                fixed (byte* bufferPointer = buffer)
+                {
+                    var read = Read(descriptor, (nint)bufferPointer, buffer.Length);
+                    if (read >= 0 || Marshal.GetLastPInvokeError() != Interrupted)
+                    {
+                        return read >= 0 ? read : throw new IOException($"read failed with errno {Marshal.GetLastPInvokeError()}");
+                    }
+                }
+            }
+        }
+
+        /// <summary>Positions the descriptor absolutely; returns the position the kernel reports.</summary>
+        public static long SeekDescriptor(SafeFileHandle handle, long offset)
+        {
+            var addRefSucceeded = false;
+            handle.DangerousAddRef(ref addRefSucceeded);
+            try
+            {
+                var descriptor = (int)handle.DangerousGetHandle();
+                var position = Lseek(descriptor, offset, 0 /* SEEK_SET */);
+                return position >= 0 ? position : throw new IOException($"lseek failed with errno {Marshal.GetLastPInvokeError()}");
+            }
+            finally
+            {
+                handle.DangerousRelease();
+            }
+        }
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "read")]
+        private static partial int Read(int descriptor, nint buffer, int count);
+
+        [LibraryImport("libc", SetLastError = true, EntryPoint = "lseek")]
+        private static partial long Lseek(int descriptor, long offset, int whence);
 
         [LibraryImport("libc", SetLastError = true, EntryPoint = "fstat")]
         private static partial int Fstat(int descriptor, byte[] buffer);
@@ -926,3 +972,117 @@ internal static partial class SafeFileRead
         }
     }
 }
+
+/// <summary>
+///     The read-only stream the confined open returns. The descriptor position is driven
+///     explicitly with lseek and read: RandomAccess.Read with an offset parameter does not
+///     honor the offset for this handle (its reads advance the descriptor position instead,
+///     which made every seek-back read the wrong bytes), so the position bookkeeping lives
+///     here and every read is one libc read at the descriptor's position. A reader that
+///     needs the handle (the capped reads) takes <see cref="Handle" />.
+/// </summary>
+internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
+{
+    private readonly long _length = GetLengthOrRefuse(handle);
+    private long _position;
+
+    public SafeFileHandle Handle => handle;
+
+    /// <summary>The stat size, refusing the handle when it names a FIFO, a pipe or a socket: the scan reads regular tree files, and anything else named like one is not content.</summary>
+    private static long GetLengthOrRefuse(SafeFileHandle handle)
+    {
+        try
+        {
+            return RandomAccess.GetLength(handle);
+        }
+        catch (NotSupportedException ex)
+        {
+            throw new IOException("not a regular file", ex);
+        }
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => _length;
+    public override long Position
+    {
+        get => _position;
+        set => Seek(value, SeekOrigin.Begin);
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        ValidateBuffer(buffer, offset, count);
+        var total = 0;
+        while (total < count && _position < _length)
+        {
+            // A read() can return fewer bytes than asked (a signal landing mid-transfer
+            // does that without EINTR, and busy parallel runs make it observable); callers
+            // like ZipArchive's end-of-file scan rely on full reads, so fill before returning.
+            var read = SafeFileRead.Native.ReadFromDescriptor(handle, buffer.AsSpan(offset + total, count - total));
+            if (read <= 0)
+            {
+                break;
+            }
+            _position += read;
+            total += read;
+        }
+        return total;
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        var total = 0;
+        while (total < buffer.Length && _position < _length)
+        {
+            var read = SafeFileRead.Native.ReadFromDescriptor(handle, buffer[total..]);
+            if (read <= 0)
+            {
+                break;
+            }
+            _position += read;
+            total += read;
+        }
+        return total;
+    }
+
+    public override async System.Threading.Tasks.Task<int> ReadAsync(byte[] buffer, int offset, int count, System.Threading.CancellationToken cancellationToken)
+    {
+        ValidateBuffer(buffer, offset, count);
+        if (count == 0 || _position >= _length)
+        {
+            return 0;
+        }
+        return await System.Threading.Tasks.Task.Run(() => Read(buffer, offset, count), cancellationToken);
+    }
+
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _position + offset,
+            _ => _length + offset,
+        };
+        if (target < 0)
+        {
+            throw new IOException("seek before the start of the file");
+        }
+        _position = SafeFileRead.Native.SeekDescriptor(handle, target);
+        return _position;
+    }
+
+    public override void Flush() { }
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    private static void ValidateBuffer(byte[] buffer, int offset, int count)
+    {
+        if (offset < 0 || count < 0 || buffer.Length - offset < count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        }
+    }
+}
+

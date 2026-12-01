@@ -131,7 +131,7 @@ internal sealed class CompilationReferenceSet
     ///     they are not tree content, and binding depends on them while the MCP server is
     ///     confined.
     /// </summary>
-    private static FileStream OpenForOrigin(string path, Origin? origin) => origin switch
+    private static Stream OpenForOrigin(string path, Origin? origin) => origin switch
     {
         Origin.BuildOutput => SafeFileRead.OpenRead(path),
         Origin.RestoreCache => SafeFileRead.OpenRead(path, NuGetRestoreCache.TrustedPackageFolderRoots()),

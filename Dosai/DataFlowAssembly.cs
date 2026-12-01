@@ -201,7 +201,7 @@ public static partial class DataFlowAnalyzer
     private const int MaxFieldTaintRounds = 3;
 
     /// <summary>One analyzed file, open for the whole pass: its readers and source map are read once.</summary>
-    private sealed class AnalyzedAssembly(string path, FileStream stream, PEReader peReader, MetadataReader reader, AssemblySourceMap sourceMap) : IDisposable
+    private sealed class AnalyzedAssembly(string path, Stream stream, PEReader peReader, MetadataReader reader, AssemblySourceMap sourceMap) : IDisposable
     {
         public string Path { get; } = path;
         public PEReader PeReader { get; } = peReader;
@@ -226,7 +226,7 @@ public static partial class DataFlowAnalyzer
     /// <summary>The file opened for the pass, or null (with the diagnostic the loop always gave) when it cannot be.</summary>
     private static AnalyzedAssembly? OpenAnalyzedAssembly(string assemblyPath, DataFlowResult result)
     {
-        FileStream? stream = null;
+        Stream? stream = null;
         PEReader? peReader = null;
         try
         {
