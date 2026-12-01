@@ -5238,15 +5238,17 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private string BoundedSinkText(SyntaxNode syntax)
         {
-            var span = syntax.Span;
+            // FullSpan, not Span: Span trims trivia by walking the first and last token paths,
+            // which costs the depth of a chain on every node of it.
+            var span = syntax.FullSpan;
             if (span.Length <= MaxInvalidSinkTextLength)
             {
                 return SyntaxText(syntax);
             }
             var pivot = syntax switch
             {
-                Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.SpanStart,
-                Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.SpanStart,
+                Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.FullSpan.Start,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.FullSpan.Start,
                 _ => span.Start
             };
             var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
@@ -5974,8 +5976,9 @@ public static partial class DataFlowAnalyzer
                 {
                     // The syntax names the invoked method, so a call that is not IsMatch/Match/Matches
                     // cannot qualify; skipping it before GetOperation keeps a file without regex calls
-                    // from being bound a third time (deep fluent chains bind superlinearly).
-                    if (InvokedMemberName(invocation) is { } invokedName && invokedName is not ("IsMatch" or "Match" or "Matches"))
+                    // from being bound a third time (deep fluent chains bind superlinearly). A callee
+                    // that is not a name (a call chain such as "()()()") is no regex call either.
+                    if (InvokedMemberName(invocation) is not ("IsMatch" or "Match" or "Matches"))
                     {
                         continue;
                     }

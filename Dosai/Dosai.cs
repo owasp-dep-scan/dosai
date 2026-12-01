@@ -4448,7 +4448,7 @@ public static partial class Dosai
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
-        private readonly HashSet<(int Line, int Column, int CalleeStart)> recordedSites = [];
+        private readonly HashSet<(int SiteStart, int CalleeStart)> recordedSites = [];
         private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
         private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
@@ -4625,25 +4625,31 @@ public static partial class Dosai
             var calleeSyntax = operation.Syntax is InvocationExpressionSyntax invocation
                 ? (SyntaxNode)invocation.Expression
                 : ((ObjectCreationExpressionSyntax)operation.Syntax).Type;
-            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
-            var siteIsKnown = recordedSites.Contains((location.Line, location.Character, calleeSyntax.SpanStart));
+            // Cheapest checks first: a callee that is itself a long call chain has no name to
+            // record, and a hostile file of such chains must not pay a line lookup, a rendering
+            // or a semantic binding per site. FullSpan, not Span: a node's Span trims its trivia,
+            // which walks down the first and last token paths, so on a deep chain every Span
+            // costs the chain's depth.
+            if (calleeSyntax.FullSpan.Length > MaxUnresolvedCalleeTextLength && !HasMemberName(calleeSyntax))
+            {
+                return;
+            }
+            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.Start);
+            var siteIsKnown = recordedSites.Contains(siteId);
             var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
             (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
-            if (underCap)
+            if (underCap && !PassesUnresolvedSiteFilters(operation, out resolution))
             {
                 // The filters run before the cap counts the site, so only sites that give rows
                 // use up the cap, as they always did.
-                if (!PassesUnresolvedSiteFilters(operation, out resolution))
-                {
-                    return;
-                }
+                return;
             }
-
             var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax));
             if (string.IsNullOrWhiteSpace(cleanName))
             {
                 return;
             }
+            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
             var isCreation = operation.Syntax is ObjectCreationExpressionSyntax;
             var segments = cleanName.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             // The type part of the name: everything for a constructor call, everything but
@@ -4684,7 +4690,7 @@ public static partial class Dosai
             {
                 capCountedSites++;
             }
-            recordedSites.Add((location.Line, location.Character, calleeSyntax.SpanStart));
+            recordedSites.Add(siteId);
             var callers = resolution.Callers ?? [];
             var fromInitializer = resolution.FromInitializer;
 
@@ -4762,9 +4768,15 @@ public static partial class Dosai
         ///     of the chain is quadratic in the chain length, so such a callee is recorded by its
         ///     member name alone; its receiver is a value chain, never a namespace qualification.
         /// </summary>
+        private static bool HasMemberName(SyntaxNode callee) => callee is MemberAccessExpressionSyntax
+            or MemberBindingExpressionSyntax
+            or Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax
+            or AliasQualifiedNameSyntax
+            or Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax;
+
         private static string UnresolvedCalleeText(SyntaxNode callee)
         {
-            if (callee.Span.Length <= MaxUnresolvedCalleeTextLength)
+            if (callee.FullSpan.Length <= MaxUnresolvedCalleeTextLength)
             {
                 return SafeSyntaxText.Text(callee);
             }
