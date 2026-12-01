@@ -1,0 +1,26 @@
+Dosai/CryptoAnalysis.cs
+  s_4407196b7aea68::t_429beaa5fd1e75 317-320
+Dosai/Dosai.cs
+  s_4407196b7aea68::t_429beaa5fd1e75 585-588
+Dosai/DataFlow.cs
+  s_4407196b7aea68::t_429beaa5fd1e75 365-367
+  s_4407196b7aea68::t_91a06c5bc23438 368
+Dosai/PathExclusions.cs
+  s_4407196b7aea68::t_429beaa5fd1e75 42,59,165,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ad075dc2804e106949f464fc40762574327394e6",
+  "prompts": {},
+  "sessions": {
+    "s_4407196b7aea68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d7d76d27-a724-463c-b21d-c7ff06acc3fd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
