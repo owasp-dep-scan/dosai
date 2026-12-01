@@ -1,0 +1,29 @@
+Dosai/Dosai.cs
+  s_4407196b7aea68::t_1130e6a6ce7072 4630-4633,4637
+  s_4407196b7aea68::t_6771eae58e18c5 4634-4636
+  s_4407196b7aea68::t_f20a641796ecdd 4451,4628-4629,4638,4641,4645,4652,4693,4771-4776
+  s_4407196b7aea68::t_bb6ee9dbd05a98 4779
+Dosai.Tests/HostileTreeReviewTests.cs
+  s_4407196b7aea68::t_52606063afac02 243-247,251-252,255-256,260
+  s_4407196b7aea68::t_bc0f6d1979f069 248-250,253,259
+  s_4407196b7aea68::t_da4480b1c6c145 254,257-258
+Dosai/DataFlow.cs
+  s_4407196b7aea68::t_83ce099c2df84e 5979-5981
+  s_4407196b7aea68::t_794353e43b1d41 5241-5243,5250-5251
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0d99014fd5935077b76f9780469330939a548694",
+  "prompts": {},
+  "sessions": {
+    "s_4407196b7aea68": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d7d76d27-a724-463c-b21d-c7ff06acc3fd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
