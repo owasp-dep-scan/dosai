@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Depscan.Tests;
 
+[Collection(WallClockCollection.Name)]
 public class RegexLinearTimeTests
 {
     // Every regex that runs on tree content uses RegexOptions.NonBacktracking, so a hostile
