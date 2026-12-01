@@ -5346,14 +5346,12 @@ public static partial class Dosai
                 // An assembly reached only through a link whose target is outside the tree is
                 // tree content pointing at a machine location: its types would join the
                 // compilation exactly like a package folder planted in the assets file, so it
-                // is not the tree's build output and never becomes a reference.
-                var isAssemblyFile = !sourceExtensions.Contains(extension);
-                if (isAssemblyFile && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
+                // is not the tree's build output. Source files keep following links.
+                if (!sourceExtensions.Contains(extension) && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
                 {
                     skippedBuildOutput++;
                     continue;
                 }
-                var relativePath = Path.GetRelativePath(path, inputFile);
                 if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
                     (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
                     inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))

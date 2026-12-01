@@ -30,6 +30,9 @@ public class ConfinedReadGuardTests
         File.ReadAllText(
         File.ReadAllLines(
         File.ReadAllBytes(
+        File.ReadLines(
+        File.OpenText(
+        File.OpenHandle(
         File.OpenRead(
         File.Open(
         new FileStream(

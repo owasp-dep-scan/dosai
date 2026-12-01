@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -82,30 +83,20 @@ internal static partial class SafeFileRead
     /// </summary>
     private static byte[] ReadCapped(Stream stream)
     {
-        if (stream is not SafeFileStream safe)
+        if (stream is not SafeFileStream)
         {
             throw new IOException("Capped reads need the confined open's stream.");
         }
-        var handle = safe.Handle;
-        var length = safe.Length;
+        var length = stream.Length;
         if (length <= 0)
         {
             return [];
         }
-        var capped = (int)Math.Min(length, int.MaxValue);
-        var buffer = new byte[capped];
-        var read = 0;
-        while (read < capped)
-        {
-            var chunk = RandomAccess.Read(handle, buffer.AsSpan(read), read);
-            if (chunk <= 0)
-            {
-                // The file shrank between the stat and the read; decode what is there.
-                break;
-            }
-            read += chunk;
-        }
-        return read == capped ? buffer : buffer[..read];
+        var buffer = new byte[(int)Math.Min(length, int.MaxValue)];
+        // The stream fills across short reads and stops at the stat size; a file that shrank
+        // between the stat and the read decodes what is there.
+        var read = stream.Read(buffer, 0, buffer.Length);
+        return read == buffer.Length ? buffer : buffer[..read];
     }
 
     /// <summary>
@@ -140,7 +131,7 @@ internal static partial class SafeFileRead
         }
         var walked = OperatingSystem.IsMacOS() && confinedRoot is not null && resolved is not null;
         var handle = walked
-            ? OpenWalkedFromRoot(confinedRoot!, resolved, additionalAllowedRoots)
+            ? OpenWalkedFromRoot(confinedRoot!, resolved!, additionalAllowedRoots)
             : OpenHandle(path);
         try
         {
@@ -258,12 +249,10 @@ internal static partial class SafeFileRead
 
     /// <summary>
     ///     True when the opened handle names <paramref name="resolved" />, the location the
-    ///     requested path resolved to just before the open. Linux reads the path of the
-    ///     descriptor from /proc/self/fd, Windows asks GetFinalPathNameByHandleW, and macOS
-    ///     compares the descriptor's device and inode with the ones the path has now (fcntl's
-    ///     F_GETPATH is variadic, and variadic calls pass their arguments on the stack on
-    ///     Apple silicon, which a fixed-arity P/Invoke cannot satisfy). A mismatch is a swap
-    ///     between the resolution and the open, and refuses the read.
+    ///     requested path resolved to just before the open: Linux reads the descriptor's path
+    ///     from /proc/self/fd and Windows asks GetFinalPathNameByHandleW. A mismatch is a swap
+    ///     between the resolution and the open, and refuses the read. macOS never gets here:
+    ///     it opens through the O_NOFOLLOW component walk instead.
     /// </summary>
     private static bool NamesResolvedLocation(SafeFileHandle handle, string? resolved)
     {
@@ -271,39 +260,32 @@ internal static partial class SafeFileRead
         {
             return false;
         }
-        var descriptor = handle.DangerousGetHandle().ToInt64();
-        if (descriptor is < 0 or > int.MaxValue)
-        {
-            return false;
-        }
-        var fd = (int)descriptor;
         var addRefSucceeded = false;
-        handle.DangerousAddRef(ref addRefSucceeded);
         try
         {
+            handle.DangerousAddRef(ref addRefSucceeded);
+            string? handlePath = null;
             if (OperatingSystem.IsLinux())
             {
-                var handlePath = new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
-                return handlePath is not null
-                    && string.Equals(TryResolvePhysicalPath(handlePath) ?? handlePath, resolved, PathComparison);
+                handlePath = new FileInfo(string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{handle.DangerousGetHandle().ToInt64()}")).LinkTarget;
             }
-            if (OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsWindows())
             {
-                var handleIdentity = Native.StatIdentityOfDescriptor(fd);
-                var pathIdentity = Native.StatIdentityOfPath(resolved);
-                return handleIdentity is { } onDisk && pathIdentity is { } onPath && onDisk.Equals(onPath);
+                handlePath = Native.GetFinalPath(handle);
             }
-            if (OperatingSystem.IsWindows())
-            {
-                var handlePath = Native.GetFinalPath(handle);
-                return handlePath is not null
-                    && string.Equals(TryResolvePhysicalPath(handlePath) ?? handlePath, resolved, PathComparison);
-            }
-            return false;
+            return handlePath is not null
+                && string.Equals(TryResolvePhysicalPath(handlePath) ?? handlePath, resolved, PathComparison);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+        finally
+        {
+            if (addRefSucceeded)
+            {
+                handle.DangerousRelease();
+            }
         }
     }
 
@@ -336,35 +318,6 @@ internal static partial class SafeFileRead
                 : new IOException($"open failed with errno {error}");
         }
         return new SafeFileHandle(descriptor, ownsHandle: true);
-    }
-
-    /// <summary>The path the opened handle actually names, or null when the platform query fails.</summary>
-    private static string? TryGetHandlePath(SafeFileHandle handle)
-    {
-        var descriptor = handle.DangerousGetHandle().ToInt64();
-        if (descriptor is < 0 or > int.MaxValue)
-        {
-            return null;
-        }
-        var fd = (int)descriptor;
-        var addRefSucceeded = false;
-        handle.DangerousAddRef(ref addRefSucceeded);
-        try
-        {
-            if (OperatingSystem.IsLinux())
-            {
-                return new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
-            }
-            if (OperatingSystem.IsWindows())
-            {
-                return Native.GetFinalPath(handle);
-            }
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
     }
 
     /// <summary>
@@ -450,34 +403,6 @@ internal static partial class SafeFileRead
         [LibraryImport("libc", SetLastError = true, EntryPoint = "close")]
         private static partial int Close(int descriptor);
 
-        /// <summary>Device and inode of a descriptor (macOS <c>fstat</c>), or null when it fails.</summary>
-        public static (long Device, long Inode)? StatIdentityOfDescriptor(int descriptor)
-        {
-            var buffer = new byte[256];
-            return Fstat(descriptor, buffer) == 0 ? IdentityOfBuffer(buffer) : null;
-        }
-
-        /// <summary>Device and inode of a path (macOS <c>stat</c>), or null when it fails.</summary>
-        public static (long Device, long Inode)? StatIdentityOfPath(string path)
-        {
-            var buffer = new byte[256];
-            return Stat(path, buffer) == 0 ? IdentityOfBuffer(buffer) : null;
-        }
-
-        /// <summary>macOS struct stat: st_dev is the u32 at 0, st_ino the u64 at 8.</summary>
-        private static (long, long) IdentityOfBuffer(byte[] buffer) =>
-            (BitConverter.ToInt32(buffer, 0), BitConverter.ToInt64(buffer, 8));
-
-        public static string BufferToString(byte[] buffer)
-        {
-            var length = Array.IndexOf(buffer, (byte)0);
-            if (length < 0)
-            {
-                length = buffer.Length;
-            }
-            return System.Text.Encoding.UTF8.GetString(buffer, 0, length);
-        }
-
         /// <summary>True when the handle names a regular disk file.</summary>
         public static bool IsDiskFile(SafeFileHandle handle) => GetFileType(handle) == FileTypeDisk;
 
@@ -526,10 +451,10 @@ internal static partial class SafeFileRead
             {
                 fixed (byte* bufferPointer = buffer)
                 {
-                    var read = Read(descriptor, (nint)bufferPointer, buffer.Length);
+                    var read = Read(descriptor, (nint)bufferPointer, (nuint)buffer.Length);
                     if (read >= 0 || Marshal.GetLastPInvokeError() != Interrupted)
                     {
-                        return read >= 0 ? read : throw new IOException($"read failed with errno {Marshal.GetLastPInvokeError()}");
+                        return read >= 0 ? (int)read : throw new IOException($"read failed with errno {Marshal.GetLastPInvokeError()}");
                     }
                 }
             }
@@ -553,16 +478,10 @@ internal static partial class SafeFileRead
         }
 
         [LibraryImport("libc", SetLastError = true, EntryPoint = "read")]
-        private static partial int Read(int descriptor, nint buffer, int count);
+        private static partial nint Read(int descriptor, nint buffer, nuint count);
 
         [LibraryImport("libc", SetLastError = true, EntryPoint = "lseek")]
         private static partial long Lseek(int descriptor, long offset, int whence);
-
-        [LibraryImport("libc", SetLastError = true, EntryPoint = "fstat")]
-        private static partial int Fstat(int descriptor, byte[] buffer);
-
-        [LibraryImport("libc", SetLastError = true, EntryPoint = "stat", StringMarshalling = StringMarshalling.Utf8)]
-        private static partial int Stat(string path, byte[] buffer);
 
         [LibraryImport("kernel32", SetLastError = true)]
         private static partial int GetFileType(SafeFileHandle handle);
@@ -739,8 +658,10 @@ internal static partial class SafeFileRead
     {
         candidate = WithoutTrailingSeparators(candidate);
         root = WithoutTrailingSeparators(root);
+        // A file-system root keeps its separator ("/", "C:\"), and everything lies under it.
+        var rootWithSeparator = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         return candidate.Equals(root, PathComparison)
-            || candidate.StartsWith(root + Path.DirectorySeparatorChar, PathComparison);
+            || candidate.StartsWith(rootWithSeparator, PathComparison);
     }
 
     private static string WithoutTrailingSeparators(string path)
@@ -755,13 +676,11 @@ internal static partial class SafeFileRead
     }
 
     /// <summary>
-    ///     True when <paramref name="path" /> only reaches <paramref name="root" /> through a
-    ///     link: its physical location (every existing component resolved through its links)
-    ///     lies outside the root's physical location, so the tree's content points at a file
-    ///     elsewhere on the machine. Assemblies are the case that matters - their types join
-    ///     the compilation - so callers pass assembly paths here; a resolution failure keeps
-    ///     the file, which is the historical behavior. <paramref name="physicalRoot" /> is the
-    ///     root's resolved form when the caller already has it.
+    ///     True when the physical location of <paramref name="path" /> (every existing
+    ///     component resolved through its links) lies outside the physical location of
+    ///     <paramref name="root" />. A path that cannot be resolved counts as inside, which
+    ///     keeps the historical behaviour. <paramref name="physicalRoot" /> is
+    ///     the root's resolved form when the caller already has it.
     /// </summary>
     internal static bool IsOutsideRootPhysically(string path, string root, string? physicalRoot = null)
     {
@@ -974,12 +893,13 @@ internal static partial class SafeFileRead
 }
 
 /// <summary>
-///     The read-only stream the confined open returns. The descriptor position is driven
-///     explicitly with lseek and read: RandomAccess.Read with an offset parameter does not
-///     honor the offset for this handle (its reads advance the descriptor position instead,
-///     which made every seek-back read the wrong bytes), so the position bookkeeping lives
-///     here and every read is one libc read at the descriptor's position. A reader that
-///     needs the handle (the capped reads) takes <see cref="Handle" />.
+///     The read-only stream the confined open returns. On Unix the descriptor came from libc
+///     <c>open</c> with <c>O_NONBLOCK</c>, which .NET reads as an asynchronous handle, and
+///     <see cref="RandomAccess" /> then did not honor explicit offsets for it on macOS (a seek
+///     back read the wrong bytes), so the stream drives the descriptor itself with
+///     <c>lseek</c> and <c>read</c>. On Windows the handle is .NET's own from
+///     <see cref="File.OpenHandle" />, so reads go through <see cref="RandomAccess" /> at the
+///     stream's position. Every read fills across short reads and stops at the stat size.
 /// </summary>
 internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
 {
@@ -1020,7 +940,7 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
             // A read() can return fewer bytes than asked (a signal landing mid-transfer
             // does that without EINTR, and busy parallel runs make it observable); callers
             // like ZipArchive's end-of-file scan rely on full reads, so fill before returning.
-            var read = SafeFileRead.Native.ReadFromDescriptor(handle, buffer.AsSpan(offset + total, count - total));
+            var read = ReadAtPosition(buffer.AsSpan(offset + total, count - total));
             if (read <= 0)
             {
                 break;
@@ -1036,7 +956,7 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         var total = 0;
         while (total < buffer.Length && _position < _length)
         {
-            var read = SafeFileRead.Native.ReadFromDescriptor(handle, buffer[total..]);
+            var read = ReadAtPosition(buffer[total..]);
             if (read <= 0)
             {
                 break;
@@ -1069,8 +989,21 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         {
             throw new IOException("seek before the start of the file");
         }
-        _position = SafeFileRead.Native.SeekDescriptor(handle, target);
+        _position = OperatingSystem.IsWindows() ? target : SafeFileRead.Native.SeekDescriptor(handle, target);
         return _position;
+    }
+
+    /// <summary>One read at the stream's position, capped at the stat size.</summary>
+    private int ReadAtPosition(Span<byte> buffer)
+    {
+        var remaining = _length - _position;
+        if (remaining < buffer.Length)
+        {
+            buffer = buffer[..(int)remaining];
+        }
+        return OperatingSystem.IsWindows()
+            ? RandomAccess.Read(handle, buffer, _position)
+            : SafeFileRead.Native.ReadFromDescriptor(handle, buffer);
     }
 
     public override void Flush() { }

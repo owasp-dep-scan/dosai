@@ -557,8 +557,13 @@ public static class NuGetRestoreCache
         }
     }
 
-    /// <summary>The configured package folder roots, for callers that must keep reading them (the confined open's allowed roots).</summary>
-    internal static IReadOnlyList<string> TrustedPackageFolderRoots() => ConfiguredPackageFolderRoots();
+    /// <summary>
+    ///     The configured package folder roots the confined open must keep allowing, or none
+    ///     when no confinement scope is active: only a confined open consults them, and reading
+    ///     the user-level NuGet.Config once per package assembly would cost every scan.
+    /// </summary>
+    internal static IReadOnlyList<string> TrustedPackageFolderRoots() =>
+        SafeFileRead.CurrentConfinedRoot is null ? [] : ConfiguredPackageFolderRoots();
 
     /// <summary>
     ///     The package folder roots the analyst's own machine configures: <c>NUGET_PACKAGES</c>,

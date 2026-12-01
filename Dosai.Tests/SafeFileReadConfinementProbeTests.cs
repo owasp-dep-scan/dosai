@@ -1,8 +1,7 @@
-// Drop-in test fixture for finding 1 (MCP confinement check-then-read). Copy into Dosai.Tests/.
-// Every test is deterministic: the swap happens between the check (or the listing) and the read,
-// with no timing race. On main at b5a6365 the "swap" tests fail (the outside content is read) and
-// the controls pass. After the fix every test must pass on Linux and macOS; Windows skips the
-// link and FIFO cases (links need elevation, FIFOs do not exist).
+// The confined open under a confinement scope (the MCP server's --mcp-root): a file or a parent
+// directory swapped for a link between the check (or the listing) and the read must not be read
+// from outside the root. Every swap is placed deterministically between the two steps, with no
+// timing race. Windows skips the link and FIFO cases (links need elevation, FIFOs do not exist).
 using Depscan;
 using Xunit;
 

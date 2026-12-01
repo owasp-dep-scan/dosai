@@ -882,7 +882,7 @@ public sealed partial class PackageUrlResolver
         {
             var count = 0;
             var inNugetSection = false;
-            foreach (var line in File.ReadLines(filePath))
+            foreach (var line in SafeFileRead.TryReadAllLines(filePath) ?? [])
             {
                 if (line.Length == 0 || line[0] != ' ')
                 {
