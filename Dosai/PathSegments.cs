@@ -85,10 +85,10 @@ internal static partial class PathSegments
     }
 
     /// <summary>NuGet package id characters (the shared-framework names are ids of their reference packs).</summary>
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PackageIdCharacters();
 
     /// <summary>A NuGet version: 1-4 numeric parts, optional prerelease label and build metadata.</summary>
-    [GeneratedRegex(@"^\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex NuGetVersionCharacters();
 }

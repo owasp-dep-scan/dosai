@@ -304,6 +304,6 @@ internal static partial class ProviderHelpers
         }
     }
 
-    [GeneratedRegex(@"https?://[^\s\""'<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"https?://[^\s\""'<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking)]
     private static partial Regex AbsoluteUrlRegex();
 }

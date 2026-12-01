@@ -26,25 +26,25 @@ namespace Depscan;
 
 internal static partial class FSharpRegex
 {
-    [GeneratedRegex(@"^\s*module\s+([\w\.]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*module\s+([\w\.]+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Module();
 
-    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Type();
 
-    [GeneratedRegex(@"^\s*let\s+(rec\s+)?(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*let\s+(rec\s+)?(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Function();
 
-    [GeneratedRegex(@"^\s*member\s+(\w+|\.)\.(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*member\s+(\w+|\.)\.(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Member();
 
-    [GeneratedRegex(@"^\s*new\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*new\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Constructor();
 
-    [GeneratedRegex(@"^\s*open\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*open\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex Open();
 
-    [GeneratedRegex(@"(\w+)\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(\w+)\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     internal static partial Regex MethodCall();
 }
 
@@ -115,7 +115,7 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
 /// <summary>
 /// Dotnet Source and Assembly Inspector
 /// </summary>
-public static class Dosai
+public static partial class Dosai
 {
     #region Signature Helpers
 
@@ -2780,6 +2780,9 @@ public static class Dosai
     // output linear in file size.
     private const int MaxUnresolvedCallsPerFileSize = 512;
 
+    /// <summary>A callee spelling above this length spans a nested call chain; such a site is skipped before its text is rendered.</summary>
+    private const int MaxUnresolvedCalleeTextLength = 256;
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -3850,7 +3853,7 @@ public static class Dosai
                     }
 
                     // `#:package Id@Version`, optionally followed by RC2's `Name=Value` item metadata.
-                    var packageMatch = Regex.Match(directiveText, @"^#:\s*package\s+([A-Za-z0-9_.\-]+)(?:@(\S+))?");
+                    var packageMatch = PackageDirectiveRegex().Match(directiveText);
                     if (!packageMatch.Success)
                     {
                         continue;
@@ -4604,7 +4607,10 @@ public static class Dosai
         ///     to the dependency-only fallback on unbuilt trees. Record the site from syntax
         ///     with the weakest evidence kind, so consumers can tell "called but unresolvable"
         ///     from "not called at all". C# syntax only: the other frontends own their
-        ///     inventories, and <c>IInvalidOperation</c> also covers non-call syntax.
+        ///     inventories, and <c>IInvalidOperation</c> also covers non-call syntax. The
+        ///     admission decision runs on syntax alone, before any semantic binding: a hostile
+        ///     file of call sites that never bind must pay the cap's cheap path, not a Roslyn
+        ///     binding per site.
         /// </summary>
         private void AddUnresolvedCall(IInvalidOperation operation)
         {
@@ -4612,22 +4618,17 @@ public static class Dosai
             {
                 return;
             }
-            var (callers, fromInitializer) = ResolveCallers(operation, operation.Syntax.SpanStart);
-            if (callers.Count == 0)
+            var calleeSyntax = operation.Syntax is InvocationExpressionSyntax invocation
+                ? (SyntaxNode)invocation.Expression
+                : ((ObjectCreationExpressionSyntax)operation.Syntax).Type;
+            // A callee spelling that long spans a nested call chain, and rendering it is
+            // quadratic in the chain length; no real callee name is anywhere near this long,
+            // so such a site is skipped like a nameless one.
+            if (calleeSyntax.Span.Length > MaxUnresolvedCalleeTextLength)
             {
                 return;
             }
-            // Only sites whose target itself is missing: an invocation into an available method
-            // can still bind to IInvalidOperation when an argument carries a poisoned (error)
-            // type and overload resolution fails - GetSymbolInfo then returns real candidates,
-            // and emitting an unresolved edge for it would blame a reference that exists.
-            if (!IsMissingTarget(operation.Syntax))
-            {
-                return;
-            }
-            var cleanName = CleanUnresolvedName(operation.Syntax is InvocationExpressionSyntax invocation
-                ? SafeSyntaxText.Text(invocation.Expression)
-                : SafeSyntaxText.Text(((ObjectCreationExpressionSyntax)operation.Syntax).Type));
+            var cleanName = CleanUnresolvedName(SafeSyntaxText.Text(calleeSyntax));
             if (string.IsNullOrWhiteSpace(cleanName))
             {
                 return;
@@ -4651,12 +4652,6 @@ public static class Dosai
                 namespaceGuess = string.Join(".", typeSegments[..^1]);
             }
 
-            var argumentTexts = operation.Syntax switch
-            {
-                InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList(),
-                ObjectCreationExpressionSyntax created => created.ArgumentList?.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList() ?? [],
-                _ => []
-            };
             // The site key counts callers, not rows: one entry per (line, column, cleaned
             // name), and every caller of an admitted site still gets its row.
             var siteKey = $"{location.Line}:{location.Character}:{cleanName}";
@@ -4684,6 +4679,28 @@ public static class Dosai
                 }
             }
 
+            // Semantic work only for admitted sites: on normal trees every site is admitted,
+            // so the rows are exactly what the per-site filters produced before.
+            var (callers, fromInitializer) = ResolveCallers(operation, operation.Syntax.SpanStart);
+            if (callers.Count == 0)
+            {
+                return;
+            }
+            // Only sites whose target itself is missing: an invocation into an available method
+            // can still bind to IInvalidOperation when an argument carries a poisoned (error)
+            // type and overload resolution fails - GetSymbolInfo then returns real candidates,
+            // and emitting an unresolved edge for it would blame a reference that exists.
+            if (!IsMissingTarget(operation.Syntax))
+            {
+                return;
+            }
+
+            var argumentTexts = operation.Syntax switch
+            {
+                InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList(),
+                ObjectCreationExpressionSyntax created => created.ArgumentList?.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList() ?? [],
+                _ => []
+            };
             foreach (var callerSymbol in callers)
             {
                 var sourceId = renderCache.Signature(callerSymbol);
@@ -5372,4 +5389,6 @@ public static class Dosai
         return filesToInspect;
     }
 
+    [GeneratedRegex(@"^#:\s*package\s+([A-Za-z0-9_.\-]+)(?:@(\S+))?", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex PackageDirectiveRegex();
 }

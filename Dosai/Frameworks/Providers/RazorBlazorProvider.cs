@@ -59,8 +59,8 @@ public sealed partial class RazorBlazorProvider : IFrameworkProvider
             // The page's PageModel (`@model X`, else the `X.cshtml.cs` code-behind): its handlers
             // are the endpoints' methods, and its attributes their authorization.
             var pageModel = isBlazor ? null : FindPageModel(ctx, templateFile, text);
-            var authorize = text.Contains("[Authorize]", StringComparison.Ordinal) || Regex.IsMatch(text, @"@attribute\s*\[Authorize");
-            var allowAnonymous = text.Contains("[AllowAnonymous]", StringComparison.Ordinal) || Regex.IsMatch(text, @"@attribute\s*\[AllowAnonymous");
+            var authorize = text.Contains("[Authorize]", StringComparison.Ordinal) || AuthorizeAttributeMarkerRegex().IsMatch(text);
+            var allowAnonymous = text.Contains("[AllowAnonymous]", StringComparison.Ordinal) || AllowAnonymousAttributeMarkerRegex().IsMatch(text);
             var renderMode = InteractiveRenderMode(text);
             var firstTemplate = pageRoutes[0].Template;
             var lineNumber = LineOf(text, firstTemplate is null ? "@page" : firstTemplate);
@@ -380,10 +380,9 @@ foreach (var tree in ctx.CSharpTrees)
     private static void ApplyPageAuthorization(ApiEndpoint endpoint, List<AttributeSyntax> modelAttributes, string text, bool authorize, bool allowAnonymous)
     {
         ProviderHelpers.ApplyAuthorizationMetadata(endpoint, modelAttributes);
-        foreach (Match directive in AuthorizeDirectiveRegex().Matches(text))
+        foreach (var arguments in AuthorizeDirectiveArguments(text))
         {
-            var arguments = directive.Groups[1].Value;
-            foreach (Match named in Regex.Matches(arguments, @"\b(Roles|Policy|AuthenticationSchemes)\s*=\s*""([^""]*)"""))
+            foreach (Match named in AuthorizeNamedArgumentRegex().Matches(arguments))
             {
                 var values = named.Groups[2].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var target = named.Groups[1].Value switch
@@ -395,7 +394,7 @@ foreach (var tree in ctx.CSharpTrees)
                 foreach (var value in values) ProviderHelpers.AddDistinct(target, value);
             }
 
-            if (Regex.Match(arguments, @"^\s*""([^""]*)""") is { Success: true } positional)
+            if (AuthorizePositionalArgumentRegex().Match(arguments) is { Success: true } positional)
             {
                 ProviderHelpers.AddDistinct(endpoint.AuthorizationPolicies, positional.Groups[1].Value);
             }
@@ -514,7 +513,7 @@ foreach (var tree in ctx.CSharpTrees)
     ///     whitespace. Requiring a quoted template made every Razor Page that relies on the
     ///     conventional <c>Pages/</c>-relative route, which is most of them, invisible.
     /// </summary>
-    [GeneratedRegex(@"^\s*@page(?:\s+""([^""]*)"")?", RegexOptions.Multiline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*@page(?:\s+""([^""]*)"")?", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex PageDirectiveRegex();
 
     /// <summary>
@@ -523,21 +522,58 @@ foreach (var tree in ctx.CSharpTrees)
     ///     group is lazy so that <c>OnGetCustomerAsync</c> yields the handler <c>Customer</c> rather
     ///     than <c>CustomerAsync</c>, ASP.NET dispatches <c>?handler=Customer</c>.
     /// </summary>
-    [GeneratedRegex(@"\bOn(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\bOn(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex HandlerRegex();
 
-    [GeneratedRegex(@"@rendermode\s+([\w\.]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"@rendermode\s+([\w\.]+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex RenderModeRegex();
 
     /// <summary>The <c>@model</c> directive's type name.</summary>
-    [GeneratedRegex(@"^\s*@model\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*@model\s+([\w\.]+)", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex ModelDirectiveRegex();
 
     /// <summary>A page handler method's name: <c>On{Verb}{Handler}[Async]</c>, the handler name without the Async suffix.</summary>
-    [GeneratedRegex(@"^On(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^On(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?$", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex HandlerNameRegex();
 
-    /// <summary>An <c>@attribute [Authorize(...)]</c> directive's argument text.</summary>
-    [GeneratedRegex(@"@attribute\s*\[\s*(?:Microsoft\.AspNetCore\.Authorization\.)?Authorize(?:Attribute)?\s*(?:\(([^\)]*)\))?", RegexOptions.Compiled)]
-    private static partial Regex AuthorizeDirectiveRegex();
+    /// <summary>
+    ///     The head of an <c>@attribute [Authorize(...)]</c> directive. The directive's
+    ///     argument text is not part of the pattern: a bounded code scan takes it (below), so
+    ///     a file that opens many directives without closing them cannot make every match
+    ///     scan ahead for <c>)</c> - the shape that stayed quadratic even under
+    ///     NonBacktracking. Attribute arguments beyond the bound are absurd in practice, and
+    ///     the roles and policies they could name are read from the part that is scanned.
+    /// </summary>
+    [GeneratedRegex(@"@attribute\s*\[\s*(?:Microsoft\.AspNetCore\.Authorization\.)?Authorize(?:Attribute)?\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
+    private static partial Regex AuthorizeDirectiveHeadRegex();
+
+    /// <summary>Maximum characters of an Authorize attribute's argument text the scan reads.</summary>
+    private const int MaxAuthorizeArgumentLength = 4096;
+
+    /// <summary>The argument text of every Authorize attribute directive, in file order.</summary>
+    private static IEnumerable<string> AuthorizeDirectiveArguments(string text)
+    {
+        foreach (Match directive in AuthorizeDirectiveHeadRegex().Matches(text))
+        {
+            var start = directive.Index + directive.Length;
+            var end = text.IndexOf(')', start);
+            if (end < 0 || end - start > MaxAuthorizeArgumentLength)
+            {
+                end = Math.Min(start + MaxAuthorizeArgumentLength, text.Length);
+            }
+            yield return text[start..end];
+        }
+    }
+
+    [GeneratedRegex(@"\b(Roles|Policy|AuthenticationSchemes)\s*=\s*""([^""]*)""", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex AuthorizeNamedArgumentRegex();
+
+    [GeneratedRegex(@"^\s*""([^""]*)""", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex AuthorizePositionalArgumentRegex();
+
+    [GeneratedRegex(@"@attribute\s*\[Authorize", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
+    private static partial Regex AuthorizeAttributeMarkerRegex();
+
+    [GeneratedRegex(@"@attribute\s*\[AllowAnonymous", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
+    private static partial Regex AllowAnonymousAttributeMarkerRegex();
 }

@@ -316,6 +316,9 @@ public sealed class DataFlowResult
 
 public static partial class DataFlowAnalyzer
 {
+    /// <summary>Operations above this span are nested chains, not sink statements; their text is never rendered for code-sink matching.</summary>
+    private const int MaxInvalidSinkTextLength = 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -1514,6 +1517,12 @@ public static partial class DataFlowAnalyzer
             for (var index = 0; index < lines.Length; index++)
             {
                 var line = lines[index];
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    // A blank line carries no source, sink or assignment, and a hostile file
+                    // of blank lines must not pay the per-line scan budget (finding 6).
+                    continue;
+                }
                 UpdateLanguageContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
                 var sourceMatch = MatchLanguageSource(line, language, patterns);
                 var assignedName = ExtractAssignedName(line, language);
@@ -1624,21 +1633,21 @@ public static partial class DataFlowAnalyzer
         var trimmed = line.Trim();
         if (language == "fsharp")
         {
-            var module = Regex.Match(trimmed, @"^(?:namespace|module)\s+([\w\.]+)");
+            var module = DataFlowLineRegexes.FSharpModuleLineRegex().Match(trimmed);
             if (module.Success) namespaceName = module.Groups[1].Value;
-            var type = Regex.Match(trimmed, @"^type\s+(\w+)");
+            var type = DataFlowLineRegexes.FSharpTypeLineRegex().Match(trimmed);
             if (type.Success) className = type.Groups[1].Value;
-            var fn = Regex.Match(trimmed, @"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)");
+            var fn = DataFlowLineRegexes.FSharpFunctionLineRegex().Match(trimmed);
             if (fn.Success) methodName = fn.Groups[1].Value;
         }
         else if (language == "r")
         {
-            var fn = Regex.Match(trimmed, @"^(\w+)\s*(?:<-|=)\s*function\s*\(");
+            var fn = DataFlowLineRegexes.RFunctionLineRegex().Match(trimmed);
             if (fn.Success) methodName = fn.Groups[1].Value;
         }
         else
         {
-            var fn = Regex.Match(trimmed, @"(?:(\w+)::)?(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{");
+            var fn = DataFlowLineRegexes.CppFunctionLineRegex().Match(trimmed);
             if (fn.Success)
             {
                 if (fn.Groups[1].Success) className = fn.Groups[1].Value;
@@ -1651,9 +1660,9 @@ public static partial class DataFlowAnalyzer
     {
         var match = language switch
         {
-            "r" => Regex.Match(line, @"\b([A-Za-z_][\w.]*)\s*(?:<-|=)"),
-            "fsharp" => Regex.Match(line, @"\blet\s+(?:mutable\s+)?([A-Za-z_][\w']*)\s*="),
-            _ => Regex.Match(line, @"\b(?:auto|char\*|std::string|string|const\s+char\*)?\s*([A-Za-z_][\w]*)\s*=")
+            "r" => DataFlowLineRegexes.RAssignmentLineRegex().Match(line),
+            "fsharp" => DataFlowLineRegexes.FSharpAssignmentLineRegex().Match(line),
+            _ => DataFlowLineRegexes.CppAssignmentLineRegex().Match(line)
         };
         return match.Success ? match.Groups[1].Value : null;
     }
@@ -2783,7 +2792,7 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, HashSet<string>> _memberKeysByReceiver = new(StringComparer.Ordinal);
 
         /// <summary>Spacing-tolerant hardening marker, shared by the declarator and assignment hooks.</summary>
-        private static readonly Regex HardeningMarkerRegex = new(@"XmlResolver\s*=\s*null|DtdProcessing\s*=\s*(DtdProcessing\s*\.\s*)?(Prohibit|Ignore)", RegexOptions.Compiled);
+        private static readonly Regex HardeningMarkerRegex = new(@"XmlResolver\s*=\s*null|DtdProcessing\s*=\s*(DtdProcessing\s*\.\s*)?(Prohibit|Ignore)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
         public override void Visit(IOperation? operation)
         {
@@ -4794,6 +4803,15 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
+            // Rendering the operation's text spans every nested call before it on a chain, so
+            // a hostile file of chained invalid calls made this quadratic (finding 6). Code
+            // sinks are matched against bounded text: no sink pattern legitimately matches a
+            // node this large.
+            if (operation.Syntax.Span.Length > MaxInvalidSinkTextLength)
+            {
+                return;
+            }
+
             var operationText = SyntaxText(operation.Syntax);
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
             if (matchedSinkPatterns.Count == 0)
@@ -5895,7 +5913,9 @@ public static partial class DataFlowAnalyzer
     {
         public const int MaxAnalyzedPatternLength = 200;
 
-        /// <summary>Matches a group whose body contains an inner quantifier: e.g. (a+)*, ((a)*)+, (a{2,3})*.</summary>
+        /// <summary>Matches a group whose body contains an inner quantifier: e.g. (a+)*, ((a)*)+, (a{2,3})*.
+        /// These two parse user-supplied pattern strings, so backtracking semantics must stay
+        /// (finding 6's allowlist); the input is bounded to MaxAnalyzedPatternLength.</summary>
         [GeneratedRegex(@"\([^()]*[+*{][^()]*\)[+*\{]")]
         private static partial Regex NestedQuantifierRegex();
 
@@ -6150,4 +6170,34 @@ public sealed class FrameworkTaintSeedIndex
             seed.LineNumber == lineNumber);
 
     private static string Key(string? fileName, string methodName) => $"{fileName}|{methodName}";
+}
+
+/// <summary>Line scanners of the language frontends' fallback assignment and declaration
+/// pass. Cached and NonBacktracking: the text is the scanned file itself, so a hostile file
+/// must not buy quadratic matching (finding 6).</summary>
+internal static partial class DataFlowLineRegexes
+{
+    [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpModuleLineRegex();
+
+    [GeneratedRegex(@"^type\s+(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpTypeLineRegex();
+
+    [GeneratedRegex(@"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpFunctionLineRegex();
+
+    [GeneratedRegex(@"^(\w+)\s*(?:<-|=)\s*function\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex RFunctionLineRegex();
+
+    [GeneratedRegex(@"(?:(\w+)::)?(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex CppFunctionLineRegex();
+
+    [GeneratedRegex(@"\b([A-Za-z_][\w.]*)\s*(?:<-|=)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex RAssignmentLineRegex();
+
+    [GeneratedRegex(@"\blet\s+(?:mutable\s+)?([A-Za-z_][\w']*)\s*=", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex FSharpAssignmentLineRegex();
+
+    [GeneratedRegex(@"\b(?:auto|char\*|std::string|string|const\s+char\*)?\s*([A-Za-z_][\w]*)\s*=", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    internal static partial Regex CppAssignmentLineRegex();
 }

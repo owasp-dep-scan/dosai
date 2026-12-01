@@ -801,17 +801,17 @@ internal static partial class GlobalUsings
         return digits > 0 && int.TryParse(span[..digits], NumberStyles.Integer, CultureInfo.InvariantCulture, out var major) ? major : 0;
     }
 
-    [GeneratedRegex(@"^\s*(?<kind>[A-Za-z]+)\s+(?<value>.+)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?<kind>[A-Za-z]+)\s+(?<value>.+)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex FileBasedDirectiveRegex();
 
     // `Name=Value` (the documented form) or `Name Value`; the name must be an MSBuild property name.
-    [GeneratedRegex(@"^(?<name>[A-Za-z_][A-Za-z0-9_\-]*)\s*(?:=|\s)\s*(?<value>.*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<name>[A-Za-z_][A-Za-z0-9_\-]*)\s*(?:=|\s)\s*(?<value>.*)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PropertyDirectiveRegex();
 
-    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<Project\b[^>]*?\bSdk\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProjectSdkAttributeRegex();
 
-    [GeneratedRegex(@"<Sdk\b[^>]*?\bName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<Sdk\b[^>]*?\bName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProjectSdkElementRegex();
 }
 

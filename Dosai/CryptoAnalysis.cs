@@ -165,7 +165,7 @@ public sealed class CryptoStatistics
     public int CryptoDependencyDataFlowSliceCount { get; set; }
 }
 
-public static class CryptoAnalyzer
+public static partial class CryptoAnalyzer
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -176,11 +176,11 @@ public static class CryptoAnalyzer
         Converters = { new JsonStringEnumConverter() }
     };
 
-    private static readonly Regex QuotedSecret = new("\"(?<value>(?:[A-Za-z0-9+/]{32,}={0,2}|[A-Fa-f0-9]{32,}|-----BEGIN [^-]+-----[\\s\\S]*?-----END [^-]+-----))\"", RegexOptions.Compiled);
-    private static readonly Regex QuotedLiteral = new("\"(?<value>[^\"\\r\\n]{8,})\"", RegexOptions.Compiled);
-    private static readonly Regex Identifier = new("\\b[A-Za-z_][A-Za-z0-9_]*\\b", RegexOptions.Compiled);
-    private static readonly Regex RFunctionCall = new(@"(?<name>[A-Za-z_][\w\.:]*)\s*\(", RegexOptions.Compiled);
-    private static readonly Regex CppFunctionCall = new(@"(?<name>[A-Za-z_][\w:]*)(?:\s*<[^>]+>)?\s*\(", RegexOptions.Compiled);
+    private static readonly Regex QuotedSecret = new("\"(?<value>(?:[A-Za-z0-9+/]{32,}={0,2}|[A-Fa-f0-9]{32,}|-----BEGIN [^-]+-----[\\s\\S]*?-----END [^-]+-----))\"", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex QuotedLiteral = new("\"(?<value>[^\"\\r\\n]{8,})\"", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex Identifier = new("\\b[A-Za-z_][A-Za-z0-9_]*\\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex RFunctionCall = new(@"(?<name>[A-Za-z_][\w\.:]*)\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex CppFunctionCall = new(@"(?<name>[A-Za-z_][\w:]*)(?:\s*<[^>]+>)?\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     public static string GetCryptoAnalysis(string path, string? format = null, string? cryptoDataFlows = null)
     {
@@ -706,6 +706,12 @@ public static class CryptoAnalyzer
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index];
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                // None of the per-line checks can match a blank line, and a hostile file of
+                // blank lines must not pay the per-line regex budget (finding 6).
+                continue;
+            }
             UpdateTextContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
             var symbolCandidates = IsLikelyDeclarationLine(line, language) ? Enumerable.Empty<string>() : ExtractSymbolCandidates(line, language);
             foreach (var symbol in symbolCandidates)
@@ -869,21 +875,21 @@ public static class CryptoAnalyzer
         var trimmed = line.Trim();
         if (language == "fsharp")
         {
-            var moduleMatch = Regex.Match(trimmed, @"^(?:namespace|module)\s+([\w\.]+)");
+            var moduleMatch = FSharpModuleRegex().Match(trimmed);
             if (moduleMatch.Success) currentNamespace = moduleMatch.Groups[1].Value;
-            var typeMatch = Regex.Match(trimmed, @"^type\s+(\w+)");
+            var typeMatch = FSharpTypeRegex().Match(trimmed);
             if (typeMatch.Success) currentClass = typeMatch.Groups[1].Value;
-            var fnMatch = Regex.Match(trimmed, @"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)");
+            var fnMatch = FSharpFunctionRegex().Match(trimmed);
             if (fnMatch.Success) currentMethod = fnMatch.Groups[1].Value;
         }
         else if (language == "r")
         {
-            var fnMatch = Regex.Match(trimmed, @"^(\w+)\s*(?:<-|=)\s*function\s*\(");
+            var fnMatch = RFunctionRegex().Match(trimmed);
             if (fnMatch.Success) currentMethod = fnMatch.Groups[1].Value;
         }
         else if (language == "cpp")
         {
-            var fnMatch = Regex.Match(trimmed, @"(?:(?<class>\w+)::)?(?<name>\w+)\s*\([^;]*\)\s*(?:const\s*)?\{");
+            var fnMatch = CppFunctionRegex().Match(trimmed);
             if (fnMatch.Success)
             {
                 currentClass = fnMatch.Groups["class"].Value.Length > 0 ? fnMatch.Groups["class"].Value : currentClass;
@@ -902,11 +908,11 @@ public static class CryptoAnalyzer
         else if (language == "cpp")
         {
             names.AddRange(CppFunctionCall.Matches(line).Select(match => match.Groups["name"].Value));
-            names.AddRange(Regex.Matches(line, @"\b(EVP_[A-Za-z0-9_]+|AES_[A-Za-z0-9_]+|RSA_[A-Za-z0-9_]+|SSL_[A-Za-z0-9_]+|BCrypt[A-Za-z0-9_]+|NCrypt[A-Za-z0-9_]+|Crypt[A-Za-z0-9_]+)\b").Select(match => match.Value));
+            names.AddRange(CApiRegex().Matches(line).Select(match => match.Value));
         }
         else
         {
-            names.AddRange(Regex.Matches(line, @"\b(AesGcm|AesCcm|Aes|DES|TripleDES|RC2|MD5|SHA1|SHA256|SHA384|SHA512|RSA|DSA|ECDsa|ECDiffieHellman|X25519DiffieHellman|X25519|HMACMD5|HMACSHA1|HMACSHA256|HMACSHA384|HMACSHA512|HMACSHA3_256|HMACSHA3_384|HMACSHA3_512|Kmac128|Kmac256|KmacXof128|KmacXof256|HKDF|SP800108HmacCounterKdf|PasswordDeriveBytes|SHA3_256|SHA3_384|SHA3_512|Shake128|Shake256|Rijndael|RijndaelManaged|DSACryptoServiceProvider|X509CertificateLoader|SecurityProtocolType|Rfc2898DeriveBytes|RandomNumberGenerator|RNGCryptoServiceProvider|X509Certificate2|SslStream|SslProtocols|EncryptKeyWrap|EncryptKeyWrapPadded|DecryptKeyWrap|DecryptKeyWrapPadded|TryDecryptKeyWrap|TryDecryptKeyWrapPadded|GetKeyWrapLength|GetKeyWrapPaddedLength|TlsContext|TlsSession|TlsBufferSession|TlsSocketSession|TlsOperationStatus|CompositeMLKem|CompositeMLDsa|MLDsa|MLKem|SlhDsa|Hpke|HpkeSender|HpkeRecipient|HpkeSuite|ChaCha20Poly1305|CreateForKeyEncapsulation|System\.Random|Random|CipherMode\.ECB|SecurityAlgorithms\.None)\b").Select(match => match.Value));
+            names.AddRange(ManagedApiRegex().Matches(line).Select(match => match.Value));
         }
 
         return names.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -917,17 +923,17 @@ public static class CryptoAnalyzer
         var trimmed = line.Trim();
         if (language is "csharp" or "vb" or "text")
         {
-            return Regex.IsMatch(trimmed, @"^(?:public|private|protected|internal|static|sealed|virtual|override|async|partial|extern|friend|shared|overrides|overridable|notinheritable|mustoverride|withevents|dim|sub|function)\b.*\([^;=]*\)\s*(?:=>|\{|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return DeclLineRegex().IsMatch(trimmed);
         }
 
         if (language == "fsharp")
         {
-            return Regex.IsMatch(trimmed, @"^(?:let|member)\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) && !trimmed.Contains('=');
+            return FSharpDeclRegex().IsMatch(trimmed) && !trimmed.Contains('=');
         }
 
         if (language == "cpp")
         {
-            return Regex.IsMatch(trimmed, @"^[\w:\<\>\*&\s]+\s+\w+\s*\([^;]*\)\s*(?:const\s*)?\{?$", RegexOptions.CultureInvariant) && !trimmed.Contains('=');
+            return CppDeclLineRegex().IsMatch(trimmed) && !trimmed.Contains('=');
         }
 
         return false;
@@ -967,11 +973,11 @@ public static class CryptoAnalyzer
     /// </summary>
     private static readonly (Regex Pattern, string Rule, string Summary)[] ExperimentalCryptoApis =
     [
-        (new Regex(@"\b(TlsContext|TlsSession|TlsBufferSession|TlsSocketSession|TlsOperationStatus)\b", RegexOptions.Compiled),
+        (new Regex(@"\b(TlsContext|TlsSession|TlsBufferSession|TlsSocketSession|TlsOperationStatus)\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-EXPERIMENTAL-TLS-API", "Experimental caller-driven TLS session API is used (diagnostic SYSLIB5007)."),
-        (new Regex(@"\b(Hpke|HpkeSender|HpkeRecipient|HpkeSuite|HpkeKem|HpkeKdf|HpkeAead)\b", RegexOptions.Compiled),
+        (new Regex(@"\b(Hpke|HpkeSender|HpkeRecipient|HpkeSuite|HpkeKem|HpkeKdf|HpkeAead)\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-EXPERIMENTAL-HPKE", "Experimental Hybrid Public Key Encryption (HPKE) API is used (diagnostic SYSLIB5009)."),
-        (new Regex(@"\b(CompositeMLKem|CompositeMLKemAlgorithm|CompositeMLKemCng|CompositeMLDsa|CompositeMLDsaAlgorithm|CompositeMLDsaCng|SlhDsa|SlhDsaAlgorithm|SlhDsaCng|SlhDsaOpenSsl|SignMu|VerifyMu|SignPreHash|VerifyPreHash)\b", RegexOptions.Compiled),
+        (new Regex(@"\b(CompositeMLKem|CompositeMLKemAlgorithm|CompositeMLKemCng|CompositeMLDsa|CompositeMLDsaAlgorithm|CompositeMLDsaCng|SlhDsa|SlhDsaAlgorithm|SlhDsaCng|SlhDsaOpenSsl|SignMu|VerifyMu|SignPreHash|VerifyPreHash)\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-EXPERIMENTAL-PQC-API", "Experimental post-quantum cryptography API is used (diagnostic SYSLIB5006).")
     ];
 
@@ -982,33 +988,33 @@ public static class CryptoAnalyzer
     /// </summary>
     private static readonly (Regex Pattern, string Rule, string Severity, string Summary, string Recommendation, string? Protocol)[] LineMisuseChecks =
     [
-        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback|RemoteCertificateValidationCallback)\s*(?:\+?=)\s*(?:(?:\([^()]*\)|\w+)\s*=>\s*(?:true\b|\{\s*return\s+true\s*;\s*\})|delegate\s*(?:\([^()]*\))?\s*\{\s*return\s+true\s*;\s*\})", RegexOptions.Compiled),
+        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback|RemoteCertificateValidationCallback)\s*(?:\+?=)\s*(?:(?:\([^()]*\)|\w+)\s*=>\s*(?:true\b|\{\s*return\s+true\s*;\s*\})|delegate\s*(?:\([^()]*\))?\s*\{\s*return\s+true\s*;\s*\})", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-DISABLED", "High", "TLS certificate validation callback accepts every certificate.", "Remove the callback, or validate the chain and pin explicitly.", null),
-        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback)\s*(?:\+?=)(?!=)", RegexOptions.Compiled),
+        (new Regex(@"\b\w*(?:CertificateCustomValidationCallback|CertificateValidationCallback)\s*(?:\+?=)[^=]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-CUSTOM", "Medium", "A custom TLS certificate validation callback replaces platform validation.", "Keep platform validation (check sslPolicyErrors == None) and add pinning on top of it.", null),
-        (new Regex(@"DangerousAcceptAnyServerCertificateValidator", RegexOptions.Compiled),
+        (new Regex(@"DangerousAcceptAnyServerCertificateValidator", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-DISABLED", "High", "TLS certificate validation is explicitly disabled.", "Remove dangerous validation bypasses.", null),
-        (new Regex(@"CipherMode\.ECB\b|\b(?:Try)?(?:En|De)cryptEcb\s*\(", RegexOptions.Compiled),
+        (new Regex(@"CipherMode\.ECB\b|\b(?:Try)?(?:En|De)cryptEcb\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-ECB-MODE", "High", "ECB cipher mode is used.", "Use an authenticated mode such as AES-GCM, or CBC with random IV and authentication.", null),
-        (new Regex(@"SecurityAlgorithms\.None\b", RegexOptions.Compiled),
+        (new Regex(@"SecurityAlgorithms\.None\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-NONE", "High", "JWT 'none' signing algorithm is referenced.", "Require a strong signing algorithm and validate tokens.", null),
-        (new Regex(@"\b(?:RequireSignedTokens|ValidateIssuerSigningKey)\s*=\s*false\b|\bSignatureValidator\s*=(?!=)", RegexOptions.Compiled),
+        (new Regex(@"\b(?:RequireSignedTokens|ValidateIssuerSigningKey)\s*=\s*false\b|\bSignatureValidator\s*=[^=]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-VALIDATION-DISABLED", "High", "JWT signature validation is disabled or replaced.", "Keep RequireSignedTokens and signing-key validation on, and do not override SignatureValidator.", null),
-        (new Regex(@"\b(?:ValidateLifetime|RequireExpirationTime|ValidateAudience|ValidateIssuer)\s*=\s*false\b", RegexOptions.Compiled),
+        (new Regex(@"\b(?:ValidateLifetime|RequireExpirationTime|ValidateAudience|ValidateIssuer)\s*=\s*false\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-JWT-VALIDATION-DISABLED", "Medium", "JWT claim validation (lifetime, audience or issuer) is disabled.", "Validate token lifetime, audience and issuer.", null),
-        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Ssl[23]\b", RegexOptions.Compiled),
+        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Ssl[23]\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-LEGACY-TLS", "High", "Legacy SSL protocol is referenced.", "Require TLS 1.2 or newer.", "SSL 3.0"),
-        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Tls\b(?!\d)", RegexOptions.Compiled),
+        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Tls\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-LEGACY-TLS", "High", "Legacy TLS 1.0 protocol is referenced.", "Require TLS 1.2 or newer.", "TLS 1.0"),
-        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Tls11\b", RegexOptions.Compiled),
+        (new Regex(@"\b(?:SslProtocols|SecurityProtocolType)\.Tls11\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-LEGACY-TLS", "Medium", "Legacy TLS 1.1 protocol is referenced.", "Require TLS 1.2 or newer.", "TLS 1.1"),
-        (new Regex(@"RSAEncryptionPadding\.Pkcs1\b", RegexOptions.Compiled),
+        (new Regex(@"RSAEncryptionPadding\.Pkcs1\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-RSA-PKCS1-ENCRYPTION", "Medium", "RSA encryption uses PKCS#1 v1.5 padding, which is open to padding-oracle attacks.", "Use RSAEncryptionPadding.OaepSHA256 or stronger.", null),
-        (new Regex(@"ECCurve\.NamedCurves\.brainpoolP(?:160|192)[rt]1\b|\b(?:secp|prime|sect)(?:112|128|131|160|163|192)[rk]\d\b", RegexOptions.Compiled),
+        (new Regex(@"ECCurve\.NamedCurves\.brainpoolP(?:160|192)[rt]1\b|\b(?:secp|prime|sect)(?:112|128|131|160|163|192)[rk]\d\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-WEAK-KEY-SIZE", "High", "An elliptic curve below 224 bits is used.", "Use NIST P-256 or stronger, or X25519/Ed25519.", null),
-        (new Regex(@"\b\w*(?i:hash|hmac|mac|signature|digest|tag)\w*\s*\.\s*SequenceEqual\s*\(|\.SequenceEqual\s*\(\s*\w*(?i:hash|hmac|mac|signature|digest|tag)\w*\s*[,)]", RegexOptions.Compiled),
+        (new Regex(@"\b\w*(?i:hash|hmac|mac|signature|digest|tag)\w*\s*\.\s*SequenceEqual\s*\(|\.SequenceEqual\s*\(\s*\w*(?i:hash|hmac|mac|signature|digest|tag)\w*\s*[,)]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-NON-CONSTANT-TIME-COMPARE", "Medium", "A MAC, hash or signature is compared with an early-exit comparison, which leaks timing.", "Compare with CryptographicOperations.FixedTimeEquals.", null),
-        (new Regex(@"SSL_VERIFY_NONE", RegexOptions.Compiled),
+        (new Regex(@"SSL_VERIFY_NONE", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking),
             "DOSAI-CRYPTO-TLS-CERT-VALIDATION-DISABLED", "High", "OpenSSL peer verification is disabled.", "Use SSL_VERIFY_PEER and verify hostnames.", null)
     ];
 
@@ -1057,7 +1063,7 @@ public static class CryptoAnalyzer
         // C# and VB read iteration counts from the bound call (constants folded, the
         // constructors' default included); a regex over the line took the first number in the
         // argument list, a salt size as often as the iteration count.
-        var pbkdf2 = semantic ? Match.Empty : Regex.Match(line, @"Rfc2898DeriveBytes\s*\([^\n;]*(?<iterations>\b\d{1,6}\b)");
+        var pbkdf2 = semantic ? Match.Empty : Rfc2898Regex().Match(line);
         if (pbkdf2.Success && int.TryParse(pbkdf2.Groups["iterations"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var iterations) && iterations < 100_000)
         {
             var location = CreateLocation(basePath, file, lineNumber, Math.Max(1, pbkdf2.Index + 1));
@@ -1293,7 +1299,7 @@ public static class CryptoAnalyzer
         if (text.Contains("Tls11", StringComparison.OrdinalIgnoreCase) || text.Contains("TLSv1_1", StringComparison.OrdinalIgnoreCase) || text.Contains("TLS1_1", StringComparison.OrdinalIgnoreCase)) return "TLS 1.1";
         if (text.Contains("Tls12", StringComparison.OrdinalIgnoreCase) || text.Contains("TLSv1_2", StringComparison.OrdinalIgnoreCase) || text.Contains("TLS1_2", StringComparison.OrdinalIgnoreCase)) return "TLS 1.2";
         if (text.Contains("Tls13", StringComparison.OrdinalIgnoreCase) || text.Contains("TLSv1_3", StringComparison.OrdinalIgnoreCase) || text.Contains("TLS1_3", StringComparison.OrdinalIgnoreCase)) return "TLS 1.3";
-        if (Regex.IsMatch(text, @"\b(?:SslProtocols|SecurityProtocolType)\.Tls\b(?!\d)|\bTLSv1(?:_0)?\b|\bTLS1_0\b")) return "TLS 1.0";
+        if (Tls10Regex().IsMatch(text)) return "TLS 1.0";
         return null;
     }
 
@@ -1311,10 +1317,52 @@ public static class CryptoAnalyzer
         return false;
     }
 
-    private static readonly Regex IvAssignment = new(@"(?<name>[A-Za-z_]\w*)\s*(?:=(?![=>])|:(?!:))", RegexOptions.Compiled);
+    // The lookaheads of the original ((?<![=>]) after "=" and (?!:) after ":") fail
+    // NonBacktracking construction; the character-class forms accept the same sites, so
+    // matches and the named group are unchanged.
+    private static readonly Regex IvAssignment = new(@"(?<name>[A-Za-z_]\w*)\s*(?:=[^=>]|=(?=$)|:(?=$)|:$)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex FSharpModuleRegex();
+
+    [GeneratedRegex(@"^type\s+(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex FSharpTypeRegex();
+
+    [GeneratedRegex(@"^(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex FSharpFunctionRegex();
+
+    [GeneratedRegex(@"^(\w+)\s*(?:<-|=)\s*function\s*\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex RFunctionRegex();
+
+    [GeneratedRegex(@"(?:(?<class>\w+)::)?(?<name>\w+)\s*\([^;]*\)\s*(?:const\s*)?\{", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CppFunctionRegex();
+
+    [GeneratedRegex(@"^(?:public|private|protected|internal|static|sealed|virtual|override|async|partial|extern|friend|shared|overrides|overridable|notinheritable|mustoverride|withevents|dim|sub|function)\b.*\([^;=]*\)\s*(?:=>|\{|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex DeclLineRegex();
+
+    [GeneratedRegex(@"^(?:let|member)\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex FSharpDeclRegex();
+
+    [GeneratedRegex(@"^[\w:<>\*&\s]+\s+\w+\s*\([^;]*\)\s*(?:const\s*)?\{?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CppDeclLineRegex();
+
+    [GeneratedRegex(@"Rfc2898DeriveBytes\s*\([^\n;]*(?<iterations>\b\d{1,6}\b)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex Rfc2898Regex();
+
+    [GeneratedRegex(@"\b(?:SslProtocols|SecurityProtocolType)\.Tls\b|\bTLSv1(?:_0)?\b|\bTLS1_0\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex Tls10Regex();
+
+    [GeneratedRegex(@"\b(EVP_[A-Za-z0-9_]+|AES_[A-Za-z0-9_]+|RSA_[A-Za-z0-9_]+|SSL_[A-Za-z0-9_]+|BCrypt[A-Za-z0-9_]+|NCrypt[A-Za-z0-9_]+|Crypt[A-Za-z0-9_]+)\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CApiRegex();
+
+    [GeneratedRegex(@"\b(AesGcm|AesCcm|Aes|DES|TripleDES|RC2|MD5|SHA1|SHA256|SHA384|SHA512|RSA|DSA|ECDsa|ECDiffieHellman|X25519DiffieHellman|X25519|HMACMD5|HMACSHA1|HMACSHA256|HMACSHA384|HMACSHA512|HMACSHA3_256|HMACSHA3_384|HMACSHA3_512|Kmac128|Kmac256|KmacXof128|KmacXof256|HKDF|SP800108HmacCounterKdf|PasswordDeriveBytes|SHA3_256|SHA3_384|SHA3_512|Shake128|Shake256|Rijndael|RijndaelManaged|DSACryptoServiceProvider|X509CertificateLoader|SecurityProtocolType|Rfc2898DeriveBytes|RandomNumberGenerator|RNGCryptoServiceProvider|X509Certificate2|SslStream|SslProtocols|EncryptKeyWrap|EncryptKeyWrapPadded|DecryptKeyWrap|DecryptKeyWrapPadded|TryDecryptKeyWrap|TryDecryptKeyWrapPadded|GetKeyWrapLength|GetKeyWrapPaddedLength|TlsContext|TlsSession|TlsBufferSession|TlsSocketSession|TlsOperationStatus|CompositeMLKem|CompositeMLDsa|MLDsa|MLKem|SlhDsa|Hpke|HpkeSender|HpkeRecipient|HpkeSuite|ChaCha20Poly1305|CreateForKeyEncapsulation|System\.Random|Random|CipherMode\.ECB|SecurityAlgorithms\.None)\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex ManagedApiRegex();
 
     private static string? ClassifySensitiveMaterialName(string line)
     {
+        // Identifier keeps its backtracking engine on purpose: it splits one identifier into
+        // CamelCase words, so the input is the length of a name, never the length of a file,
+        // and its (?!...) lookahead has no NonBacktracking form.
         var identifiers = Identifier.Matches(line)
             .Select(match => match.Value)
             .Where(identifier => !IsLanguageKeyword(identifier))
@@ -1356,6 +1404,9 @@ public static class CryptoAnalyzer
 
     private static IEnumerable<string> SplitIdentifier(string identifier)
     {
+        // Backtracking stays for this splitter on purpose: it runs on a single identifier (the
+        // input is the length of a name, never a file) and its (?!...) lookahead has no
+        // NonBacktracking form (finding 6's allowlist).
         foreach (Match match in Regex.Matches(identifier, @"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+"))
         {
             yield return match.Value.ToLowerInvariant();

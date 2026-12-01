@@ -9,10 +9,10 @@ namespace Depscan;
 /// </summary>
 internal static partial class GraphIdNormalizer
 {
-    [GeneratedRegex(@"<[^<>]*>", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<[^<>]*>", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex GenericArgumentGroupRegex();
 
-    [GeneratedRegex(@"`\d+", RegexOptions.Compiled)]
+    [GeneratedRegex(@"`\d+", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex GenericArityMarkerRegex();
 
     public static string StripGenericInstantiation(string typeName)
@@ -28,7 +28,10 @@ internal static partial class GraphIdNormalizer
         return GenericArityMarkerRegex().Replace(current, string.Empty);
     }
 
-    [GeneratedRegex(@"(?<![\w.])System\.(Boolean|Byte|SByte|Char|Decimal|Double|Single|Int16|UInt16|Int32|UInt32|Int64|UInt64|Object|String|Void|IntPtr|UIntPtr)(?![\w.`])", RegexOptions.Compiled)]
+    // Lookarounds have no NonBacktracking form, and this one runs on rendered display
+    // strings (a type name and its adornments), never on file text, so the input is bounded
+    // by name length: it stays on the backtracking allowlist on purpose (finding 6).
+    [GeneratedRegex(@"(?<![\w. | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking])System\.(Boolean|Byte|SByte|Char|Decimal|Double|Single|Int16|UInt16|Int32|UInt32|Int64|UInt64|Object|String|Void|IntPtr|UIntPtr)(?![\w.`])", RegexOptions.Compiled)]
     private static partial Regex PredefinedTypeNameRegex();
 
     /// <summary>

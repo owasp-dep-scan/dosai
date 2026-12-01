@@ -311,14 +311,14 @@ internal static class TargetFrameworkDetection
     // TargetFrameworkVersion (the next character after the name is neither `s` nor `>`).
     private static readonly System.Text.RegularExpressions.Regex TargetFrameworkRegex =
         new(@"<TargetFrameworks?\s*>([^<]+)</TargetFrameworks?\s*>",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     // Classic, non-SDK projects carry `<TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>`
     // instead of a TFM. Without this they detect as nothing and fall back to the modern-net
     // defines, which is the one case where the fallback is knowably wrong.
     private static readonly System.Text.RegularExpressions.Regex TargetFrameworkVersionRegex =
         new(@"<TargetFrameworkVersion\s*>\s*v?([0-9]+(?:\.[0-9]+)*)\s*</TargetFrameworkVersion\s*>",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     /// <summary>
     ///     The target frameworks of one file's expansion: the file itself and everything it

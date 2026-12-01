@@ -1176,16 +1176,16 @@ public sealed partial class PackageUrlResolver
     internal static string? DeclaredNuGetPurl(string name, string? version) =>
         version is { Length: > 0 } && ExactNuGetVersionRegex().IsMatch(version) ? BuildNuGetPurl(name, version) : null;
 
-    [GeneratedRegex(@"^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z][0-9A-Za-z.\-]*)?(?:\+[0-9A-Za-z.\-]+)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ExactNuGetVersionRegex();
 
     private static string EscapePurl(string value) => Uri.EscapeDataString(value).Replace("%2E", ".", StringComparison.Ordinal).Replace("%2D", "-", StringComparison.Ordinal).Replace("%5F", "_", StringComparison.Ordinal);
 
-    [GeneratedRegex(@"^\s+(?<name>[A-Za-z0-9_.\-]+)\s+\((?<version>[^)\s]+)")]
+    [GeneratedRegex(@"^\s+(?<name>[A-Za-z0-9_.\-]+)\s+\((?<version>[^)\s]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PaketPackageLineRegex();
 
     // A NuGet version as a packages.config folder name carries it: two to four numeric parts and
     // an optional prerelease label.
-    [GeneratedRegex(@"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.\-]*)?$")]
+    [GeneratedRegex(@"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.\-]*)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex PackageFolderVersionRegex();
 }

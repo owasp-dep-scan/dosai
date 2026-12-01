@@ -395,8 +395,8 @@ internal static class AssemblyEndpointAnalyzer
         }
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ControllerToken = new(@"\{controller(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-    private static readonly System.Text.RegularExpressions.Regex ActionToken = new(@"\{action(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex ControllerToken = new(@"\{controller(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+    private static readonly System.Text.RegularExpressions.Regex ActionToken = new(@"\{action(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     /// <summary>A conventional template with its controller and action parameters filled in (<c>{controller=Home}/{action=Index}/{id?}</c> → <c>Home/Index/{id?}</c>).</summary>
     private static string ExpandConventional(string template, string controller, string action) =>
@@ -545,7 +545,7 @@ internal static class AssemblyEndpointAnalyzer
         }
     }
 
-    private static readonly System.Text.RegularExpressions.Regex PageHandlerName = new(@"^On(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex PageHandlerName = new(@"^On(Get|Post|Put|Delete|Patch|Head|Options)([A-Z]\w*?)?(Async)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     /// <summary>A compiled page's conventional route: its path under <c>Pages</c> (or an area's), without the extension, <c>Index</c> naming its folder.</summary>
     private static string CompiledPageRoute(string identifier)

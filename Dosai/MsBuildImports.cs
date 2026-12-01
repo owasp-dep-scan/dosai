@@ -128,8 +128,8 @@ internal static partial class MsBuildImports
     internal static string? PropertyValue(string root, string projectDirectory, string? projectFile, string projectContent, string propertyName)
     {
         var regex = PropertyRegexes.GetOrAdd(propertyName, static name => new Regex(
-            $@"<(?:{name})\s*((?:Condition\s*=""[^""]*""\s*)?)>([^<]*)</(?:{name})\s*>",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            $@"<(?:{System.Text.RegularExpressions.Regex.Escape(name)})\s*((?:Condition\s*=""[^""]*""\s*)?)>([^<]*)</(?:{System.Text.RegularExpressions.Regex.Escape(name)})\s*>",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking));
         string? value = null;
         var conditioned = true;
         foreach (var segment in ExpandProject(root, projectDirectory, projectFile, projectContent))
@@ -148,8 +148,8 @@ internal static partial class MsBuildImports
     internal static IEnumerable<MsBuildItem> Items(IReadOnlyList<MsBuildFileSegment> segments, string itemName)
     {
         var regex = ItemRegexes.GetOrAdd(itemName, static name => new Regex(
-            $@"<{name}\s+([^>]*?)(?:/>|>(.*?)</{name}\s*>)",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline));
+            $@"<{System.Text.RegularExpressions.Regex.Escape(name)}\s+([^>]*?)(?:/>|>(.*?)</{System.Text.RegularExpressions.Regex.Escape(name)}\s*>)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.NonBacktracking));
         foreach (var segment in segments)
         {
             // The regex runs only at starts the scanner has verified, where its lazy quantifiers
@@ -556,7 +556,7 @@ internal static partial class MsBuildImports
     }
 
     private static string ReplaceReserved(string value, string property, string replacement) =>
-        ReservedPropertyRegexes.GetOrAdd(property, static name => new Regex(Regex.Escape(name), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        ReservedPropertyRegexes.GetOrAdd(property, static name => new Regex(Regex.Escape(name), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking))
             .Replace(value, replacement.Replace("$", "$$", StringComparison.Ordinal));
 
     /// <summary>
@@ -766,16 +766,16 @@ internal static partial class MsBuildImports
     // at a known start the lazy quantifiers walk no further than the match itself. A
     // free-position Matches over text that never closes the element is quadratic; keep the
     // scan in the scanner.
-    [GeneratedRegex(@"<Import\s+([^>]*?)(?:/>|>.*?</Import\s*>)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<Import\s+([^>]*?)(?:/>|>.*?</Import\s*>)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.NonBacktracking)]
     private static partial Regex ImportRegex();
 
     // name="value" or name='value': XML allows either quote, and the value is whichever group matched.
-    [GeneratedRegex(@"([\w]+)\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"([\w]+)\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex AttributeRegex();
 
     // A property the MSBuild toolset defines: an import rooted in one names a file of the
     // installed tools, never one of the tree.
-    [GeneratedRegex(@"\$\(\s*(?:MSBuildToolsPath|MSBuildToolsRoot|MSBuildBinPath|MSBuildExtensionsPath(?:32|64)?|MSBuildSDKsPath|MSBuildFrameworkToolsPath\w*|VSToolsPath|VCTargetsPath|NuGetPackageRoot)\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\$\(\s*(?:MSBuildToolsPath|MSBuildToolsRoot|MSBuildBinPath|MSBuildExtensionsPath(?:32|64)?|MSBuildSDKsPath|MSBuildFrameworkToolsPath\w*|VSToolsPath|VCTargetsPath|NuGetPackageRoot)\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ToolsetPropertyRegex();
 
     /// <summary>
@@ -916,14 +916,14 @@ internal static partial class MsBuildImports
     }
 
     // Exists('...') or Exists("..."), whitespace tolerated around the name, quotes and argument.
-    [GeneratedRegex(@"^Exists\s*\(\s*(?:""([^""]*)""|'([^']*)')\s*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^Exists\s*\(\s*(?:""([^""]*)""|'([^']*)')\s*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ExistsConditionRegex();
 
     // A property reference, item reference or property function left after expansion: an import
     // path naming one cannot be resolved without evaluating the build.
-    [GeneratedRegex(@"\$\(|@\(", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\$\(|@\(", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex UnresolvedReferenceRegex();
 
-    [GeneratedRegex(@"^\s*([A-Za-z]+)\s*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*([A-Za-z]+)\s*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex FunctionNameRegex();
 }

@@ -12,37 +12,37 @@ public static partial class LanguageFrontendAnalyzer
     private const string RNativeParserModule = "R.NativeParser";
     private static readonly TimeSpan DefaultRParserTimeout = TimeSpan.FromSeconds(10);
 
-    [GeneratedRegex(@"^\s*(?:namespace|module)\s+([\w\.]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(?:namespace|module)\s+([\w\.]+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpNamespaceOrModule();
 
-    [GeneratedRegex(@"^\s*open\s+(?:type\s+)?([\w\.]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*open\s+(?:type\s+)?([\w\.]+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpOpen();
 
-    [GeneratedRegex(@"^\s*(#r|#load)\s+""([^""]+)""", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(#r|#load)\s+""([^""]+)""", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpDirective();
 
-    [GeneratedRegex(@"^#\s*(if|elif|else|endif)\b(.*)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^#\s*(if|elif|else|endif)\b(.*)$", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpConditionalDirective();
 
-    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*type\s+(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpType();
 
-    [GeneratedRegex(@"^\s*(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(?:let|member)\s+(?:rec\s+)?(?:\w+\.)?(\w+)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex FSharpFunction();
 
     // The `\\(?=\()` alternative recognizes R 4.1+ lambda assignment (`name <- \(args) ...`)
     // while rejecting string literals that merely contain backslashes (`pattern <- "\d+"`):
     // the backslash must be the lambda introducer, immediately followed by `(`.
-    [GeneratedRegex(@"^\s*([A-Za-z_][\w\.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\(?=\())", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*([A-Za-z_][\w\.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex RFunction();
 
-    [GeneratedRegex(@"(?<name>[A-Za-z_][\w\.:]*)\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<name>[A-Za-z_][\w\.:]*)\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex RCall();
 
-    [GeneratedRegex(@"^\s*(?:[\w:<>,~*&]+\s+)+(?:([A-Za-z_][\w]*)::)?([A-Za-z_~][\w~]*)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(?:[\w:<>,~*&]+\s+)+(?:([A-Za-z_][\w]*)::)?([A-Za-z_~][\w~]*)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex CppFunction();
 
-    [GeneratedRegex(@"(?<name>[A-Za-z_][\w:]*)(?:\s*<[^>]+>)?\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<name>[A-Za-z_][\w:]*)(?:\s*<[^>]+>)?\s*\(", RegexOptions.Compiled | RegexOptions.NonBacktracking)]
     private static partial Regex CppCall();
 
     public static bool IsFSharpCompilerServiceAvailable => TryLoadFSharpCompilerService() is not null;
@@ -231,7 +231,7 @@ public static partial class LanguageFrontendAnalyzer
                 methods.Add(CreateMethod(basePath, file, namespaceName, className, name, moduleName, currentSourceId, i + 1, Math.Max(1, line.IndexOf(name, StringComparison.Ordinal) + 1)));
             }
 
-            foreach (Match call in Regex.Matches(code, @"\b([A-Za-z_][\w\.]*)\s+(?:\(|""|[A-Za-z0-9_])"))
+            foreach (Match call in FSharpCallWordRegex().Matches(code))
             {
                 var name = call.Groups[1].Value.Split('.').Last();
                 if (currentSourceId is null || IsKeyword(name) || IsFSharpDeclarationKeyword(name)) continue;
@@ -441,7 +441,7 @@ public static partial class LanguageFrontendAnalyzer
         /// </summary>
         private bool EvaluateCondition(string condition)
         {
-            var tokens = Regex.Matches(condition ?? string.Empty, @"&&|\|\||!|\(|\)|[A-Za-z_][\w\.]*|\d+")
+            var tokens = CppConditionTokenRegex().Matches(condition ?? string.Empty)
                 .Select(match => match.Value)
                 .ToList();
             var position = 0;
@@ -538,7 +538,7 @@ public static partial class LanguageFrontendAnalyzer
                         // The chunk header's first token is the engine: `{r}`, `{r, echo=TRUE}`,
                         // `{r setup}`. Requiring a delimiter after the `r` keeps other engines
                         // whose names start with r (`{rstan}`) out of the R scan.
-                        insideRChunk = Regex.IsMatch(fence, "^```\\s*\\{\\s*r[\\s,}]", RegexOptions.IgnoreCase);
+                        insideRChunk = RFenceRegex().IsMatch(fence);
                     }
                     continue;
                 }
@@ -562,7 +562,7 @@ public static partial class LanguageFrontendAnalyzer
                 methods.Add(CreateMethod(basePath, file, "R", Path.GetFileNameWithoutExtension(file), currentFunction, FrontendModule, currentSourceId, i + 1, Math.Max(1, line.IndexOf(currentFunction, StringComparison.Ordinal) + 1)));
             }
 
-            foreach (Match library in Regex.Matches(code, @"\b(?:library|require)\s*\(\s*['\"" ]?([A-Za-z0-9_.]+)"))
+            foreach (Match library in RLibraryRegex().Matches(code))
             {
                 dependencies.Add(CreateDependency(basePath, file, library.Groups[1].Value, library.Groups[1].Value, i + 1, library.Index + 1));
             }
@@ -654,7 +654,7 @@ public static partial class LanguageFrontendAnalyzer
         for (var i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
-            var include = Regex.Match(line, @"^\s*#\s*include\s*[<\"" ]([^>\"" ]+)");
+            var include = CppIncludeRegex().Match(line);
             if (include.Success)
             {
                 dependencies.Add(CreateDependency(basePath, file, include.Groups[1].Value, include.Groups[1].Value, i + 1, include.Index + 1));
@@ -949,4 +949,19 @@ write.table(pd, file = "", sep = "\t", row.names = FALSE, col.names = TRUE, quot
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
     private sealed record RParseRow(int Line, int Column, string Token, string Text, string Parent, string Id);
+
+    [GeneratedRegex(@"\b([A-Za-z_][\w\.]*)\s+(?:\(|""|[A-Za-z0-9_])", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex FSharpCallWordRegex();
+
+    [GeneratedRegex(@"&&|\|\||!|\(|\)|[A-Za-z_][\w\.]*|\d+", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CppConditionTokenRegex();
+
+    [GeneratedRegex(@"^```\s*\{\s*r[\s,}]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex RFenceRegex();
+
+    [GeneratedRegex(@"\b(?:library|require)\s*\(\s*['\"" ]?([A-Za-z0-9_.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex RLibraryRegex();
+
+    [GeneratedRegex(@"^\s*#\s*include\s*[<\"" ]([^>\"" ]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex CppIncludeRegex();
 }

@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace Depscan;
 
-internal static class AssemblyCallGraphAnalyzer
+internal static partial class AssemblyCallGraphAnalyzer
 {
     private const int MaxSwitchTargets = 4096;
 
@@ -672,7 +672,7 @@ internal static class AssemblyCallGraphAnalyzer
     {
         var normalized = typeName.Split(',', 2)[0].Trim();
         normalized = normalized.Replace('+', '.');
-        normalized = Regex.Replace(normalized, "`[0-9]+", string.Empty);
+        normalized = ArityMarkerRegex().Replace(normalized, string.Empty);
         return normalized;
     }
 
@@ -1648,4 +1648,10 @@ internal static class AssemblyCallGraphAnalyzer
 
         private readonly record struct Emission(MethodCalls Call, MethodCallEdge? Edge, GraphAssembly.EdgeSiteKey Key, int Hash, bool CallNeedsNewSite);
     }
+}
+
+internal static partial class AssemblyCallGraphAnalyzer
+{
+    [GeneratedRegex(@"`[0-9]+", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex ArityMarkerRegex();
 }

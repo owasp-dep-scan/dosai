@@ -335,7 +335,7 @@ public static class NuGetRestoreCache
     }
 
     private static readonly System.Text.RegularExpressions.Regex TargetFrameworkRegex =
-        new(@"^net(\d+)\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"^net(\d+)\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     private static List<string> ReadPackageFolderEntries(JsonElement root)
     {
