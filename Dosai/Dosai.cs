@@ -2902,7 +2902,18 @@ public static partial class Dosai
         var files = new HashSet<SyntaxTree>();
         try
         {
-            foreach (var diagnostic in compilation.GetDeclarationDiagnostics())
+            // Roslyn fans declaration completion out to ThreadPool threads only when the
+            // compilation allows concurrent build: SourceNamespaceSymbol.ForceComplete runs
+            // its members through RoslynParallel.For and ClsComplianceChecker schedules
+            // VisitNamespaceMembersAsTasks, both gated on Options.ConcurrentBuild (read in
+            // the Roslyn source of the referenced Microsoft.CodeAnalysis packages). On pool
+            // threads the recursion that follows nesting runs on the process default stack,
+            // which overflows far above the nesting the dedicated stack absorbs, and the
+            // overflow is uncatchable: it ends the process. The pass is debug-only, so it
+            // reads a non-concurrent copy of the compilation: every completion runs inline on
+            // this thread, inside DedicatedStack.Run.
+            var serial = compilation.WithOptions(compilation.Options.WithConcurrentBuild(false));
+            foreach (var diagnostic in serial.GetDeclarationDiagnostics())
             {
                 if (diagnostic.Severity == DiagnosticSeverity.Error)
                 {
