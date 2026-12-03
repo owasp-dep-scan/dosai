@@ -1,0 +1,19 @@
+Dosai.Tests/DosaiTests.cs
+  s_9f878d0ca15371::t_410f7cd69ac8e9 5058-5090,5120-5122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5cf1a658a17ac2327d6bd3a06f5c869e166fe53",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
