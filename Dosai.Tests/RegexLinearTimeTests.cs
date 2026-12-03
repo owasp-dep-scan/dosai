@@ -124,7 +124,10 @@ public class RegexLinearTimeTests
         var violations = new List<string>();
         foreach (var sourceFile in Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories))
         {
-            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile);
+            // Forward slashes on every OS: the allowlist entries are written with them, and
+            // Windows' backslash form never matched, which flagged every allowlisted call on
+            // that platform.
+            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile).Replace('\\', '/');
             foreach (var line in File.ReadAllLines(sourceFile))
             {
                 var trimmed = line.TrimStart();
