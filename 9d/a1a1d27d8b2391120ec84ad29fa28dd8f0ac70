@@ -1,0 +1,32 @@
+Dosai.Tests/MalformedPatternTests.cs
+  s_9f878d0ca15371::t_2c2627a4e7da73 94-96,98,100
+  s_9f878d0ca15371::t_0ea0070783bd84 97
+Dosai.Tests/RegexLinearTimeTests.cs
+  s_9f878d0ca15371::t_a6a5eb36173523 18-21,26-29
+  s_9f878d0ca15371::t_e3a6bd568c859e 107-110
+docs/THREAT_MODEL.md
+  s_9f878d0ca15371::t_a6a5eb36173523 84
+Dosai/McpServer.cs
+  s_9f878d0ca15371::t_b24e42a8038987 76-80
+Dosai/DataFlow.cs
+  s_9f878d0ca15371::t_fe3e6b26842644 79-86,1326-1335,1337-1341,1344-1356,1359-1362,1367-1429,1833,2852,5302
+  s_9f878d0ca15371::t_b24e42a8038987 630-636
+Dosai/DataFlowAssembly.cs
+  s_9f878d0ca15371::t_b24e42a8038987 4169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9da1a1d27d8b2391120ec84ad29fa28dd8f0ac70",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
