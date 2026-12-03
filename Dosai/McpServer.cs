@@ -149,6 +149,8 @@ public static class McpServer
         MsBuildImports.ResetCache();
         FrameworkReferences.ResetTreeCache();
         TreeFrameworks.ResetCache();
+        // One scope per tool call: every analysis the tool runs reports the call's own failures.
+        using var readFailures = SafeFileRead.BeginReadFailureScope();
         var arguments = GetProperty(parameters.Value, "arguments") ?? default;
         var path = GetString(arguments, "path") ?? defaultPath;
         var localPatterns = GetString(arguments, "patterns") ?? patternsPath;

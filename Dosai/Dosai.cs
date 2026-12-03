@@ -585,6 +585,7 @@ public static partial class Dosai
         // A tree must never supply the dotnet that the runtime probe or a restore runs: the
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
+        using var readFailures = SafeFileRead.BeginReadFailureScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
@@ -717,6 +718,13 @@ public static partial class Dosai
         sliceDiagnostics.AddRange(purlResolver.VersionDiagnostics);
         sliceDiagnostics.AddRange(sourceDiagnostics);
         sliceDiagnostics.AddRange(assemblyDiagnostics);
+        // A read failure truncates what the report covers; the count says so to a caller
+        // reading the exit code and the report, where stderr alone said it before.
+        var unreadableFiles = readFailures.Count;
+        if (unreadableFiles > 0)
+        {
+            sliceDiagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
+        }
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {

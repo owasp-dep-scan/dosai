@@ -317,6 +317,7 @@ public static partial class CryptoAnalyzer
         // A tree must never supply the dotnet that the runtime probe or a restore runs: the
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
+        using var readFailures = SafeFileRead.BeginReadFailureScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -386,6 +387,13 @@ public static partial class CryptoAnalyzer
         // Trimming runs last, after the statistics and debug counts were taken from the full
         // graph: the detail level bounds the serialized output, not the analysis facts.
         ApplyDataFlowDetail(result, dataFlowDetail);
+        // A read failure truncates what the report covers; the count says so to a caller
+        // reading the exit code and the report.
+        var unreadableFiles = readFailures.Count;
+        if (unreadableFiles > 0)
+        {
+            result.Diagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
+        }
         return result;
     }
 
