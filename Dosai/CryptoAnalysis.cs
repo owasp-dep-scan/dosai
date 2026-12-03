@@ -392,7 +392,7 @@ public static partial class CryptoAnalyzer
         var unreadableFiles = readFailures.Count;
         if (unreadableFiles > 0)
         {
-            result.Diagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
+            result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder."));
         }
         return result;
     }

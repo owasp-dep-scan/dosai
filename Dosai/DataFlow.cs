@@ -643,7 +643,7 @@ public static partial class DataFlowAnalyzer
         var unreadableFiles = readFailures.Count;
         if (unreadableFiles > 0)
         {
-            result.Diagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
+            result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder."));
         }
         UserPatternRegex.AddTimeoutDiagnostics(result.Patterns, result.Diagnostics);
         return result;

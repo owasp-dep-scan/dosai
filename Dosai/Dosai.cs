@@ -723,7 +723,7 @@ public static partial class Dosai
         var unreadableFiles = readFailures.Count;
         if (unreadableFiles > 0)
         {
-            sliceDiagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
+            sliceDiagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder."));
         }
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
