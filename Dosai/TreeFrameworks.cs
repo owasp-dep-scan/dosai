@@ -145,10 +145,140 @@ internal static partial class TreeFrameworks
     public static bool IsBuiltFromSource(string root, string assemblyPath) =>
         SourceAssemblyNames(root).Contains(Path.GetFileNameWithoutExtension(assemblyPath));
 
+    /// <summary>
+    ///     Every assembly name the tree's application code can carry: the names built from source
+    ///     (<see cref="SourceAssemblyNames" />), plus the simple names of the libraries the build
+    ///     outputs' <c>*.deps.json</c> files list as <c>project</c> type. A build output names its
+    ///     sibling projects even when the project that builds them sits outside the scan root
+    ///     (scanning <c>src/Web</c> of a solution leaves <c>src/ApplicationCore</c>'s assembly in
+    ///     <c>src/Web/bin</c>), and that assembly is application code, not a package.
+    /// </summary>
+    public static IReadOnlySet<string> ApplicationAssemblyNames(string root)
+    {
+        string key;
+        try
+        {
+            key = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return SourceAssemblyNames(root);
+        }
+
+        return ApplicationAssemblyNamesByRoot.GetOrAdd(key, ComputeApplicationAssemblyNames);
+    }
+
+    private static IReadOnlySet<string> ComputeApplicationAssemblyNames(string root)
+    {
+        var names = new HashSet<string>(SourceAssemblyNames(root), StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var sourceNames = SourceAssemblyNames(root);
+            foreach (var depsFile in SafeFileRead.EnumerateAllFilesSafe(root, "*.deps.json"))
+            {
+                // A deps file the tree supplies by hand names whatever it likes as a project,
+                // and a package named that way would lose its purl. Only a build's own deps
+                // file counts: one in a bin or obj directory below the root, beside the
+                // assembly it describes.
+                if (!IsBuildOutputDepsFile(root, depsFile))
+                {
+                    continue;
+                }
+                var depsDirectory = Path.GetDirectoryName(depsFile)!;
+                if (!SafeFileRead.TryReadAllText(depsFile, out var content))
+                {
+                    continue;
+                }
+                try
+                {
+                    using var document = JsonDocument.Parse(content);
+                    if (!document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    foreach (var library in libraries.EnumerateObject())
+                    {
+                        // "ApplicationCore/8.0.0" names the assembly; the type says it is a
+                        // project reference, which is application code (issue #107's
+                        // classification).
+                        if (!library.Value.TryGetProperty("type", out var type) || !string.Equals(type.GetString(), "project", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        var slash = library.Name.IndexOf('/', StringComparison.Ordinal);
+                        var name = slash > 0 ? library.Name[..slash] : library.Name;
+                        // The project is built from source here, or its assembly sits beside
+                        // the deps file (a sibling project's copy in the build output).
+                        if (name.Length > 0 && PathSegments.IsSafeSegment(name) && (sourceNames.Contains(name) || AssemblyBeside(depsDirectory, name)))
+                        {
+                            names.Add(name);
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                    // A malformed deps file names nothing.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Best effort: an unreadable tree keeps the names built from source.
+        }
+        return names;
+    }
+
+    private static bool IsBuildOutputDepsFile(string root, string depsFile)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(depsFile));
+            if (directory is null)
+            {
+                return false;
+            }
+            var relative = Path.GetRelativePath(Path.GetFullPath(root), directory);
+            if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
+            {
+                return false;
+            }
+            var inOutput = relative.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+                .Any(segment => segment.Equals("bin", StringComparison.OrdinalIgnoreCase) || segment.Equals("obj", StringComparison.OrdinalIgnoreCase));
+            if (!inOutput)
+            {
+                return false;
+            }
+            var fileName = Path.GetFileName(depsFile);
+            var ownName = fileName[..^".deps.json".Length];
+            return ownName.Length > 0 && AssemblyBeside(directory, ownName);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool AssemblyBeside(string directory, string name)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(directory, name + ".dll")) || File.Exists(Path.Combine(directory, name + ".exe"));
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Forgets every per-root answer; the MCP server calls it before each tool call.</summary>
-    internal static void ResetCache() => SourceProjectsByRoot.Clear();
+    internal static void ResetCache()
+    {
+        SourceProjectsByRoot.Clear();
+        ApplicationAssemblyNamesByRoot.Clear();
+    }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceProjectSet> SourceProjectsByRoot = new(SafeFileRead.PathComparer);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlySet<string>> ApplicationAssemblyNamesByRoot = new(SafeFileRead.PathComparer);
 
     /// <summary>The assembly names a tree builds from source, and the project directories building each.</summary>
     private sealed record SourceProjectSet(IReadOnlySet<string> Names, IReadOnlyDictionary<string, string[]> DirectoriesByName)

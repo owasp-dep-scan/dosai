@@ -667,7 +667,7 @@ public static partial class Dosai
         methods.AddRange(sourceMethods);
         using (DebugLog.Phase("methods.enrichment"))
         {
-            EnrichPackageUrls(purlResolver, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
+            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
         }
         var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
@@ -1105,10 +1105,15 @@ public static partial class Dosai
     ///     on that item and the resolver's read-only tables, so the lists are resolved in chunks on
     ///     the worker team; millions of independent lookups were one thread's work. Every item that
     ///     has a file resolves in that file's project, so two projects restoring two versions of a
-    ///     package each keep their own (issue #72).
+    ///     package each keep their own (issue #72). Records the tree declares never take a package
+    ///     PURL by name: the resolver matches qualified names against the package tables by name
+    ///     alone, so application code declaring a package-shaped namespace (extension methods in
+    ///     Microsoft.Extensions.DependencyInjection, say) was credited with the package and the
+    ///     package was reported as reached by code that never touches it.
     /// </summary>
     private static void EnrichPackageUrls(
         PackageUrlResolver resolver,
+        string root,
         List<Method> methods,
         List<Dependency> dependencies,
         List<MethodCalls> methodCalls,
@@ -1120,24 +1125,80 @@ public static partial class Dosai
         List<AssemblyInformation> assemblyInformation,
         List<SourceAssemblyMapping> sourceAssemblyMappings)
     {
-        ForEachItem(methods, method => method.Purl = resolver.Resolve(method.Assembly, method.Module, method.SourceSignature ?? method.AssemblySignature, method.Namespace, method.ClassName, method.Path));
+        // The tree's own names: source methods carry a source signature, the assemblies built
+        // from source (and the sibling projects' assemblies a build output copies in) carry an
+        // application assembly name, and a call whose target is the application's own code is
+        // internal. A type the tree declares in source also gates the syntax-recovered namespace of
+        // unresolved targets, which is otherwise the one fact that still maps them to a
+        // package: the application declares that type, so it is the application's own code
+        // the package would be credited to. The sets are built before the workers start
+        // and read-only inside them.
+        var treeAssemblyNames = TreeFrameworks.ApplicationAssemblyNames(root);
+        var declaredTypes = new HashSet<string>(StringComparer.Ordinal);
+        var declaredNamespaces = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var method in methods)
+        {
+            if (method.SourceSignature is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(method.Namespace))
+                {
+                    declaredNamespaces.Add(method.Namespace);
+                }
+                AddDeclaredType(method.Namespace, method.ClassName);
+                AddDeclaredTypeName(DeclaringTypeOf(method));
+            }
+        }
+        foreach (var property in properties)
+        {
+            AddDeclaredType(property.Namespace, property.ClassName);
+        }
+        foreach (var field in fields)
+        {
+            AddDeclaredType(field.Namespace, field.ClassName);
+        }
+        foreach (var @event in events)
+        {
+            AddDeclaredType(@event.Namespace, @event.ClassName);
+        }
+        foreach (var constructor in constructors)
+        {
+            AddDeclaredType(constructor.Namespace, constructor.ClassName);
+        }
+
+        ForEachItem(methods, method =>
+        {
+            method.Purl = IsTreeDeclared(method.Assembly, method.Module, treeAssemblyNames) || method.SourceSignature is not null
+                ? null
+                : resolver.Resolve(method.Assembly, method.Module, method.SourceSignature ?? method.AssemblySignature, method.Namespace, method.ClassName, method.Path);
+        });
         ForEachItem(dependencies, dependency => dependency.Purl = dependency.DeclaredPurl ?? resolver.Resolve(dependency.Assembly, dependency.Module, dependency.Name, dependency.Namespace, null, dependency.Path));
         ForEachItem(methodCalls, call =>
         {
-            call.Purl = resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
             // Unresolved call sites carry no assembly identity, so the first Resolve pass sees
-            // only the bare call name. The namespace recovered from syntax (a using directive
-            // or a qualified receiver) is the one fact that still maps to a package.
-            if (call.Purl is null && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
+            // only the bare call name. The namespace recovered from syntax (a qualified
+            // receiver) is the one fact that still maps to a package, for a namespace the
+            // application does not itself declare.
+            var treeDeclared = call.IsInternal
+                || (call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && IsDeclaredType(call.Namespace, call.ClassName));
+            call.Purl = treeDeclared
+                ? null
+                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
+            if (call.Purl is null && !treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
             {
                 call.Purl = resolver.Resolve(namespaceName: call.Namespace, location: call.Path);
+            }
+            if (!treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved)
+            {
+                call.Purl = WithoutNamespaceGuess(call.Purl, call.Namespace);
             }
         });
         ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path));
         ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path));
         ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path));
         ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path));
-        ForEachItem(assemblyInformation, assembly => assembly.Purl = resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
+        ForEachItem(assemblyInformation, assembly => assembly.Purl = IsTreeDeclared(assembly.Name, null, treeAssemblyNames)
+            ? null
+            : resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
         // A node is shared by every project that calls it, so it carries the tree-wide answer.
         ForEachItem(callGraph.Nodes, node => node.Purl = NodePurl(node, location: null));
 
@@ -1149,23 +1210,116 @@ public static partial class Dosai
         }
 
         // An edge sits at one call site, so its endpoints resolve in that site's project: the
-        // version the call binds to there, where the shared node can only carry one.
+        // version the call binds to there, where the shared node can only carry one. The
+        // target's name fallback only runs when the graph holds no node for the target: a node
+        // the tree declares carries no purl, and the fallback must not put one back.
         ForEachItem(callGraph.Edges, edge =>
         {
             var scoped = resolver.IsProjectScoped(edge.Path);
             var source = nodesById.GetValueOrDefault(edge.SourceId);
             var target = nodesById.GetValueOrDefault(edge.TargetId);
             edge.SourcePurl = source is null ? null : scoped ? NodePurl(source, edge.Path) : source.Purl;
-            edge.TargetPurl = (target is null ? null : scoped ? NodePurl(target, edge.Path) : target.Purl) ?? resolver.Resolve(null, null, edge.TargetId, null, edge.TargetName, edge.Path);
+            var targetPurl = target is null ? null : scoped ? NodePurl(target, edge.Path) : target.Purl;
+            if (targetPurl is null && target is null)
+            {
+                targetPurl = resolver.Resolve(null, null, edge.TargetId, null, edge.TargetName, edge.Path);
+            }
+            edge.TargetPurl = targetPurl;
         });
         ScopeNodesToTheirCallers(resolver, callGraph, nodesById);
         ForEachItem(sourceAssemblyMappings, mapping => mapping.Purl = resolver.Resolve(mapping.AssemblyName, mapping.ModuleName, mapping.AssemblyId ?? mapping.SourceId, mapping.Namespace, mapping.ClassName, mapping.SourcePath));
 
-        string? NodePurl(MethodNode node, string? location) =>
-            resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
+        string? NodePurl(MethodNode node, string? location)
+        {
+            if (IsTreeDeclaredNode(node))
+            {
+                return null;
+            }
+            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).
             ?? (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(node.Namespace) ? resolver.Resolve(namespaceName: node.Namespace, location: location) : null);
+            return node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) ? WithoutNamespaceGuess(purl, node.Namespace) : purl;
+        }
+
+        // A namespace the tree declares, named by a call whose type the tree does not declare,
+        // can still reach a package that owns that namespace, and then the purl carries the
+        // package's version. A purl without a version is the resolver's prefix guess for the
+        // framework (System.* maps to System.Runtime and the like), which the tree's own
+        // declaration of that namespace puts in doubt, so it is not credited.
+        string? WithoutNamespaceGuess(string? purl, string? namespaceName) =>
+            purl is not null && !purl.Contains('@', StringComparison.Ordinal) && namespaceName is not null && declaredNamespaces.Contains(namespaceName)
+                ? null
+                : purl;
+
+        bool IsTreeDeclaredNode(MethodNode node) =>
+            !node.IsExternal
+            || (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && IsDeclaredType(node.Namespace, node.ClassName));
+
+        // The type an unresolved call names is the tree's own only when the tree declares that
+        // type: a call into a type the tree declares would normally have bound, while a
+        // namespace the tree merely shares with a package says nothing about the package's
+        // types (declaring one method in Newtonsoft.Json must not hide JsonConvert).
+        bool IsDeclaredType(string? namespaceName, string? className) =>
+            !string.IsNullOrWhiteSpace(namespaceName) && !string.IsNullOrWhiteSpace(className)
+            && declaredTypes.Contains(string.Concat(namespaceName, ".", className));
+
+        void AddDeclaredType(string? namespaceName, string? className)
+        {
+            if (!string.IsNullOrWhiteSpace(namespaceName) && !string.IsNullOrWhiteSpace(className))
+            {
+                declaredTypes.Add(string.Concat(namespaceName, ".", className));
+            }
+        }
+
+        void AddDeclaredTypeName(string? fullName)
+        {
+            if (!string.IsNullOrWhiteSpace(fullName))
+            {
+                declaredTypes.Add(fullName);
+            }
+        }
+
+        // The full name of the (possibly nested) type that declares a source method, read from
+        // its source signature ("Ns.Outer.Inner.Run(System.String):System.Void"): a nested
+        // type's ClassName is its own name only, but a call spells the whole chain.
+        static string? DeclaringTypeOf(Method method)
+        {
+            var signature = method.SourceSignature;
+            var open = signature?.IndexOf('(', StringComparison.Ordinal) ?? -1;
+            if (signature is null || open <= 0 || string.IsNullOrEmpty(method.Name))
+            {
+                return null;
+            }
+            var head = signature.AsSpan(0, open);
+            var generic = head.IndexOf('[');
+            if (generic > 0)
+            {
+                head = head[..generic];
+            }
+            var suffix = "." + method.Name;
+            return head.EndsWith(suffix, StringComparison.Ordinal) ? head[..^suffix.Length].ToString() : null;
+        }
+
+        static bool IsTreeDeclared(string? assembly, string? module, IReadOnlySet<string> treeAssemblyNames) =>
+            ContainsName(assembly, treeAssemblyNames) || ContainsName(module, treeAssemblyNames);
+
+        // An assembly display name ("App, Version=1.0.0.0, ..."), a module name, or a file name
+        // ("App.dll") as the simple assembly name.
+        static bool ContainsName(string? value, IReadOnlySet<string> treeAssemblyNames)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+            var comma = value.IndexOf(',', StringComparison.Ordinal);
+            var name = (comma >= 0 ? value.AsSpan(0, comma) : value.AsSpan()).Trim();
+            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                name = name[..^4];
+            }
+            return !name.IsEmpty && treeAssemblyNames.Contains(name.ToString());
+        }
 
         static void ForEachItem<T>(List<T> items, Action<T> enrich)
         {
