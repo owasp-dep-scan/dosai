@@ -1,0 +1,21 @@
+Dosai/DataFlow.cs
+  s_1983ba18665ce0::t_73552196325f8e 1477-1480,1482-1488,1491
+Dosai.Tests/MalformedPatternTests.cs
+  s_1983ba18665ce0::t_98b60f7f241ae1 133-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a9474fc0c6a152113e498df4aba6f4b662b051c",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
