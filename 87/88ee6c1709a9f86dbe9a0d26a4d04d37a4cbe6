@@ -1,0 +1,31 @@
+Dosai/Dosai.cs
+  s_9f878d0ca15371::t_30008ae1da33bb 4546
+  s_9f878d0ca15371::t_956e8a11ef9baf 4037
+  s_9f878d0ca15371::t_68bdf28836a5b5 2886
+  s_9f878d0ca15371::t_d18008fe6bc00e 4786
+  s_9f878d0ca15371::t_da4ed2b3e712da 4877-4885,4892-4897,4899-4903,4912-4913,4918-4935,4937-4945
+  s_9f878d0ca15371::t_c18318cb977aef 2864-2870
+  s_9f878d0ca15371::t_7ae0e90eda8d2c 4904-4911,4914-4917,4936
+  s_9f878d0ca15371::t_dc1a5b436e72b9 4055,4057,4076-4080
+  s_9f878d0ca15371::t_f88496a691d27b 4865-4868,4876
+  s_9f878d0ca15371::t_e9f1ca5541ee6f 4554-4556
+  s_9f878d0ca15371::t_36bf58358356cd 4098,4101-4106
+docs/commands.md
+  s_9f878d0ca15371::t_8cad71ed36aabe 189-199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8788ee6c1709a9f86dbe9a0d26a4d04d37a4cbe6",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
