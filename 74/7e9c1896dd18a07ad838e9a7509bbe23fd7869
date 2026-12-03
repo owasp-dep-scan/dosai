@@ -1,0 +1,19 @@
+Dosai/SafeFileRead.cs
+  s_1983ba18665ce0::t_c29675d983e12d 406-408,410,441,444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "747e9c1896dd18a07ad838e9a7509bbe23fd7869",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
