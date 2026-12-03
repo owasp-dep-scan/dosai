@@ -398,7 +398,8 @@ internal static partial class SafeFileRead
         private const int OpenReadOnly = 0x0000;
         public const int NotFound = 2; // ENOENT
         private const int Interrupted = 4; // EINTR
-        public const int SymlinkLoop = 62; // ELOOP on Linux and macOS alike
+        /// <summary>ELOOP: 62 on macOS, 40 on Linux (the kernel's errno numbering is architecture-independent).</summary>
+        public static int SymlinkLoop => OperatingSystem.IsLinux() ? 40 : 62;
         public const int FileTypeDisk = 1;
 
         /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on the Linux architectures using the
