@@ -1,0 +1,20 @@
+Dosai/Dosai.cs
+  s_1983ba18665ce0::t_c29675d983e12d 2988,4140,4180,4206,4657-4658
+  s_1983ba18665ce0::t_deffe0465652e5 4659
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f6c5116e9de6b67936cd6dcc91fd9f24b4d1897",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
