@@ -1,0 +1,21 @@
+Dosai.Tests/OutOfTreeAssemblyLinkTests.cs
+  s_9f878d0ca15371::t_e16bd2cb6ef25c 84
+  s_9f878d0ca15371::t_7595dccd3c2d42 1-13,19-83,85-113
+  s_9f878d0ca15371::t_e450ce081bc473 14-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a99f1846fd7b7d5102a678c3eb4169eec353291",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

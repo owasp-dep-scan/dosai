@@ -1,0 +1,23 @@
+Dosai/CryptoAnalysis.cs
+  s_9f878d0ca15371::t_9bcb588264dc69 395
+Dosai/DataFlow.cs
+  s_9f878d0ca15371::t_9bcb588264dc69 646
+Dosai/Dosai.cs
+  s_9f878d0ca15371::t_9bcb588264dc69 726
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a3fbb361392197345c4acd254508874e48c469b",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
