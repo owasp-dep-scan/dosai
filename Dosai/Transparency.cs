@@ -373,6 +373,10 @@ public static class TransparencyBuilder
                 reachability = new PackageReachabilityAccumulator(purl, kind);
                 byPurl[purl] = reachability;
             }
+            else
+            {
+                reachability.PromoteNodeKind(kind);
+            }
             reachability.Remember(nodeId, edgeId, sliceId, category, evidenceKinds, confidence, sourceLocation);
             if (kind == "Dependency") reachability.AddConfidenceReason("Package URL is supported by dependency/import metadata.");
         }
@@ -616,6 +620,30 @@ public static class TransparencyBuilder
         private readonly HashSet<string> confidenceReasons = new(StringComparer.Ordinal);
 
         public PackageReachability Facts { get; } = new() { Purl = purl, Reachable = true, ReachabilityKind = kind };
+
+        /// <summary>
+        ///     A node kind a later arrival brings replaces the row's kind when it is the
+        ///     stronger one: ExternalCallGraphNode over InternalCallGraphNode, either over the
+        ///     kinds the edges, slices and dependencies seed (they only seed rows that no node
+        ///     carried). The kind used to be the first node seen's, so an application node that
+        ///     shared the package's purl and happened to come first sorted the row to
+        ///     InternalCallGraphNode, which downstream readers treat as "not reached".
+        /// </summary>
+        public void PromoteNodeKind(string kind)
+        {
+            if (kind != "ExternalCallGraphNode" && kind != "InternalCallGraphNode")
+            {
+                return;
+            }
+            if (Facts.ReachabilityKind == "ExternalCallGraphNode")
+            {
+                return;
+            }
+            if (kind == "ExternalCallGraphNode" || Facts.ReachabilityKind != "InternalCallGraphNode")
+            {
+                Facts.ReachabilityKind = kind;
+            }
+        }
 
         /// <summary>Whether any evidence for the package touches application code (data-flow reachability only).</summary>
         public bool HasApplicationEvidence { get; set; }
