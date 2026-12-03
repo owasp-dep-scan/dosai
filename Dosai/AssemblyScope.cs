@@ -131,6 +131,8 @@ internal static class AssemblyScope
         var hasSourceFiles = false;
         // Discovery is best-effort: unreadable or over-long subtrees are skipped and reported,
         // and the scan continues with the readable remainder.
+        var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
+        var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
         foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path, "*.*", diagnostics))
         {
             var extension = Path.GetExtension(file);
@@ -142,6 +144,20 @@ internal static class AssemblyScope
 
             if (!IsAssemblyExtension(extension))
             {
+                continue;
+            }
+
+            // An assembly reached only through a link whose target resolves outside the scan
+            // root is tree content pointing at a machine location: the source pass refuses it
+            // (Dosai.GetSourceMethods), and the IL passes share this enumeration, so it is
+            // refused here for the inventory, the call graph and the data-flow pass alike.
+            // The refusal names the tree's own path, never the resolved outside location.
+            if (SafeFileRead.IsOutsideRootPhysically(file, path, physicalRoot))
+            {
+                if (reportedOutside.Add(file))
+                {
+                    diagnostics?.Invoke($"Skipping {file}: the assembly resolves outside the scan root through a link, so it is neither inspected nor referenced.");
+                }
                 continue;
             }
 

@@ -1766,10 +1766,23 @@ public static partial class DataFlowAnalyzer
             // shared temp directories whose trees contain paths beyond the OS limit or
             // unreadable subtrees. Unreadable subtrees are skipped and reported; the scan
             // continues with the readable remainder.
-            // Never beside the source they were built from (see Dosai.GetSourceMethods).
+            // Never beside the source they were built from (see Dosai.GetSourceMethods), and
+            // never one reached through a link out of the scan root: the source pass refuses
+            // such an assembly, so the compilation must not take it from here either. The
+            // refusal names the tree's own path once per distinct file.
+            var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
+            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(rootDirectory);
             foreach (var assemblyPath in SafeFileRead.EnumerateAllFilesSafe(rootDirectory, "*.dll", diagnostics.Add).Where(IsManagedAssembly)
                          .Where(assemblyPath => !TreeFrameworks.IsBuiltFromSource(path, assemblyPath)))
             {
+                if (SafeFileRead.IsOutsideRootPhysically(assemblyPath, rootDirectory, physicalRoot))
+                {
+                    if (reportedOutside.Add(assemblyPath))
+                    {
+                        diagnostics.Add($"Skipping {assemblyPath}: the assembly resolves outside the scan root through a link, so it is neither inspected nor referenced.");
+                    }
+                    continue;
+                }
                 references.AddBuildOutput(assemblyPath, CreateReference);
             }
         }
