@@ -283,7 +283,8 @@ jobs:
           DBI::dbGetQuery(con, input$sql)
         }
         RS
-        dotnet run --no-build --project ./Dosai/Dosai.csproj -- methods --path /tmp/dosai-r-smoke --o /tmp/dosai-r-methods.json
+        # PATH is never searched for Rscript; the native parser runs only on an explicit absolute path.
+        DOSAI_RSCRIPT="$(command -v Rscript)" dotnet run --no-build --project ./Dosai/Dosai.csproj -- methods --path /tmp/dosai-r-smoke --o /tmp/dosai-r-methods.json
         python3 - <<'PY'
         import json
         r_methods = json.load(open('/tmp/dosai-r-methods.json'))
