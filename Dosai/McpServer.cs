@@ -73,7 +73,11 @@ public static class McpServer
                 var result = Handle(request, defaultPath, patternsPath, patternPacks, confinedRoot);
                 WriteResult(output, request.Id, result);
             }
-            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException or FileNotFoundException)
+            // Every non-fatal exception answers that one request with a JSON-RPC error
+            // object and the loop continues: a malformed tool argument, a pattern file that
+            // fails validation or an analysis that throws must not end a server other
+            // requests still depend on (a NullReferenceException here used to end it).
+            catch (Exception ex)
             {
                 WriteError(output, request?.Id, -32000, ex.Message);
             }

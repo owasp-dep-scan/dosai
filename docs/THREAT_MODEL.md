@@ -81,7 +81,7 @@ A value read from tree content becomes one path segment of a machine location on
 
 ### Regexes over tree content
 
-Every regex that runs on tree content uses `RegexOptions.NonBacktracking`, so a hostile file cannot make a match attempt quadratic. Two guards enforce this: one reflects over every static Regex member of the assembly, and one scans the sources for new static `Regex.` calls or `new Regex(` with a literal pattern. The allowlist is short and commented: user-supplied `--patterns` regexes keep their backtracking semantics by design, the bounded ReDoS detector parses user pattern strings capped at 200 characters, `dotnet --list-runtimes` output is not tree content, and a few lookaround splitters only ever see one identifier or one rendered display string.
+Every regex that runs on tree content uses `RegexOptions.NonBacktracking`, so a hostile file cannot make a match attempt quadratic. Two guards enforce this: one reflects over every static Regex member of the assembly, and one scans the sources for new static `Regex.` calls or `new Regex(` with a literal pattern. The allowlist is short and commented: user-supplied `--patterns` regexes keep their backtracking semantics by design and are compiled once with a one-second match timeout, so a catastrophic pattern costs one second per attempt and the timeout counts as no match with a diagnostic, the bounded ReDoS detector parses user pattern strings capped at 200 characters, `dotnet --list-runtimes` output is not tree content, and a few lookaround splitters only ever see one identifier or one rendered display string.
 
 ## Data-flow specific risks
 

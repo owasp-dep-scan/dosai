@@ -76,6 +76,31 @@ public sealed class DataFlowPattern
     ///     every run carries. Lets a report say which packs matched each slice (issue #106).
     /// </summary>
     public string? Pack { get; set; }
+
+    /// <summary>
+    ///     The pattern's compiled regex, never serialized. A <c>--patterns</c> regex is compiled
+    ///     at load with the user-pattern match timeout; a built-in regex is compiled on first
+    ///     use (without a timeout, linear-time where its syntax allows). Set only through
+    ///     <see cref="DataFlowAnalyzer.UserPatternRegex" />, which publishes it race-free.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public System.Text.RegularExpressions.Regex? CompiledRegex
+    {
+        get => Volatile.Read(ref compiledRegex);
+        set => Volatile.Write(ref compiledRegex, value);
+    }
+
+    internal System.Text.RegularExpressions.Regex? compiledRegex;
+
+    /// <summary>
+    ///     How many match attempts of a user regex hit the match timeout. A timed-out value
+    ///     counts as no match for that value only; the pattern keeps running on every later
+    ///     value. Updated with <see cref="Interlocked" /> from the worker threads.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int TimeoutCount => Volatile.Read(ref timeoutCount);
+
+    internal int timeoutCount;
 }
 
 public sealed class DataFlowPatternSet
@@ -620,6 +645,7 @@ public static partial class DataFlowAnalyzer
         {
             result.Diagnostics.Add($"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder.");
         }
+        UserPatternRegex.AddTimeoutDiagnostics(result.Patterns, result.Diagnostics);
         return result;
     }
 
@@ -831,7 +857,7 @@ public static partial class DataFlowAnalyzer
             ? $"{Normalize(containingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))}.{symbol.Name}"
             : described;
 
-    private static DataFlowPatternSet LoadPatterns(string? patternsPath, string? patternPacks)
+    internal static DataFlowPatternSet LoadPatterns(string? patternsPath, string? patternPacks)
     {
         var defaults = CreateDefaultPatterns();
         ApplyPatternPacks(defaults, patternPacks);
@@ -1309,13 +1335,163 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private static IEnumerable<DataFlowPattern> NormalizeTargets(IEnumerable<DataFlowPattern> patterns, DataFlowPatternTarget target, string pack)
+    /// <summary>
+    ///     Validates every entry of a user-supplied pattern list at load: a null list, a null
+    ///     entry, an empty Pattern, an out-of-range enum and an invalid regex raise an
+    ///     ArgumentException naming the index. The messages quote nothing from the file (a
+    ///     pattern path can name any readable file, and these errors travel to MCP clients).
+    ///     A Regex-kind pattern is compiled once here with the user-pattern match timeout, so
+    ///     a catastrophic pattern costs one timeout instead of per-line recompiles and
+    ///     unbounded backtracking.
+    /// </summary>
+    private static IEnumerable<DataFlowPattern> NormalizeTargets(IEnumerable<DataFlowPattern>? patterns, DataFlowPatternTarget target, string pack)
     {
+        if (patterns is null)
+        {
+            throw new ArgumentException("Pattern list is null.");
+        }
+        var index = -1;
         foreach (var pattern in patterns)
         {
+            index++;
+            if (pattern is null)
+            {
+                throw new ArgumentException($"Pattern list entry at index {index} is null.");
+            }
+            if (string.IsNullOrWhiteSpace(pattern.Pattern))
+            {
+                throw new ArgumentException($"Pattern list entry at index {index} has an empty Pattern.");
+            }
+            if (!Enum.IsDefined(pattern.Kind) || !Enum.IsDefined(pattern.Match))
+            {
+                throw new ArgumentException($"Pattern list entry at index {index} has an out-of-range enum value.");
+            }
             pattern.Target = target;
             pattern.Pack = pack;
+            if (pattern.Match == DataFlowMatchKind.Regex)
+            {
+                UserPatternRegex.Compile(pattern, index);
+            }
             yield return pattern;
+        }
+    }
+
+    /// <summary>
+    ///     The user-supplied <c>--patterns</c> regexes keep their backtracking semantics by
+    ///     design (lookarounds have no NonBacktracking form), so every match attempt runs with
+    ///     a timeout, and an attempt that times out counts as no match for that value only: the
+    ///     pattern keeps running on every later value, so one slow value cannot change what
+    ///     other values match. The built-in regexes are repo-authored and run without a timeout
+    ///     (NonBacktracking where their syntax allows, plain backtracking for the few that use
+    ///     lookarounds), so a built-in pattern never depends on timing and the output stays
+    ///     byte-identical for every worker count.
+    /// </summary>
+    internal static class UserPatternRegex
+    {
+        internal static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
+
+        /// <summary>Compiles a validated user Regex-kind pattern once; called from pattern loading, where an invalid pattern names its index.</summary>
+        public static void Compile(DataFlowPattern pattern, int index)
+        {
+            if (pattern.CompiledRegex is not null)
+            {
+                return;
+            }
+            try
+            {
+                pattern.CompiledRegex = new Regex(pattern.Pattern, RegexOptions.CultureInvariant, MatchTimeout);
+            }
+            catch (Exception ex) when (ex is ArgumentException or RegexParseException)
+            {
+                // The exception type names the problem; the pattern text stays out of the
+                // message, because these errors travel to MCP clients.
+                throw new ArgumentException($"Pattern list entry at index {index} is not a valid regular expression ({ex.GetType().Name}).");
+            }
+        }
+
+        public static bool IsMatch(string value, DataFlowPattern pattern)
+        {
+            var compiled = pattern.CompiledRegex ?? CompileBuiltIn(pattern);
+            if (compiled is null)
+            {
+                return false;
+            }
+            try
+            {
+                return compiled.IsMatch(value);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Only a user regex has a timeout. The value counts as no match; the pattern is
+                // not disabled.
+                Interlocked.Increment(ref pattern.timeoutCount);
+                return false;
+            }
+        }
+
+        private static Regex? CompileBuiltIn(DataFlowPattern pattern)
+        {
+            Regex compiled;
+            try
+            {
+                compiled = new Regex(pattern.Pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+            }
+            catch (NotSupportedException)
+            {
+                // Lookarounds, backreferences and the like: repo-authored, so plain backtracking
+                // without a timeout, as before.
+                try
+                {
+                    compiled = new Regex(pattern.Pattern, RegexOptions.CultureInvariant);
+                }
+                catch (ArgumentException)
+                {
+                    return null;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // A built-in pattern that does not parse is a defect the tests catch; it matches nothing.
+                return null;
+            }
+            // Concurrent first uses may each compile; one instance wins and all use it.
+            return Interlocked.CompareExchange(ref pattern.compiledRegex, compiled, null) ?? compiled;
+        }
+
+        /// <summary>
+        ///     One diagnostic per user pattern that timed out, in pattern order (sources, sinks,
+        ///     passthroughs, sanitizers; each pattern's index within its list), so the text does
+        ///     not depend on which thread hit the timeout. The count itself can differ between
+        ///     runs for a pathological pattern the user wrote, as a timeout depends on the
+        ///     machine's load; the output of a built-in pattern never does.
+        /// </summary>
+        public static void AddTimeoutDiagnostics(DataFlowPatternSet patterns, List<string> diagnostics)
+        {
+            AddFor("sources", patterns.Sources);
+            AddFor("sinks", patterns.Sinks);
+            AddFor("passthroughs", patterns.Passthroughs);
+            AddFor("sanitizers", patterns.Sanitizers);
+
+            void AddFor(string list, List<DataFlowPattern> entries)
+            {
+                // The index is the entry's position in the user's own list (the one the load-time
+                // validation errors name), not in the merged list that starts with the built-ins.
+                var userIndex = -1;
+                foreach (var entry in entries)
+                {
+                    if (entry.Pack != CustomPack)
+                    {
+                        continue;
+                    }
+                    userIndex++;
+                    var count = entry.TimeoutCount;
+                    if (count > 0)
+                    {
+                        diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"{count} match attempt(s) of user pattern {userIndex} in {list} (kind {entry.Kind}) timed out after {MatchTimeout.TotalSeconds:0}s and counted as no match for those values only; backtracking pattern."));
+                    }
+                }
+            }
         }
     }
 
@@ -1722,7 +1898,7 @@ public static partial class DataFlowAnalyzer
             DataFlowMatchKind.Exact => value.Equals(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
             DataFlowMatchKind.Prefix => value.StartsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
             DataFlowMatchKind.Suffix => value.EndsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
-            DataFlowMatchKind.Regex => Regex.IsMatch(value, pattern.Pattern, RegexOptions.CultureInvariant),
+            DataFlowMatchKind.Regex => UserPatternRegex.IsMatch(value, pattern),
             _ => value.Contains(pattern.Pattern, StringComparison.OrdinalIgnoreCase)
         };
     }
@@ -2741,7 +2917,7 @@ public static partial class DataFlowAnalyzer
                 DataFlowMatchKind.Exact => value.Equals(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
                 DataFlowMatchKind.Prefix => value.StartsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
                 DataFlowMatchKind.Suffix => value.EndsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
-                DataFlowMatchKind.Regex => Regex.IsMatch(value, pattern.Pattern, RegexOptions.CultureInvariant),
+                DataFlowMatchKind.Regex => UserPatternRegex.IsMatch(value, pattern),
                 _ => value.Contains(pattern.Pattern, StringComparison.OrdinalIgnoreCase)
             };
         }
@@ -5191,7 +5367,7 @@ public static partial class DataFlowAnalyzer
                 DataFlowMatchKind.Exact => value.Equals(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
                 DataFlowMatchKind.Prefix => value.StartsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
                 DataFlowMatchKind.Suffix => value.EndsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
-                DataFlowMatchKind.Regex => Regex.IsMatch(value, pattern.Pattern, RegexOptions.CultureInvariant),
+                DataFlowMatchKind.Regex => UserPatternRegex.IsMatch(value, pattern),
                 _ => value.Contains(pattern.Pattern, StringComparison.OrdinalIgnoreCase)
             };
         }

@@ -91,11 +91,13 @@ public class MalformedPatternTests
         Directory.CreateDirectory(tree);
         try
         {
-            // A 30-character name drives (a|aa)+$ past a one-second match timeout on every
-            // plausible machine, while the members around it fail at the first character.
-            File.WriteAllText(Path.Combine(tree, "A.cs"), "class A {\n  void aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa() { System.Console.WriteLine(1); }\n  void Main() { System.Console.WriteLine(2); }\n}\n");
+            // A name of 24 a's ending in 'b' makes ^(a|a?)+$ exhaust its exponential space
+            // before failing at the anchor, several seconds on any machine and so past the
+            // one-second match timeout; the sink's name match runs at call sites, and Main
+            // feeds the method a tainted value so the sink is evaluated at all.
+            File.WriteAllText(Path.Combine(tree, "A.cs"), "class A {\n  void aaaaaaaaaaaaaaaaaaaaaaaaab(string input) { System.Console.WriteLine(input); }\n  void Main() { aaaaaaaaaaaaaaaaaaaaaaaaab(System.Console.ReadLine()); }\n}\n");
             var patterns = Path.Combine(tree, "redos.json");
-            File.WriteAllText(patterns, "{\"sinks\":[{\"target\":\"sink\",\"kind\":\"name\",\"match\":\"regex\",\"pattern\":\"^(a|aa)+$\",\"category\":\"redos-probe\"}]}");
+            File.WriteAllText(patterns, "{\"sinks\":[{\"target\":\"sink\",\"kind\":\"name\",\"match\":\"regex\",\"pattern\":\"^(a|a?)+$\",\"category\":\"redos-probe\"}]}");
 
             var result = DataFlowAnalyzer.Analyze(tree, patterns);
 
@@ -107,5 +109,57 @@ public class MalformedPatternTests
         {
             Directory.Delete(tree, recursive: true);
         }
+    }
+
+    [Fact]
+    public void UserRegexTimeout_CountsAsNoMatchForThatValueOnly()
+    {
+        var pattern = new DataFlowPattern { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Match = DataFlowMatchKind.Regex, Pattern = "^(a|a?)+$", Pack = DataFlowAnalyzer.CustomPack };
+        DataFlowAnalyzer.UserPatternRegex.Compile(pattern, 0);
+        var slow = new string('a', 26) + "b";
+
+        Assert.False(DataFlowAnalyzer.UserPatternRegex.IsMatch(slow, pattern));
+        Assert.Equal(1, pattern.TimeoutCount);
+
+        // The pattern is not disabled: later values still match, and a later slow value counts again.
+        Assert.True(DataFlowAnalyzer.UserPatternRegex.IsMatch("aaa", pattern));
+        Assert.False(DataFlowAnalyzer.UserPatternRegex.IsMatch(slow, pattern));
+        Assert.Equal(2, pattern.TimeoutCount);
+
+        var patterns = new DataFlowPatternSet { Sinks = [new DataFlowPattern { Pattern = "x", Pack = "crypto" }, pattern] };
+        var diagnostics = new List<string>();
+        DataFlowAnalyzer.UserPatternRegex.AddTimeoutDiagnostics(patterns, diagnostics);
+        var line = Assert.Single(diagnostics);
+        // Index 0 of the user's own sinks: the built-in entry ahead of it is not counted.
+        Assert.Contains("user pattern 0 in sinks", line, StringComparison.Ordinal);
+        Assert.Contains("2 match attempt(s)", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuiltInRegexes_RunWithoutATimeout_AndNeverCountTimeouts()
+    {
+        var patterns = DataFlowAnalyzer.LoadPatterns(null, "all");
+        var builtIn = patterns.Sources.Concat(patterns.Sinks).Concat(patterns.Passthroughs).Concat(patterns.Sanitizers)
+            .Where(pattern => pattern.Match == DataFlowMatchKind.Regex && pattern.Pack != DataFlowAnalyzer.CustomPack)
+            .ToList();
+        Assert.NotEmpty(builtIn);
+        foreach (var pattern in builtIn)
+        {
+            DataFlowAnalyzer.UserPatternRegex.IsMatch("probe", pattern);
+            var compiled = pattern.CompiledRegex;
+            Assert.NotNull(compiled);
+            Assert.Equal(Timeout.InfiniteTimeSpan, compiled.MatchTimeout);
+            Assert.Equal(0, pattern.TimeoutCount);
+        }
+    }
+
+    [Fact]
+    public void BuiltInRegex_FirstUseFromManyThreads_SharesOneCompiledInstance()
+    {
+        var pattern = new DataFlowPattern { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Match = DataFlowMatchKind.Regex, Pattern = "^Exec" };
+        var seen = new System.Collections.Concurrent.ConcurrentBag<bool>();
+        Parallel.For(0, 64, _ => seen.Add(DataFlowAnalyzer.UserPatternRegex.IsMatch("Execute", pattern)));
+        Assert.All(seen, Assert.True);
+        Assert.NotNull(pattern.CompiledRegex);
     }
 }
