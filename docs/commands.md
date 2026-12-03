@@ -103,7 +103,7 @@ input path
   ├─ assemblies: Reflection and MetadataLoadContext-style inspection
   ├─ C# and VB source: Roslyn syntax trees and semantic models
   ├─ F# source: language frontend with FSharp.Compiler.Service availability marker
-  ├─ R source: Rscript getParseData parser when available, managed fallback otherwise
+  ├─ R source: Rscript getParseData parser when DOSAI_RSCRIPT names an absolute Rscript outside the scanned tree, managed fallback otherwise
   ├─ VC++/C/C++ source: conservative frontend extraction
   ├─ API endpoint extraction
   ├─ call capture through IOperation where Roslyn is available
@@ -143,7 +143,7 @@ Dispatch candidates are synthesized only for virtual invocations: `base.M()` (VB
 
 On very large roots (hundreds of thousands of files across many unrelated solutions), prefer pointing `--path` at one solution or project directory per scan: `methods` builds a single whole-program graph over everything it is given, so a repository root costs more than the sum of per-solution scans and produces one combined graph rather than per-product graphs.
 
-F#, R, and VC++ frontends are intentionally tolerant of incomplete project metadata. F# evidence is marked with `FSharp.Compiler.Service` when the compiler service can be loaded. R uses `Rscript` and `getParseData` when available, which gives parser-level tokens and source locations. VC++ extraction does not require `compile_commands.json`, so it can still produce inventory and call evidence for partial native projects.
+F#, R, and VC++ frontends are intentionally tolerant of incomplete project metadata. F# evidence is marked with `FSharp.Compiler.Service` when the compiler service can be loaded. R uses `Rscript` and `getParseData` when the environment sets `DOSAI_RSCRIPT` to an absolute Rscript executable outside the scanned tree, which gives parser-level tokens and source locations. PATH is never searched for Rscript, because every PATH entry a scan can influence (an ancestor's `node_modules/.bin` that npm or npx put on PATH included) could make the tree run its own executable; the managed fallback parses the file when the variable is unset or the named file is refused. VC++ extraction does not require `compile_commands.json`, so it can still produce inventory and call evidence for partial native projects.
 
 ### Output
 

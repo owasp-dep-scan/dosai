@@ -1870,7 +1870,9 @@ public static partial class Dosai
     /// let the scanned tree supply one through a PATH entry. The probe runs once per process
     /// across every tree, so no single scan root applies; instead the resolution refuses every
     /// location a tree can plant an executable in: the current working directory, the root of
-    /// the analysis that triggered the probe, and the MCP server's confinement root (SafeProcess.ProbeExcludedRoots).
+    /// the analysis that triggered the probe, and the MCP server's confinement root, each with
+    /// its repository root (the nearest ancestor holding .git, .hg or .svn), plus every PATH or
+    /// DOTNET_ROOT entry with a node_modules segment (SafeProcess.ProbeExcludedRoots).
     /// Relative PATH entries are still rejected, and the child runs from a neutral directory,
     /// so no working-directory lookup can resolve into a tree being scanned either.
     /// </summary>

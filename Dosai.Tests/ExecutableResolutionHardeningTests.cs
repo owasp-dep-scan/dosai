@@ -102,6 +102,90 @@ public partial class DosaiTests
     }
 
     [Fact]
+    public void AnalysisExcludedRoots_ContainEveryRootAndTheRepositoryRootOfEach()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        var scanRoot = Path.Combine(repo, "src", "app");
+        Directory.CreateDirectory(scanRoot);
+        var mcpRepo = Path.Combine(temp.Path, "mcp");
+        Directory.CreateDirectory(Path.Combine(mcpRepo, ".hg"));
+
+        var excluded = SafeProcess.AnalysisExcludedRoots(scanRoot, mcpRepo);
+
+        Assert.Contains(scanRoot, excluded);
+        Assert.Contains(repo, excluded);
+        Assert.Contains(mcpRepo, excluded);
+        // The .hg marker sits inside the MCP root, so the root itself is its repository:
+        // a second entry for it would be a duplicate.
+        Assert.Equal(1, excluded.Count(entry => entry == mcpRepo));
+    }
+
+    [Fact]
+    public void AnalysisExcludedRoots_NeverTakeAHomeDirectoryThatIsARepository()
+    {
+        // A dotfiles repository: the home directory holds a .git, and the user's tools sit
+        // under it. Its own checkouts below it keep their repository roots.
+        using var temp = new TemporaryDirectory();
+        var home = Path.Combine(temp.Path, "home");
+        Directory.CreateDirectory(Path.Combine(home, ".git"));
+        var tools = Path.Combine(home, ".dotnet");
+        Directory.CreateDirectory(tools);
+        var plain = Path.Combine(home, "work", "plain", "src");
+        Directory.CreateDirectory(plain);
+        var checkout = Path.Combine(home, "work", "repo");
+        Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+        var inCheckout = Path.Combine(checkout, "src");
+        Directory.CreateDirectory(inCheckout);
+
+        var excluded = SafeProcess.AnalysisExcludedRootsWithHome(home, plain, inCheckout);
+
+        Assert.Contains(plain, excluded);
+        Assert.DoesNotContain(home, excluded);
+        Assert.DoesNotContain(tools, excluded);
+        Assert.DoesNotContain(temp.Path, excluded);
+        Assert.Contains(checkout, excluded);
+        Assert.Null(SafeProcess.RepositoryRoot(plain, home));
+        Assert.Equal(checkout, SafeProcess.RepositoryRoot(inCheckout, home));
+    }
+
+    [Fact]
+    public void RepositoryRoot_IsNeverTheFileSystemRootOrTheHomeItself()
+    {
+        using var temp = new TemporaryDirectory();
+        var home = Path.Combine(temp.Path, "home");
+        Directory.CreateDirectory(Path.Combine(home, ".git"));
+
+        Assert.Null(SafeProcess.RepositoryRoot(home, home));
+        Assert.Null(SafeProcess.RepositoryRoot(Path.GetPathRoot(temp.Path)!, null));
+        // Without a known home the nearest marker still wins.
+        Assert.Equal(home, SafeProcess.RepositoryRoot(Path.Combine(home, "a"), null));
+    }
+
+    [Fact]
+    public void ResolveRscript_OnlyAnAbsoluteFileOutsideEveryRootIsAccepted()
+    {
+        using var temp = new TemporaryDirectory();
+        var scanRoot = Path.Combine(temp.Path, "repo", "src", "app");
+        Directory.CreateDirectory(scanRoot);
+        var bin = Path.Combine(temp.Path, "repo", "node_modules", ".bin");
+        var inside = Path.Combine(bin, "Rscript");
+        PlantProbeTool(bin);
+        var outside = PlantProbeTool(Path.Combine(temp.Path, "tools"));
+
+        // The tree's own Rscript is refused however it is named: relative values are not
+        // taken at all, and the absolute one sits inside the excluded roots.
+        Assert.Null(SafeProcess.RscriptFromEnvironment(null, SafeProcess.AnalysisExcludedRoots(scanRoot)));
+        Assert.Null(SafeProcess.RscriptFromEnvironment("Rscript", SafeProcess.AnalysisExcludedRoots(scanRoot)));
+        Assert.Null(SafeProcess.RscriptFromEnvironment(inside, SafeProcess.AnalysisExcludedRoots(scanRoot)));
+
+        // The operator's own absolute Rscript outside the tree is accepted. The value names
+        // the file exactly (Rscript.exe on Windows), with no candidate probing.
+        Assert.Equal(outside, SafeProcess.RscriptFromEnvironment(outside, SafeProcess.AnalysisExcludedRoots(scanRoot)));
+    }
+
+    [Fact]
     public void ResolveFromPath_SystemDirectoryOutsideTheRepository_StillResolves()
     {
         using var temp = new TemporaryDirectory();
@@ -112,7 +196,7 @@ public partial class DosaiTests
         var systemTool = SystemDirectoryTool();
         Skip.If(systemTool is null, "No known system directory with an executable on this machine.");
 
-        Assert.Equal(systemTool, SafeProcess.ResolveFromPath(Path.GetDirectoryName(systemTool), [scanRoot], [Path.GetFileName(systemTool)]));
+        Assert.Equal(systemTool, SafeProcess.ResolveFromPath(Path.GetDirectoryName(systemTool), SafeProcess.AnalysisExcludedRoots(scanRoot), [Path.GetFileName(systemTool)]));
     }
 
     [SupportedOSPlatform("Linux")]
@@ -162,6 +246,15 @@ public partial class DosaiTests
     // The restore caller shares the same resolver core; its end to end coverage runs the
     // released apphost from the report's reproducer, where the running process is not a
     // dotnet host and PATH resolution is consulted.
+
+    /// <summary>Creates the directory and a probe tool file in it, returning the tool's path.</summary>
+    private static string PlantProbeTool(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var tool = Path.Combine(directory, ProbeTool);
+        File.WriteAllText(tool, string.Empty);
+        return tool;
+    }
 
     private static string PlantDotnet(string directory)
     {
