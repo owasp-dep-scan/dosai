@@ -1,0 +1,24 @@
+Dosai.Tests/SequentialScanCollection.cs
+  s_9f878d0ca15371::t_dbb5d2e8139022 1-2
+  s_9f878d0ca15371::t_3d76a7a13edc57 3-14
+Dosai.Tests/ReadFailureAccountingTests.cs
+  s_9f878d0ca15371::t_3d76a7a13edc57 8-10,16
+Dosai.Tests/CaseTwinAssemblyTests.cs
+  s_9f878d0ca15371::t_3d76a7a13edc57 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41191467543ab9d7ccf46b44f6671f79bc261882",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

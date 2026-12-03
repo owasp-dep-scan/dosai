@@ -1,0 +1,21 @@
+Dosai/AssemblyScope.cs
+  s_9f878d0ca15371::t_63634eb78ff929 44,173-177,179
+Dosai.Tests/CaseTwinAssemblyTests.cs
+  s_9f878d0ca15371::t_7472de1a43d8ba 1-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3fbd3cf7daf69726cf251b5116291d152c8526db",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

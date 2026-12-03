@@ -1,0 +1,40 @@
+Dosai.Tests/ReadFailureAccountingTests.cs
+  s_1983ba18665ce0::t_15d2d87fb4ceab 110-118,121-122,127-128,138-141
+  s_1983ba18665ce0::t_bd87b9ad4db341 105-109,119-120,123-126,129-137,142-199
+Dosai/Dosai.cs
+  s_1983ba18665ce0::t_bd54fbd3aa2233 588,723
+  s_1983ba18665ce0::t_c29675d983e12d 2988,4140,4180,4206,4657-4658
+  s_1983ba18665ce0::t_deffe0465652e5 4659
+Dosai/CryptoAnalysis.cs
+  s_1983ba18665ce0::t_bd54fbd3aa2233 320,392
+Dosai/SafeFileRead.cs
+  s_1983ba18665ce0::t_bd54fbd3aa2233 13-55,57-61,63-64,66-73
+  s_1983ba18665ce0::t_c29675d983e12d 406-408,410,441,444
+Dosai/McpServer.cs
+  s_1983ba18665ce0::t_bd54fbd3aa2233 156-157
+Dosai/DataFlow.cs
+  s_1983ba18665ce0::t_bd54fbd3aa2233 393,643
+Dosai.Tests/ExecutableResolutionHardeningTests.cs
+  s_1983ba18665ce0::t_800990142ad478 125-165
+Dosai/SafeProcess.cs
+  s_1983ba18665ce0::t_0f7cb8b36594b3 65-75,78,83,86,90-103,118,140-142,144,146,150-159,172-188
+Dosai.Tests/UnresolvedCallCapsTests.cs
+  s_1983ba18665ce0::t_c29675d983e12d 166-189
+  s_1983ba18665ce0::t_3c449c01aafd98 165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e067f746eb6bdab518f578c9627326d77bc30428",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+Dosai/PackageUrlResolver.cs
+  s_9f878d0ca15371::t_e1f8b782c7aeda 761,789,791-794,828,876
+Dosai.Tests/MalformedDepsTests.cs
+  s_9f878d0ca15371::t_b47557e80a05d5 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "40a8c4c5b09a640dfb8f15d24598081622cca907",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+Dosai.Tests/DebugLoggingTests.cs
+  s_9f878d0ca15371::t_c473586730a29f 190
+  s_9f878d0ca15371::t_b9121a6bde9424 191-242
+Dosai/SafeFileRead.cs
+  s_9f878d0ca15371::t_d8c9b2df7b3cce 404,408,410,414-417,439,441-442,444
+Dosai.Tests/UnixOpenFlagsTests.cs
+  s_9f878d0ca15371::t_85ea9096829355 9-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "52af207aad5336d62ab407418e50d854c0fc95b8",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": null
+    }
+  }
+}
