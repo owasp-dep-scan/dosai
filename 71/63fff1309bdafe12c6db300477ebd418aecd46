@@ -1,0 +1,23 @@
+Dosai.Tests/PurlAttributionTests.cs
+  s_9f878d0ca15371::t_19e369d75f3412 136-137,142-143
+  s_9f878d0ca15371::t_f7a64b5b39690d 132-133
+  s_9f878d0ca15371::t_71a6e6e6c97acb 138-141
+  s_9f878d0ca15371::t_7c085f5d8abc09 173-238
+  s_9f878d0ca15371::t_cb37913e0a2448 239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7163fff1309bdafe12c6db300477ebd418aecd46",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
