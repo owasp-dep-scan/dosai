@@ -1,0 +1,30 @@
+Dosai/DataFlow.cs
+  s_9f878d0ca15371::t_3172f3f3d9e6d9 615-621
+Dosai/SafeFileRead.cs
+  s_9f878d0ca15371::t_8e51dfc55bbb92 13-25,36,58
+  s_9f878d0ca15371::t_0105e6088c8c9f 926,930-950
+  s_9f878d0ca15371::t_a3662f86eff9df 79,561,856
+  s_9f878d0ca15371::t_8c81eeed9a1e84 951
+Dosai/Dosai.cs
+  s_9f878d0ca15371::t_1dc3e526125935 720-726
+Dosai/CryptoAnalysis.cs
+  s_9f878d0ca15371::t_3172f3f3d9e6d9 389-395
+Dosai/McpServer.cs
+  s_9f878d0ca15371::t_3172f3f3d9e6d9 152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69a7a666faef3005aa5952bc6cac60e484f936c5",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
