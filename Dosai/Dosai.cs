@@ -2943,6 +2943,13 @@ public static partial class Dosai
     /// <summary>A callee spelling above this length spans a call chain; such a site is recorded by its member name instead of the rendered chain.</summary>
     private const int MaxUnresolvedCalleeTextLength = 256;
 
+    /// <summary>
+    ///     The most segments the past-cap name walk collects: a hostile file of ever-longer
+    ///     qualified names cannot grow the walk past this, and a name deeper than any real
+    ///     namespace stands.
+    /// </summary>
+    private const int MaxUnresolvedCalleeSegments = 64;
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -2958,6 +2965,8 @@ public static partial class Dosai
         public int DroppedInitializerCalls { get; set; }
         public string? RelativePath { get; set; }
         public int DroppedUnresolvedSites { get; set; }
+        public string? FirstKeptPackagePurl { get; set; }
+        public int KeptPackageSites { get; set; }
     }
 
     private static Method CreateMethodFromSymbol(
@@ -4108,6 +4117,8 @@ public static partial class Dosai
                 symbols.FirstAbandonedDispatch = walker.FirstAbandonedDispatch;
                 symbols.RelativePath = relativePath;
                 symbols.DroppedUnresolvedSites = walker.DroppedUnresolvedSites;
+                symbols.FirstKeptPackagePurl = walker.FirstKeptPackagePurl;
+                symbols.KeptPackageSites = walker.KeptPackageSites;
             }
 
             return symbols;
@@ -4125,7 +4136,9 @@ public static partial class Dosai
         var droppedUnresolvedSites = 0;
         var filesAtUnresolvedCallCap = 0;
         var firstFilesAtUnresolvedCallCap = new List<string>();
+        var keptPackageSites = 0;
         string? firstAbandonedDispatch = null;
+        string? firstKeptPackagePurl = null;
         foreach (var fileResult in fileSymbols)
         {
             if (fileResult is null)
@@ -4144,6 +4157,8 @@ public static partial class Dosai
             abandonedDispatchSites += fileResult.AbandonedDispatchSites;
             firstAbandonedDispatch ??= fileResult.FirstAbandonedDispatch;
             droppedInitializerCalls += fileResult.DroppedInitializerCalls;
+            firstKeptPackagePurl ??= fileResult.FirstKeptPackagePurl;
+            keptPackageSites += fileResult.KeptPackageSites;
             if (fileResult.DroppedUnresolvedSites > 0)
             {
                 filesAtUnresolvedCallCap++;
@@ -4161,10 +4176,15 @@ public static partial class Dosai
                 $"{droppedInitializerCalls} call site(s) in Visual Basic field and property initializers (As New clauses included) were not recorded: initializer-call attribution covers C# only (shared and per-constructor initializers are a follow-up)."));
         }
 
-        if (filesAtUnresolvedCallCap > 0)
+        if (filesAtUnresolvedCallCap > 0 && keptPackageSites > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); call sites whose namespace qualification resolves to a known package were kept, so package reachability survives padding."));
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
+        }
+        else if (filesAtUnresolvedCallCap > 0)
+        {
+            mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
@@ -4604,13 +4624,19 @@ public static partial class Dosai
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
-        private readonly HashSet<(int SiteStart, int CalleeStart)> recordedSites = [];
+        private readonly HashSet<(int SiteStart, int CalleeEnd)> recordedSites = [];
         private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
         private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
 
         /// <summary>Distinct call sites the per-file cap dropped, for the merge-time diagnostic.</summary>
         public int DroppedUnresolvedSites => droppedSiteKeys.Count;
+
+        /// <summary>Distinct purls the cap's keep path credited, and the first of them, so the merge-time diagnostic reports what the cap actually kept.</summary>
+        public string? FirstKeptPackagePurl { get; private set; }
+
+        /// <summary>Call sites the cap's keep path kept as rows in this file: one per distinct package purl.</summary>
+        public int KeptPackageSites => keptPackagePurls.Count;
 
         // Roots overlap: every block, initializer and (VB) statement is handed to this walker,
         // and each nested one is already inside its parent's operation tree, which recorded a
@@ -4841,6 +4867,7 @@ public static partial class Dosai
                     return;
                 }
                 keptPackagePurls.Add(purl);
+                FirstKeptPackagePurl ??= purl;
             }
             else if (!siteIsKnown)
             {
@@ -4919,10 +4946,10 @@ public static partial class Dosai
         }
 
         /// <summary>
-        ///     The callee's spelling. A callee longer than <see cref="MaxUnresolvedCalleeTextLength" />
-        ///     spans a call chain (<c>a.B(...).C(...).Missing</c>), and rendering it for every call
-        ///     of the chain is quadratic in the chain length, so such a callee is recorded by its
-        ///     member name alone; its receiver is a value chain, never a namespace qualification.
+        ///     Whether a member name can be walked out of the callee at all: the top node is one
+        ///     of the name-bearing kinds. Size decides nothing here; what the name is (the
+        ///     spine's dotted name, or the member name alone past a value receiver) is decided
+        ///     by <see cref="UnresolvedCalleeText" />.
         /// </summary>
         private static bool HasMemberName(SyntaxNode callee) => callee is MemberAccessExpressionSyntax
             or MemberBindingExpressionSyntax
@@ -4930,21 +4957,76 @@ public static partial class Dosai
             or AliasQualifiedNameSyntax
             or Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax;
 
+        /// <summary>
+        ///     The callee's spelling. Past <see cref="MaxUnresolvedCalleeTextLength" /> the
+        ///     spelling is decided by shape, not size: a callee's full span crosses the cap
+        ///     through its type arguments or through trivia the call does not control, and the
+        ///     left spine of name nodes still spells a dotted name whose namespace is the one
+        ///     fact that resolves it to a package. The spine is walked one identifier per level
+        ///     (never a span or a text render, whose walks cost the chain's depth per level), a
+        ///     receiver that is itself a value ends it at the member name as before, and the
+        ///     walk is bounded at <see cref="MaxUnresolvedCalleeSegments" /> segments.
+        /// </summary>
         private static string UnresolvedCalleeText(SyntaxNode callee)
         {
             if (callee.FullSpan.Length <= MaxUnresolvedCalleeTextLength)
             {
                 return SafeSyntaxText.Text(callee);
             }
-            return callee switch
+
+            // Collected rightmost first (the walk descends the spine), then read back as a name.
+            var segments = new List<string>(8);
+            var current = callee;
+            var levels = 0;
+            while (true)
             {
-                MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
-                MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
-                Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
-                AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
-                Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple => simple.Identifier.ValueText,
-                _ => string.Empty
-            };
+                if (current is Microsoft.CodeAnalysis.CSharp.Syntax.GenericNameSyntax generic)
+                {
+                    segments.Add(generic.Identifier.ValueText);
+                    break;
+                }
+                // A `?.` binding's receiver lives on the enclosing conditional access and is a
+                // value, so the member name ends the name; the `global` alias is not a segment
+                // of the name the full text would have carried either.
+                if (current is MemberBindingExpressionSyntax memberBinding)
+                {
+                    segments.Add(memberBinding.Name.Identifier.ValueText);
+                    break;
+                }
+                if (current is Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple)
+                {
+                    if (simple.Identifier.ValueText != "global")
+                    {
+                        segments.Add(simple.Identifier.ValueText);
+                    }
+                    break;
+                }
+                if (levels >= MaxUnresolvedCalleeSegments)
+                {
+                    break;
+                }
+                switch (current)
+                {
+                    case MemberAccessExpressionSyntax memberAccess:
+                        segments.Add(memberAccess.Name.Identifier.ValueText);
+                        current = memberAccess.Expression;
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified:
+                        segments.Add(qualified.Right.Identifier.ValueText);
+                        current = qualified.Left;
+                        break;
+                    case AliasQualifiedNameSyntax aliasQualified:
+                        segments.Add(aliasQualified.Name.Identifier.ValueText);
+                        current = aliasQualified.Alias;
+                        break;
+                    default:
+                        // A value chain: the receiver is not a name, and the member name alone stands.
+                        return segments.Count > 0 ? segments[0] : string.Empty;
+                }
+                levels++;
+            }
+            segments.Reverse();
+            return string.Join(".", segments);
         }
 
         private static string CleanUnresolvedName(string name)

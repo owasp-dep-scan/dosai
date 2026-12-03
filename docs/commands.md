@@ -186,11 +186,17 @@ assembly was missing, `Diagnostics` carries the `Semantic binding failed for N c
 line, which names the reason (no framework references, missing reference packs, or missing
 target assemblies). When a file holds more than 512 distinct unresolved call sites, the sites
 past the cap are not recorded and one further line names the cap, the files that reached it,
-the sites not recorded, and the first few files in file order; call sites whose namespace
-qualification resolves to a package the run knows are kept past the cap, so padding a file with
-calls that never bind cannot hide a package call from `MethodCalls` and `PackageReachability`.
-Only sites that give a row count against the cap, and an unresolved call whose callee spans more
-than 256 characters (the end of a long call chain) is recorded under its member name alone.
+the sites not recorded, and the first few files in file order. Call sites past the cap whose
+namespace qualification resolves to a package the run knows are kept as rows, one per resolved
+purl per file, and the same line names how many such sites each capped file kept and the first
+purl: where no site resolved, nothing was kept and no package call hides in the padding.
+Only sites that give a row count against the cap, and every call of one chain counts on its
+own: the site id is the statement's start plus where the callee's own spelling ends, so a file
+of chained calls is bounded like any other. An unresolved call whose callee spelling passes 256
+characters is recorded by the dotted name its left spine spells; a receiver that is itself a
+value (the end of a long call chain) is recorded under its member name alone, with no
+namespace. Calls a file reaches only through a `using` directive have no qualification of
+their own, so a site past the cap with no qualification in the callee is not kept.
 Restore-output refusals are also per-root diagnostics: a `packageFolders` entry that is a UNC
 path, not absolute, unresolvable, outside every trusted root, or naming an in-tree folder that
 resolves outside the scanned tree is skipped with a line naming the entry and the reason, and a
