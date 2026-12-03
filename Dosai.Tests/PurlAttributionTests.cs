@@ -208,9 +208,18 @@ public class Serilog
     {
         // The namespace a tree declares under System.* took a versionless System purl through
         // the resolver's fallback, and the fallback's row kept whatever ReachabilityKind the
-        // first node gave it.
+        // first node gave it. The call stays unresolved: Gate does not exist, so the row is
+        // the syntax-recovered namespace's credit alone.
         using var tree = new TemporaryDirectory();
         File.WriteAllText(Path.Combine(tree.Path, "App.cs"), """
+namespace System.MyThreading
+{
+    public static class Other
+    {
+        public static void Nothing() { }
+    }
+}
+
 public class App
 {
     public void Run()
@@ -238,6 +247,73 @@ public class App
         // package's.
         var guard = Assert.Single(slice.Methods!, method => method.Name == "EmptyBasketOnCheckout");
         Assert.Null(guard.Purl);
+    }
+
+    // Finding 1's second half: PackageReachability keeps the ReachabilityKind of the first
+    // node seen for a purl, so the application's own node (whose purl was the finding's first
+    // fault, or which shares a purl with a package by any other route) sorts the row to
+    // InternalCallGraphNode whenever it comes first, and dep-scan stops counting the package
+    // as reached. The kind must be the strongest node kind seen, whatever order the nodes
+    // arrive in.
+
+    [Fact]
+    public void PackageReachability_KindIsExternalWhateverTheNodeOrder()
+    {
+        var purl = "pkg:nuget/Newtonsoft.Json@13.0.3";
+        var internalNode = new MethodNode { Id = "i1", Name = "App", ClassName = "App", Namespace = "App", FileName = "App.cs", Purl = purl, IsExternal = false };
+        var externalNode = new MethodNode { Id = "x1", Name = "JsonConvert", ClassName = "JsonConvert", Namespace = "Newtonsoft.Json", FileName = string.Empty, Purl = purl, IsExternal = true };
+
+        var internalFirst = TransparencyBuilder.BuildPackageReachability(new CallGraph { Nodes = [internalNode, externalNode], Edges = [] });
+        var externalFirst = TransparencyBuilder.BuildPackageReachability(new CallGraph { Nodes = [externalNode, internalNode], Edges = [] });
+
+        Assert.Equal("ExternalCallGraphNode", Assert.Single(internalFirst, row => row.Purl == purl).ReachabilityKind);
+        Assert.Equal("ExternalCallGraphNode", Assert.Single(externalFirst, row => row.Purl == purl).ReachabilityKind);
+    }
+
+    [Fact]
+    public void PackageReachability_KindStaysInternalWhenOnlyInternalNodesCarryIt()
+    {
+        var purl = "pkg:nuget/ApplicationCode@1.0.0";
+        var first = new MethodNode { Id = "i1", Name = "App", ClassName = "App", Namespace = "App", FileName = "App.cs", Purl = purl, IsExternal = false };
+        var second = new MethodNode { Id = "i2", Name = "Helper", ClassName = "Helper", Namespace = "App", FileName = "App.cs", Purl = purl, IsExternal = false };
+
+        var forward = TransparencyBuilder.BuildPackageReachability(new CallGraph { Nodes = [first, second], Edges = [] });
+        var reversed = TransparencyBuilder.BuildPackageReachability(new CallGraph { Nodes = [second, first], Edges = [] });
+
+        Assert.Equal("InternalCallGraphNode", Assert.Single(forward, row => row.Purl == purl).ReachabilityKind);
+        Assert.Equal("InternalCallGraphNode", Assert.Single(reversed, row => row.Purl == purl).ReachabilityKind);
+    }
+
+    [Fact]
+    public void PackageReachability_KindStaysCallGraphEdgeWhenNoNodeCarriesThePurl()
+    {
+        var purl = "pkg:nuget/Newtonsoft.Json@13.0.3";
+        var edge = new MethodCallEdge
+        {
+            Id = "e1",
+            SourceId = "a",
+            TargetId = "b",
+            TargetPurl = purl,
+            CallLocation = new CallLocation { FileName = "/repo/App.cs", LineNumber = 1, ColumnNumber = 4 }
+        };
+
+        var reachability = TransparencyBuilder.BuildPackageReachability(new CallGraph { Nodes = [], Edges = [edge] });
+
+        Assert.Equal("CallGraphEdge", Assert.Single(reachability, row => row.Purl == purl).ReachabilityKind);
+    }
+
+    [SkippableFact]
+    public void Corpus_EShopOnWeb_GuardClausesRow_ReadsExternalCallGraphNode()
+    {
+        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
+
+        // The application's own GuardExtensions.cs used to own this row and sort it to
+        // InternalCallGraphNode, which dep-scan reads as "not reached". After the credit the
+        // row belongs to the package's own nodes.
+        var row = slice.PackageReachability!.FirstOrDefault(reachability => reachability.Purl.StartsWith("pkg:nuget/Ardalis.GuardClauses", StringComparison.Ordinal));
+        Assert.NotNull(row);
+        Assert.Equal("ExternalCallGraphNode", row!.ReachabilityKind);
     }
 
     private static void WriteProject(string directory, params (string Id, string Version)[] packages)
