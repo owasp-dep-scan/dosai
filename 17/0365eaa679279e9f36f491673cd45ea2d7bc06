@@ -1,0 +1,21 @@
+Dosai/Transparency.cs
+  s_9f878d0ca15371::t_e4f3e9d890d54f 376-379
+  s_9f878d0ca15371::t_7c63293ef2d282 624-646
+  s_9f878d0ca15371::t_25b81364e020a9 647
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "170365eaa679279e9f36f491673cd45ea2d7bc06",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

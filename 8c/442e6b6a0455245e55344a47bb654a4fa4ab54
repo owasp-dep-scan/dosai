@@ -1,0 +1,27 @@
+Dosai/TreeFrameworks.cs
+  s_9f878d0ca15371::t_7cc495f99d9d6b 148-175,177-178,188-209,213-230,274-278,281
+Dosai/Dosai.cs
+  s_9f878d0ca15371::t_5b5b4985df1b58 1199
+  s_9f878d0ca15371::t_2ccb20cbe53e67 1108-1112,1116,1128,1138-1140,1142,1149-1150,1167-1169,1171-1173,1178-1181,1183-1186,1200-1201,1213-1215,1222-1227,1232-1237,1243-1244,1255-1256
+  s_9f878d0ca15371::t_7d94dbe43c0c15 670
+  s_9f878d0ca15371::t_8f19cc7060b682 1304-1322
+  s_9f878d0ca15371::t_731c947a51d5c2 1129-1130,1132,1135-1136
+  s_9f878d0ca15371::t_a10701cf16eaef 1170
+  s_9f878d0ca15371::t_619aa3efea59a0 1303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c442e6b6a0455245e55344a47bb654a4fa4ab54",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

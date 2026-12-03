@@ -1,0 +1,20 @@
+Dosai.Tests/UnresolvedCallCapsTests.cs
+  s_9f878d0ca15371::t_14428e43cd6322 65,67-68,73,75
+  s_9f878d0ca15371::t_0ed4c347593356 1-64,66,69-72,74,76-164,190-235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a490b695c09368bbff5eaf4ea54fb4f023b62f7e",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+Dosai.Tests/ReadFailureAccountingTests.cs
+  s_9f878d0ca15371::t_253ab109bcf0ef 1-101,197-207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f9b334fc8cf559fb7edea87d5e4feeeb5478309",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
