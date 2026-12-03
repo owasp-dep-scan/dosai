@@ -8,8 +8,11 @@ namespace Depscan;
 ///     regularly the scanned tree (cdxgen starts it there). A PATH entry of "." or an empty
 ///     string resolves the same way, and an absolute entry can point into the tree. Every method here
 ///     returns an absolute path taken only from explicit environment locations outside the
-///     excluded roots (the scanned tree, the working directory, the MCP root), or null when
-///     nothing qualifies; callers treat null as "do not run" and degrade, never throw.
+///     excluded roots (the scanned tree, the working directory, the MCP root, the repository
+///     root of each, and any entry with a node_modules segment), or null when
+///     nothing qualifies; callers treat null as "do not run" and degrade, never throw. Rscript
+///     is not resolved from PATH at all: it runs only when the operator names it with an
+///     absolute DOSAI_RSCRIPT.
 /// </summary>
 public static class SafeProcess
 {
@@ -41,31 +44,179 @@ public static class SafeProcess
     ///     The roots the list-runtimes probe excludes executables from: the process working
     ///     directory (cdxgen and npx run Dosai from inside a repository), the analysis root the
     ///     running command registered, and the MCP server's confinement root, which covers every
-    ///     later tree the server can be asked about.
+    ///     later tree the server can be asked about, each with its repository root (see
+    ///     <see cref="AnalysisExcludedRoots" />).
     /// </summary>
     internal static IReadOnlyList<string> ProbeExcludedRoots()
     {
+        var ambient = AmbientExcludedRoots.Value;
+        return AnalysisExcludedRoots(ambient?.ToArray());
+    }
+
+    /// <summary>
+    ///     The roots executable resolution refuses during an analysis: every root passed here,
+    ///     the process working directory, the MCP server's confinement root, and the repository
+    ///     root of each (the nearest ancestor holding a .git directory or worktree file, a .hg
+    ///     or a .svn directory). The repository root matters because npm and npx put every
+    ///     ancestor's node_modules/.bin on PATH while the scan root sits below the repository:
+    ///     an entry inside that repository is an ancestor of every root the callers pass, and
+    ///     containment against the roots alone searches it.
+    /// </summary>
+    internal static IReadOnlyList<string> AnalysisExcludedRoots(params string?[] analysisRoots) =>
+        AnalysisExcludedRootsWithHome(UserHomeDirectory(), analysisRoots);
+
+    /// <summary>
+    ///     The pure core of <see cref="AnalysisExcludedRoots" />: the home directory is a
+    ///     parameter. A repository root is never the home directory or anything above it: a
+    ///     home that is itself a repository (dotfiles) would otherwise exclude every tool the
+    ///     user installed under it (<c>~/.dotnet</c>, <c>~/.local/bin</c>), and a bundled Dosai
+    ///     would lose its <c>dotnet --list-runtimes</c> probe.
+    /// </summary>
+    internal static IReadOnlyList<string> AnalysisExcludedRootsWithHome(string? homeDirectory, params string?[] analysisRoots)
+    {
         var roots = new List<string>();
+        AddWithRepositoryRoot(roots, WorkingDirectory(), homeDirectory);
+        if (analysisRoots is not null)
+        {
+            foreach (var root in analysisRoots)
+            {
+                AddWithRepositoryRoot(roots, root, homeDirectory);
+            }
+        }
+        AddWithRepositoryRoot(roots, SafeFileRead.CurrentConfinedRoot, homeDirectory);
+        return roots;
+    }
+
+    private static string? UserHomeDirectory()
+    {
         try
         {
-            if (Environment.CurrentDirectory.Length > 0)
-            {
-                roots.Add(Environment.CurrentDirectory);
-            }
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return string.IsNullOrWhiteSpace(home) ? null : home;
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static void AddWithRepositoryRoot(List<string> roots, string? root, string? homeDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return;
+        }
+        var full = LexicalPath(root);
+        if (full is null)
+        {
+            return;
+        }
+        if (!roots.Contains(full, StringComparer.Ordinal))
+        {
+            roots.Add(full);
+        }
+        if (RepositoryRoot(full, homeDirectory) is { } repository && !roots.Contains(repository, StringComparer.Ordinal))
+        {
+            roots.Add(repository);
+        }
+    }
+
+    private static string? WorkingDirectory()
+    {
+        try
+        {
+            return Environment.CurrentDirectory.Length > 0 ? Environment.CurrentDirectory : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A missing working directory excludes nothing.
+            return null;
         }
-        if (AmbientExcludedRoots.Value is { Count: > 0 } ambient)
+    }
+
+    /// <summary>
+    ///     The nearest ancestor of the directory (itself included) that holds a version-control
+    ///     root: a .git directory or a .git file (a linked worktree), a .hg or a .svn directory.
+    ///     The walk stops before the home directory and the file-system root: neither is ever
+    ///     returned, and nothing above them is searched. Null when no ancestor below them holds
+    ///     one.
+    /// </summary>
+    internal static string? RepositoryRoot(string directory, string? homeDirectory)
+    {
+        var home = PhysicalOrFull(homeDirectory);
+        var current = directory;
+        while (true)
         {
-            roots.AddRange(ambient);
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null || parent == current)
+            {
+                // The file-system root is no repository.
+                return null;
+            }
+            if (home is not null && string.Equals(PhysicalOrFull(current), home, SafeFileRead.PathComparison))
+            {
+                return null;
+            }
+            foreach (var marker in RepositoryMarkers)
+            {
+                if (Directory.Exists(Path.Combine(current, marker))
+                    || (marker is ".git" && File.Exists(Path.Combine(current, marker))))
+                {
+                    return current;
+                }
+            }
+            current = parent;
         }
-        if (SafeFileRead.CurrentConfinedRoot is { Length: > 0 } confined)
+    }
+
+    private static string? PhysicalOrFull(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
         {
-            roots.Add(confined);
+            return null;
         }
-        return roots;
+        try
+        {
+            var resolved = SafeFileRead.TryResolvePhysicalPath(path) ?? Path.GetFullPath(path);
+            return Path.TrimEndingDirectorySeparator(resolved);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly string[] RepositoryMarkers = [".git", ".hg", ".svn"];
+
+    /// <summary>
+    ///     The Rscript executable for the R native parser, when the operator opted in with an
+    ///     absolute <c>DOSAI_RSCRIPT</c>; the analysis roots' repository roots are refused like
+    ///     the rest of the excluded set. PATH is never searched for it: the R frontend runs the
+    ///     executable it resolves, and every PATH entry a scan can influence is a tree-supplied
+    ///     executable waiting to run, an ancestor's node_modules/.bin that npm or npx put on
+    ///     PATH included. Anything else returns null and the caller falls back to the managed
+    ///     parser.
+    /// </summary>
+    internal static string? ResolveRscript(params string?[] analysisRoots) =>
+        RscriptFromEnvironment(Environment.GetEnvironmentVariable("DOSAI_RSCRIPT"), AnalysisExcludedRoots(analysisRoots));
+
+    /// <summary>The pure core of <see cref="ResolveRscript" />: every input is a parameter so the check stays testable without touching the process environment. The value must be an absolute path to an existing file outside the excluded roots; it names the file exactly (Rscript.exe on Windows), with no candidate probing.</summary>
+    internal static string? RscriptFromEnvironment(string? environmentValue, IReadOnlyCollection<string>? excludedRoots)
+    {
+        if (string.IsNullOrWhiteSpace(environmentValue) || !Path.IsPathRooted(environmentValue))
+        {
+            return null;
+        }
+        string full;
+        try
+        {
+            full = Path.GetFullPath(environmentValue);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+        return !IsInsideAnyExcludedRoot(full, excludedRoots) && File.Exists(full) ? full : null;
     }
 
     /// <summary>
@@ -145,26 +296,11 @@ public static class SafeProcess
     /// <summary>
     ///     Test seam for the list-runtimes probe: the dotnet resolution with a chosen PATH,
     ///     working directory, analysis root and MCP root, running no process and touching no
-    ///     environment. The three roots are what the live probe excludes
-    ///     (<see cref="ProbeExcludedRoots" />).
+    ///     environment. The three roots are what the live probe excludes, repository roots
+    ///     included (<see cref="ProbeExcludedRoots" />).
     /// </summary>
-    internal static string? ResolveDotnetForProbe(string? pathValue, string? workingDirectory, string? analysisRoot, string? mcpRoot)
-    {
-        var excluded = new List<string>();
-        if (!string.IsNullOrEmpty(workingDirectory))
-        {
-            excluded.Add(workingDirectory);
-        }
-        if (!string.IsNullOrEmpty(analysisRoot))
-        {
-            excluded.Add(analysisRoot);
-        }
-        if (!string.IsNullOrEmpty(mcpRoot))
-        {
-            excluded.Add(mcpRoot);
-        }
-        return ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, excluded);
-    }
+    internal static string? ResolveDotnetForProbe(string? pathValue, string? workingDirectory, string? analysisRoot, string? mcpRoot) =>
+        ResolveDotnet(hostPath: null, processPath: null, dotnetRoot: null, pathValue, AnalysisExcludedRoots(workingDirectory, analysisRoot, mcpRoot));
 
     /// <summary>The parameter roots plus whatever the current execution context registered.</summary>
     private static IReadOnlyCollection<string>? MergedExcludedRoots(IReadOnlyCollection<string>? excludedRoots)
@@ -219,13 +355,13 @@ public static class SafeProcess
     }
 
     /// <summary>
-    ///     A PATH or DOTNET_ROOT entry worth searching: absolute, outside every excluded root
-    ///     and an existing directory. Relative entries (".", empty, or any path rooted at the
-    ///     working directory) are rejected outright, because where they resolve depends on the child's
-    ///     working directory at exec time. The excluded-root comparison is physical: the entry
-    ///     and every root are resolved through their links first, so an alias of the root (a
-    ///     repository reached as /tmp/repo-alias while /tmp is a link) still refuses an entry
-    ///     the tree planted.
+    ///     A PATH or DOTNET_ROOT entry worth searching: absolute, outside every excluded root,
+    ///     without a node_modules segment, and an existing directory. Relative entries (".",
+    ///     empty, or any path rooted at the working directory) are rejected outright, because
+    ///     where they resolve depends on the child's working directory at exec time. The
+    ///     excluded-root comparison is physical: the entry and every root are resolved through
+    ///     their links first, so an alias of the root (a repository reached as /tmp/repo-alias
+    ///     while /tmp is a link) still refuses an entry the tree planted.
     /// </summary>
     private static string? UsableDirectory(string? entry, IReadOnlyCollection<string>? excludedRoots)
     {
@@ -242,7 +378,35 @@ public static class SafeProcess
         {
             return null;
         }
+        // npm and npx put every ancestor's node_modules/.bin on PATH: wherever the scan root
+        // sits under the repository, that entry is a directory the tree filled. No PATH or
+        // DOTNET_ROOT entry with a node_modules segment is searched. The comparison ignores
+        // case, because on Windows the file system does not distinguish Node_Modules from
+        // node_modules.
+        if (HasNodeModulesSegment(full))
+        {
+            return null;
+        }
         return !IsInsideAnyExcludedRoot(full, excludedRoots) && Directory.Exists(full) ? full : null;
+    }
+
+    private static bool HasNodeModulesSegment(string path)
+    {
+        var rest = path;
+        while (true)
+        {
+            var separator = rest.IndexOfAny(['/', '\\']);
+            var segment = separator < 0 ? rest : rest[..separator];
+            if (segment.Equals("node_modules", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (separator < 0)
+            {
+                return false;
+            }
+            rest = rest[(separator + 1)..];
+        }
     }
 
     /// <summary>

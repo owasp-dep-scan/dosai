@@ -4166,7 +4166,7 @@ public static partial class DataFlowAnalyzer
             DataFlowMatchKind.Exact => value.Equals(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
             DataFlowMatchKind.Prefix => value.StartsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
             DataFlowMatchKind.Suffix => value.EndsWith(pattern.Pattern, StringComparison.OrdinalIgnoreCase),
-            DataFlowMatchKind.Regex => Regex.IsMatch(value, pattern.Pattern, RegexOptions.CultureInvariant),
+            DataFlowMatchKind.Regex => DataFlowAnalyzer.UserPatternRegex.IsMatch(value, pattern),
             _ => value.Contains(pattern.Pattern, StringComparison.OrdinalIgnoreCase)
         };
     }

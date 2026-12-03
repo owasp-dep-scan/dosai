@@ -317,6 +317,7 @@ public static partial class CryptoAnalyzer
         // A tree must never supply the dotnet that the runtime probe or a restore runs: the
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
+        using var readFailures = SafeFileRead.BeginReadFailureScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -386,6 +387,13 @@ public static partial class CryptoAnalyzer
         // Trimming runs last, after the statistics and debug counts were taken from the full
         // graph: the detail level bounds the serialized output, not the analysis facts.
         ApplyDataFlowDetail(result, dataFlowDetail);
+        // A read failure truncates what the report covers; the count says so to a caller
+        // reading the exit code and the report.
+        var unreadableFiles = readFailures.Count;
+        if (unreadableFiles > 0)
+        {
+            result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder."));
+        }
         return result;
     }
 
@@ -1743,8 +1751,24 @@ public static partial class CryptoAnalyzer
         var root = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
         {
-            // Never beside the source they were built from (see Dosai.GetSourceMethods).
-            foreach (var assembly in SafeFileRead.EnumerateAllFilesSafe(root, "*.dll").Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly))) references.AddBuildOutput(assembly, CreateReference);
+            // Never beside the source they were built from (see Dosai.GetSourceMethods), and
+            // never one reached through a link out of the scan root: the source pass refuses
+            // such an assembly, so the compilation must not take it from here either. The
+            // refusal names the tree's own path once per distinct file.
+            var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
+            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(root);
+            foreach (var assembly in SafeFileRead.EnumerateAllFilesSafe(root, "*.dll").Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly)))
+            {
+                if (SafeFileRead.IsOutsideRootPhysically(assembly, root, physicalRoot))
+                {
+                    if (reportedOutside.Add(assembly))
+                    {
+                        diagnostics.Add($"Skipping {assembly}: the assembly resolves outside the scan root through a link, so it is neither inspected nor referenced.");
+                    }
+                    continue;
+                }
+                references.AddBuildOutput(assembly, CreateReference);
+            }
         }
         // Restored-but-unbuilt trees: resolve the same package assemblies the compiler would
         // reference from the NuGet cache, unpinned from bytes (shared folder, never locked).

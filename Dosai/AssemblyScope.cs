@@ -41,7 +41,7 @@ internal static class AssemblyScope
     {
         var assemblies = assemblyPaths
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .DistinctBy(Path.GetFullPath, StringComparer.OrdinalIgnoreCase)
+            .DistinctBy(Path.GetFullPath, SafeFileRead.PathComparer)
             .ToList();
         if (assemblies.Count == 0 || File.Exists(analysisPath))
         {
@@ -131,6 +131,8 @@ internal static class AssemblyScope
         var hasSourceFiles = false;
         // Discovery is best-effort: unreadable or over-long subtrees are skipped and reported,
         // and the scan continues with the readable remainder.
+        var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
+        var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
         foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path, "*.*", diagnostics))
         {
             var extension = Path.GetExtension(file);
@@ -145,6 +147,20 @@ internal static class AssemblyScope
                 continue;
             }
 
+            // An assembly reached only through a link whose target resolves outside the scan
+            // root is tree content pointing at a machine location: the source pass refuses it
+            // (Dosai.GetSourceMethods), and the IL passes share this enumeration, so it is
+            // refused here for the inventory, the call graph and the data-flow pass alike.
+            // The refusal names the tree's own path, never the resolved outside location.
+            if (SafeFileRead.IsOutsideRootPhysically(file, path, physicalRoot))
+            {
+                if (reportedOutside.Add(file))
+                {
+                    diagnostics?.Invoke($"Skipping {file}: the assembly resolves outside the scan root through a link, so it is neither inspected nor referenced.");
+                }
+                continue;
+            }
+
             if (!includeBuildArtifacts && PathSegments.HasDirectorySegmentBelowRoot(path, file, ObjSegment))
             {
                 continue;
@@ -154,8 +170,13 @@ internal static class AssemblyScope
         }
 
         var excludesBin = !includeBuildArtifacts && excludeBinWhenSourceFilesPresent && hasSourceFiles;
+        // Path equality as the file system decides it: on Linux's case-sensitive file system
+        // lib/A.dll and lib/a.dll are two distinct files, and the case-insensitive table
+        // threw on the duplicate key, ending the whole command with no usable report (the
+        // December 2026 security report's T1). Where the file system ignores case, two paths
+        // differing in case name one file, and the collapse stays.
         var all = candidates
-            .ToDictionary(file => Path.GetFullPath(file), file => file, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(file => Path.GetFullPath(file), file => file, SafeFileRead.PathComparer)
             .Values
             .ToList();
         // One classification of everything, then the split: the classifier reads the restore

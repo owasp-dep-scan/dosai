@@ -188,6 +188,59 @@ namespace App
     }
 
     [Fact]
+    public void DosaiDebug_DeclarationDiagnosticsPhase_CompletesOnNestedInput()
+    {
+        // December 2026 security report, finding 8: the debug-only declaration-diagnostics
+        // phase runs the pass over a non-concurrent compilation so Roslyn's completion
+        // recursion stays on the dedicated stack instead of fanning out to pool threads.
+        // The overflow itself needs the pool-thread stack limit of a real process (see the
+        // report's reproducer: ulimit -s 2048 with 12000 nested classes); this control pins
+        // that the phase still runs and reports under debug on nested input.
+        using var tempDirectory = new TemporaryDirectory();
+        var source = new StringBuilder("public static class Deep { ");
+        for (var index = 0; index < 1200; index++)
+        {
+            source.Append($"public class N{index} {{ public int V{index} => {index}; ");
+        }
+        source.Append("public int Leaf() => 1; ");
+        for (var index = 0; index < 1200; index++)
+        {
+            source.Append("} ");
+        }
+        source.Append('}');
+        File.WriteAllText(Path.Combine(tempDirectory.Path, "Deep.cs"), source.ToString());
+        var output = Path.Combine(tempDirectory.Path, "out.json");
+        var recorder = new LineRecorder();
+        var previous = Environment.GetEnvironmentVariable("DOSAI_DEBUG");
+
+        try
+        {
+            Environment.SetEnvironmentVariable("DOSAI_DEBUG", "1");
+            lock (ConsoleOutputLock)
+            {
+                var originalError = Console.Error;
+                try
+                {
+                    Console.SetError(recorder);
+                    Assert.Equal(0, CommandLine.Main(["methods", "--path", tempDirectory.Path, "--o", output]));
+                }
+                finally
+                {
+                    Console.SetError(originalError);
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOSAI_DEBUG", previous);
+            DebugLog.Configure(false);
+        }
+
+        var lines = recorder.Snapshot();
+        Assert.Contains(lines, line => line.Contains("declaration-diagnostics", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void DosaiDebugEnvironmentVariable_EnablesDebugLogging()
     {
         using var tempDirectory = new TemporaryDirectory();

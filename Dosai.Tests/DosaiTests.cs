@@ -4023,9 +4023,9 @@ Console.WriteLine("hello");
         }
 
         using var tempDirectory = new TemporaryDirectory();
-        // The slow fake parser sits in its own temporary directory outside the scanned tree:
-        // an executable resolved from inside the tree is refused by design, so the timeout
-        // this test pins is reached through a PATH entry an operator could configure.
+        // The slow fake parser is named by an absolute DOSAI_RSCRIPT outside the scanned
+        // tree: an executable resolved from inside the tree is refused by design, so the
+        // timeout this test pins is reached through the opt-in an operator could set.
         using var toolDirectoryContainer = new TemporaryDirectory();
         var toolDirectory = Path.Combine(toolDirectoryContainer.Path, "tools");
         Directory.CreateDirectory(toolDirectory);
@@ -4038,11 +4038,11 @@ run <- function(input) {
 }
 """);
 
-        var originalPath = Environment.GetEnvironmentVariable("PATH");
+        var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
         var originalTimeout = Environment.GetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS");
         try
         {
-            Environment.SetEnvironmentVariable("PATH", toolDirectory + Path.PathSeparator + originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", fakeRscript);
             Environment.SetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS", "100");
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -4054,7 +4054,7 @@ run <- function(input) {
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PATH", originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", originalRscript);
             Environment.SetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS", originalTimeout);
         }
     }
@@ -5055,6 +5055,39 @@ class PrintFlow
     [Fact]
     public void GetMethods_ProjectAssets_AddsPurlsToDefaultOutputAndCallGraph()
     {
+        // The calling tree does not declare the package's namespace: the qualified callee
+        // resolves to the package through the assets tables and carries its purl.
+        using var tempDirectory = new TemporaryDirectory();
+        File.WriteAllText(Path.Combine(tempDirectory.Path, "FlowSample.cs"), """
+class FlowSample
+{
+    static void Main(string[] args)
+    {
+        Microsoft.Data.SqlClient.SqlCommand c = null;
+        var command = new Microsoft.Data.SqlClient.SqlCommand(args[0]);
+    }
+}
+""");
+        WriteProjectAssets(tempDirectory.Path, "Microsoft.Data.SqlClient", "5.1.1", "Microsoft.Data.SqlClient.dll");
+
+        var resultJson = Depscan.Dosai.GetMethods(tempDirectory.Path);
+        var methodsSlice = JsonSerializer.Deserialize<MethodsSlice>(resultJson, new JsonSerializerOptions
+        {
+            Converters = { new JsonStringEnumConverter() }
+        });
+
+        Assert.NotNull(methodsSlice);
+        Assert.Contains(methodsSlice.MethodCalls ?? [], call => call.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+        Assert.Contains(methodsSlice.CallGraph?.Nodes ?? [], node => node.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+        Assert.Contains(methodsSlice.CallGraph?.Edges ?? [], edge => edge.TargetPurl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+    }
+
+    [Fact]
+    public void GetMethods_ProjectAssets_AppDeclaredNamespace_TakesNoPackagePurl()
+    {
+        // The December 2026 security report's finding 1: this shape used to carry the
+        // package's purl on the tree's own call, node and edge, and PackageReachability kept
+        // the row at InternalCallGraphNode, which dep-scan reads as not reached.
         using var tempDirectory = new TemporaryDirectory();
         File.WriteAllText(Path.Combine(tempDirectory.Path, "FlowSample.cs"), """
 using Microsoft.Data.SqlClient;
@@ -5084,9 +5117,9 @@ class FlowSample
         });
 
         Assert.NotNull(methodsSlice);
-        Assert.Contains(methodsSlice.MethodCalls ?? [], call => call.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
-        Assert.Contains(methodsSlice.CallGraph?.Nodes ?? [], node => node.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
-        Assert.Contains(methodsSlice.CallGraph?.Edges ?? [], edge => edge.TargetPurl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+        Assert.DoesNotContain(methodsSlice.MethodCalls ?? [], call => call.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+        Assert.DoesNotContain(methodsSlice.CallGraph?.Nodes ?? [], node => node.Purl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
+        Assert.DoesNotContain(methodsSlice.CallGraph?.Edges ?? [], edge => edge.TargetPurl == "pkg:nuget/Microsoft.Data.SqlClient@5.1.1");
     }
 
     [Fact]

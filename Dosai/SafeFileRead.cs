@@ -10,6 +10,68 @@ namespace Depscan;
 // are reported and skipped instead of aborting the whole scan.
 internal static partial class SafeFileRead
 {
+    // Reads that failed in the running command, counted where they are reported: the tree
+    // readers' refusals and the discovery walk's unreadable directories. The count lives in a
+    // box held by an AsyncLocal (like PathExclusions' scope), so it follows the command onto
+    // the worker-team threads, and two commands running side by side in one process (the MCP
+    // server, the test host) each see only their own failures. A command opens one scope; an
+    // analysis it starts (crypto running the data-flow pass, an MCP tool running several)
+    // joins that scope and reads the running total, so no nested analysis empties the count
+    // the outer command reports at its end. A failure counted with no scope open has no
+    // command to report to and is dropped (the warning on stderr remains).
+    internal sealed class ReadFailureBox
+    {
+        public int Count;
+    }
+
+    private static readonly AsyncLocal<ReadFailureBox?> CurrentReadFailures = new();
+
+    internal static void CountReadFailure()
+    {
+        if (CurrentReadFailures.Value is { } box)
+        {
+            Interlocked.Increment(ref box.Count);
+        }
+    }
+
+    /// <summary>
+    ///     Opens the running command's read-failure count, or joins the one already open. Only
+    ///     the scope that opened it closes it.
+    /// </summary>
+    internal static ReadFailureScope BeginReadFailureScope()
+    {
+        if (CurrentReadFailures.Value is { } existing)
+        {
+            return new ReadFailureScope(existing, owner: false);
+        }
+        var box = new ReadFailureBox();
+        CurrentReadFailures.Value = box;
+        return new ReadFailureScope(box, owner: true);
+    }
+
+    internal sealed class ReadFailureScope : IDisposable
+    {
+        private readonly ReadFailureBox box;
+        private readonly bool owner;
+
+        internal ReadFailureScope(ReadFailureBox box, bool owner)
+        {
+            this.box = box;
+            this.owner = owner;
+        }
+
+        /// <summary>The failures counted so far in the command this scope belongs to.</summary>
+        public int Count => Volatile.Read(ref box.Count);
+
+        public void Dispose()
+        {
+            if (owner)
+            {
+                CurrentReadFailures.Value = null;
+            }
+        }
+    }
+
     public static bool TryReadAllText(string path, out string content)
     {
         try
@@ -20,6 +82,7 @@ internal static partial class SafeFileRead
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            CountReadFailure();
             Console.Error.WriteLine($"Warning: skipping unreadable source file {path}: {ex.Message}");
             content = string.Empty;
             return false;
@@ -41,6 +104,7 @@ internal static partial class SafeFileRead
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            CountReadFailure();
             Console.Error.WriteLine($"Warning: skipping unreadable source file {path}: {ex.Message}");
             return null;
         }
@@ -61,6 +125,7 @@ internal static partial class SafeFileRead
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            CountReadFailure();
             return null;
         }
     }
@@ -333,17 +398,26 @@ internal static partial class SafeFileRead
         private const int OpenReadOnly = 0x0000;
         public const int NotFound = 2; // ENOENT
         private const int Interrupted = 4; // EINTR
-        public const int SymlinkLoop = 62; // ELOOP on Linux and macOS alike
+        /// <summary>ELOOP: 62 on macOS, 40 on Linux (the kernel's errno numbering is architecture-independent).</summary>
+        public static int SymlinkLoop => OperatingSystem.IsLinux() ? 40 : 62;
         public const int FileTypeDisk = 1;
 
-        /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on Linux, 0x0100 on macOS.</summary>
-        private static int NoFollow => OperatingSystem.IsLinux() ? 0x20000 : 0x0100;
+        /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on the Linux architectures using the
+        /// asm-generic numbering, 0x8000 on arm, arm64 and ppc64le (their uapi headers keep the
+        /// AArch32 numbering: the kernel's arch/arm64 and arch/powerpc uapi fcntl.h define
+        /// O_DIRECTORY and O_NOFOLLOW as 1&lt;&lt;14 and 1&lt;&lt;15), 0x0100 on macOS.</summary>
+        private static int NoFollow => OperatingSystem.IsLinux()
+            ? RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 or Architecture.Ppc64le ? 0x8000 : 0x20000
+            : 0x0100;
 
         /// <summary>O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY for the running Unix. The
-        /// values differ between the two: on Linux 0x800/0x80000/0x400, on macOS 0x4/0x1000000/0x20000
-        /// (0x100000 is O_DIRECTORY there, which would refuse a plain file).</summary>
+        /// values differ between the two: on Linux 0x800/0x80000/0x100, on macOS 0x4/0x1000000/0x20000.
+        /// These three come from asm-generic/fcntl.h and arm64 takes them from there too, so
+        /// they are the same on every architecture .NET runs on. Linux spells O_NOCTTY as
+        /// octal 0400, which is 0x100; the literal once read 0x0400, octal 02000, which is
+        /// O_APPEND.</summary>
         private static int OpenFlags => OperatingSystem.IsLinux()
-            ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0400 /* O_NOCTTY */
+            ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0100 /* O_NOCTTY */
             : OpenReadOnly | 0x0004 /* O_NONBLOCK */ | 0x1000000 /* O_CLOEXEC */ | 0x20000 /* O_NOCTTY */;
 
         /// <summary>The open flags of the confinement walk: the plain ones plus O_NOFOLLOW, which fails a component that was swapped for a symlink.</summary>
@@ -363,8 +437,12 @@ internal static partial class SafeFileRead
 
         public static int OpenDirectoryDescriptor(string directory)
         {
-            // O_DIRECTORY keeps the walking root from being swapped for a file (Linux 0x10000, macOS 0x100000).
-            var flags = OpenFlags | (OperatingSystem.IsLinux() ? 0x10000 : 0x100000);
+            // O_DIRECTORY keeps the walking root from being swapped for a file. Linux's value
+            // is architecture-dependent: arm, arm64 and ppc64le keep the AArch32 numbering 0x4000 while
+            // the asm-generic architectures use 0x10000 (the same uapi header split as
+            // O_NOFOLLOW above); macOS is 0x100000.
+            var linuxDirectory = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 or Architecture.Ppc64le ? 0x4000 : 0x10000;
+            var flags = OpenFlags | (OperatingSystem.IsLinux() ? linuxDirectory : 0x100000);
             return OpenInterruptTolerant(directory, flags);
         }
 
@@ -542,6 +620,7 @@ internal static partial class SafeFileRead
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PathTooLongException or DirectoryNotFoundException)
         {
+            CountReadFailure();
             report($"Skipping unreadable directory {new DirectoryInfo(root).FullName}: {ex.Message}");
             yield break;
         }
@@ -836,6 +915,7 @@ internal static partial class SafeFileRead
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PathTooLongException or DirectoryNotFoundException)
         {
+            CountReadFailure();
             report($"Skipping unreadable directory {directory.FullName}: {ex.Message}");
             yield break;
         }
@@ -905,8 +985,31 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
 {
     private readonly long _length = GetLengthOrRefuse(handle);
     private long _position;
+    private bool _disposed;
 
     public SafeFileHandle Handle => handle;
+
+    /// <summary>
+    ///     Disposing the stream closes the descriptor: the handle owns the open file, and
+    ///     leaving it to the finalizer held one descriptor per read until a collection ran,
+    ///     which on a tree of small files ran out of descriptors with only a stderr warning
+    ///     saying so. Idempotent, because the confined open's error path disposes the handle
+    ///     directly when construction fails.
+    /// </summary>
+    protected override void Dispose(bool disposing)
+    {
+        if (_disposed)
+        {
+            base.Dispose(disposing);
+            return;
+        }
+        _disposed = true;
+        if (disposing)
+        {
+            handle.Dispose();
+        }
+        base.Dispose(disposing);
+    }
 
     /// <summary>The stat size, refusing the handle when it names a FIFO, a pipe or a socket: the scan reads regular tree files, and anything else named like one is not content.</summary>
     private static long GetLengthOrRefuse(SafeFileHandle handle)

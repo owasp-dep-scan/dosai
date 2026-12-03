@@ -9,8 +9,8 @@ namespace Dosai.Tests;
 // test plants a fake executable where a scanned tree could supply one and asserts it never
 // runs, and the fakes delegate to the real executable for every other invocation. A partial
 // of DosaiTests like DebugLoggingTests: these tests and the R-parser timeout test change the
-// process-wide PATH and DOSAI_R_PARSE_TIMEOUT_MS, which is only safe when they never run in
-// parallel.
+// process-wide PATH, DOSAI_RSCRIPT and DOSAI_R_PARSE_TIMEOUT_MS, which is only safe when
+// they never run in parallel.
 public partial class DosaiTests
 {
     [SupportedOSPlatform("Linux")]
@@ -64,22 +64,28 @@ exec '{RealDotnet()}' "$@"
         var stamp = Guid.NewGuid().ToString("N");
         var marker = Path.Combine(markers.Path, "rscript-was-run");
         var real = FindOnCurrentPath("Rscript");
-        WriteFakeExecutable(Path.Combine(tree.Path, "Rscript"), $"""
+        var planted = Path.Combine(tree.Path, "Rscript");
+        WriteFakeExecutable(planted, $"""
 case "$*" in *{stamp}*) printf ran > '{marker}';; esac
 {(real is null ? "exit 0" : $"exec '{real}' \"$@\"")}
 """);
         File.WriteAllText(Path.Combine(tree.Path, $"analysis-{stamp}.R"), "f <- function(x) { x + 1 }\n");
 
         var originalPath = Environment.GetEnvironmentVariable("PATH");
-        Environment.SetEnvironmentVariable("PATH", tree.Path + Path.PathSeparator + originalPath);
+        var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
         (List<Depscan.Method> Methods, List<Depscan.Dependency> Dependencies, List<Depscan.MethodCalls> Calls) result;
         try
         {
+            // Rscript is never resolved from PATH; naming the in-tree file through the opt-in
+            // variable must refuse it the same way.
+            Environment.SetEnvironmentVariable("PATH", tree.Path + Path.PathSeparator + originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", planted);
             result = LanguageFrontendAnalyzer.GetMethods(tree.Path);
         }
         finally
         {
             Environment.SetEnvironmentVariable("PATH", originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", originalRscript);
         }
 
         // Both the native parser and the fallback line parser contribute a "script" method, so
@@ -95,32 +101,33 @@ case "$*" in *{stamp}*) printf ran > '{marker}';; esac
     {
         Skip.If(OperatingSystem.IsWindows(), "The planted executable needs the Unix exec bit.");
 
-        // The fake sits on an absolute PATH entry outside the scanned tree, which is exactly
-        // where Rscript is meant to come from; what it records is the argument list. Every
-        // invocation overwrites the recording, and each of them passes through the same launch
-        // site, so a concurrent R analysis during the PATH window cannot change the outcome.
+        // The fake is named by an absolute DOSAI_RSCRIPT outside the scanned tree, which is
+        // exactly where Rscript is meant to come from; what it records is the argument list.
+        // Every invocation overwrites the recording, and each of them passes through the same
+        // launch site, so a concurrent R analysis during the window cannot change the outcome.
         using var tree = new TemporaryDirectory();
         using var tools = new TemporaryDirectory();
         var recordedArguments = Path.Combine(tools.Path, "args");
         var real = FindOnCurrentPath("Rscript");
-        WriteFakeExecutable(Path.Combine(tools.Path, "Rscript"), $"""
+        var fake = Path.Combine(tools.Path, "Rscript");
+        WriteFakeExecutable(fake, $"""
 printf '%s\n' "$@" > '{recordedArguments}'
 {(real is null ? "exit 0" : $"exec '{real}' \"$@\"")}
 """);
         File.WriteAllText(Path.Combine(tree.Path, "analysis.R"), "f <- function(x) { x + 1 }\n");
 
-        var originalPath = Environment.GetEnvironmentVariable("PATH");
-        Environment.SetEnvironmentVariable("PATH", tools.Path + Path.PathSeparator + originalPath);
+        var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
         try
         {
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", fake);
             LanguageFrontendAnalyzer.GetMethods(tree.Path);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PATH", originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", originalRscript);
         }
 
-        Assert.True(File.Exists(recordedArguments), "The R native parser did not start Rscript from the absolute PATH entry.");
+        Assert.True(File.Exists(recordedArguments), "The R native parser did not start the Rscript named by DOSAI_RSCRIPT.");
         Assert.Contains("--vanilla", File.ReadAllText(recordedArguments), StringComparison.Ordinal);
     }
 
@@ -133,28 +140,29 @@ printf '%s\n' "$@" > '{recordedArguments}'
 
         using var tree = new TemporaryDirectory();
         using var tools = new TemporaryDirectory();
-        // A hung Rscript on a legitimate absolute PATH entry outside the scanned tree: the
-        // parser timeout must still cut it short and the regex frontend take over.
-        WriteFakeExecutable(Path.Combine(tools.Path, "Rscript"), "sleep 5");
+        // A hung Rscript at an absolute DOSAI_RSCRIPT outside the scanned tree: the parser
+        // timeout must still cut it short and the regex frontend take over.
+        var fake = Path.Combine(tools.Path, "Rscript");
+        WriteFakeExecutable(fake, "sleep 5");
         File.WriteAllText(Path.Combine(tree.Path, "app.R"), """
 run <- function(input) {
   print(input)
 }
 """);
 
-        var originalPath = Environment.GetEnvironmentVariable("PATH");
+        var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
         var originalTimeout = Environment.GetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS");
         (List<Depscan.Method> Methods, List<Depscan.Dependency> Dependencies, List<Depscan.MethodCalls> Calls) result;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            Environment.SetEnvironmentVariable("PATH", tools.Path + Path.PathSeparator + originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", fake);
             Environment.SetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS", "100");
             result = LanguageFrontendAnalyzer.GetMethods(tree.Path);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PATH", originalPath);
+            Environment.SetEnvironmentVariable("DOSAI_RSCRIPT", originalRscript);
             Environment.SetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS", originalTimeout);
         }
         stopwatch.Stop();

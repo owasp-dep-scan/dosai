@@ -585,6 +585,7 @@ public static partial class Dosai
         // A tree must never supply the dotnet that the runtime probe or a restore runs: the
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
+        using var readFailures = SafeFileRead.BeginReadFailureScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
@@ -667,7 +668,7 @@ public static partial class Dosai
         methods.AddRange(sourceMethods);
         using (DebugLog.Phase("methods.enrichment"))
         {
-            EnrichPackageUrls(purlResolver, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
+            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
         }
         var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
@@ -717,6 +718,13 @@ public static partial class Dosai
         sliceDiagnostics.AddRange(purlResolver.VersionDiagnostics);
         sliceDiagnostics.AddRange(sourceDiagnostics);
         sliceDiagnostics.AddRange(assemblyDiagnostics);
+        // A read failure truncates what the report covers; the count says so to a caller
+        // reading the exit code and the report, where stderr alone said it before.
+        var unreadableFiles = readFailures.Count;
+        if (unreadableFiles > 0)
+        {
+            sliceDiagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{unreadableFiles} tree file read(s) failed (open or read); the report covers the readable remainder."));
+        }
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
@@ -1105,10 +1113,15 @@ public static partial class Dosai
     ///     on that item and the resolver's read-only tables, so the lists are resolved in chunks on
     ///     the worker team; millions of independent lookups were one thread's work. Every item that
     ///     has a file resolves in that file's project, so two projects restoring two versions of a
-    ///     package each keep their own (issue #72).
+    ///     package each keep their own (issue #72). Records the tree declares never take a package
+    ///     PURL by name: the resolver matches qualified names against the package tables by name
+    ///     alone, so application code declaring a package-shaped namespace (extension methods in
+    ///     Microsoft.Extensions.DependencyInjection, say) was credited with the package and the
+    ///     package was reported as reached by code that never touches it.
     /// </summary>
     private static void EnrichPackageUrls(
         PackageUrlResolver resolver,
+        string root,
         List<Method> methods,
         List<Dependency> dependencies,
         List<MethodCalls> methodCalls,
@@ -1120,24 +1133,80 @@ public static partial class Dosai
         List<AssemblyInformation> assemblyInformation,
         List<SourceAssemblyMapping> sourceAssemblyMappings)
     {
-        ForEachItem(methods, method => method.Purl = resolver.Resolve(method.Assembly, method.Module, method.SourceSignature ?? method.AssemblySignature, method.Namespace, method.ClassName, method.Path));
+        // The tree's own names: source methods carry a source signature, the assemblies built
+        // from source (and the sibling projects' assemblies a build output copies in) carry an
+        // application assembly name, and a call whose target is the application's own code is
+        // internal. A type the tree declares in source also gates the syntax-recovered namespace of
+        // unresolved targets, which is otherwise the one fact that still maps them to a
+        // package: the application declares that type, so it is the application's own code
+        // the package would be credited to. The sets are built before the workers start
+        // and read-only inside them.
+        var treeAssemblyNames = TreeFrameworks.ApplicationAssemblyNames(root);
+        var declaredTypes = new HashSet<string>(StringComparer.Ordinal);
+        var declaredNamespaces = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var method in methods)
+        {
+            if (method.SourceSignature is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(method.Namespace))
+                {
+                    declaredNamespaces.Add(method.Namespace);
+                }
+                AddDeclaredType(method.Namespace, method.ClassName);
+                AddDeclaredTypeName(DeclaringTypeOf(method));
+            }
+        }
+        foreach (var property in properties)
+        {
+            AddDeclaredType(property.Namespace, property.ClassName);
+        }
+        foreach (var field in fields)
+        {
+            AddDeclaredType(field.Namespace, field.ClassName);
+        }
+        foreach (var @event in events)
+        {
+            AddDeclaredType(@event.Namespace, @event.ClassName);
+        }
+        foreach (var constructor in constructors)
+        {
+            AddDeclaredType(constructor.Namespace, constructor.ClassName);
+        }
+
+        ForEachItem(methods, method =>
+        {
+            method.Purl = IsTreeDeclared(method.Assembly, method.Module, treeAssemblyNames) || method.SourceSignature is not null
+                ? null
+                : resolver.Resolve(method.Assembly, method.Module, method.SourceSignature ?? method.AssemblySignature, method.Namespace, method.ClassName, method.Path);
+        });
         ForEachItem(dependencies, dependency => dependency.Purl = dependency.DeclaredPurl ?? resolver.Resolve(dependency.Assembly, dependency.Module, dependency.Name, dependency.Namespace, null, dependency.Path));
         ForEachItem(methodCalls, call =>
         {
-            call.Purl = resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
             // Unresolved call sites carry no assembly identity, so the first Resolve pass sees
-            // only the bare call name. The namespace recovered from syntax (a using directive
-            // or a qualified receiver) is the one fact that still maps to a package.
-            if (call.Purl is null && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
+            // only the bare call name. The namespace recovered from syntax (a qualified
+            // receiver) is the one fact that still maps to a package, for a namespace the
+            // application does not itself declare.
+            var treeDeclared = call.IsInternal
+                || (call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && IsDeclaredType(call.Namespace, call.ClassName));
+            call.Purl = treeDeclared
+                ? null
+                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
+            if (call.Purl is null && !treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
             {
                 call.Purl = resolver.Resolve(namespaceName: call.Namespace, location: call.Path);
+            }
+            if (!treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved)
+            {
+                call.Purl = WithoutNamespaceGuess(call.Purl, call.Namespace);
             }
         });
         ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path));
         ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path));
         ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path));
         ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path));
-        ForEachItem(assemblyInformation, assembly => assembly.Purl = resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
+        ForEachItem(assemblyInformation, assembly => assembly.Purl = IsTreeDeclared(assembly.Name, null, treeAssemblyNames)
+            ? null
+            : resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
         // A node is shared by every project that calls it, so it carries the tree-wide answer.
         ForEachItem(callGraph.Nodes, node => node.Purl = NodePurl(node, location: null));
 
@@ -1149,23 +1218,116 @@ public static partial class Dosai
         }
 
         // An edge sits at one call site, so its endpoints resolve in that site's project: the
-        // version the call binds to there, where the shared node can only carry one.
+        // version the call binds to there, where the shared node can only carry one. The
+        // target's name fallback only runs when the graph holds no node for the target: a node
+        // the tree declares carries no purl, and the fallback must not put one back.
         ForEachItem(callGraph.Edges, edge =>
         {
             var scoped = resolver.IsProjectScoped(edge.Path);
             var source = nodesById.GetValueOrDefault(edge.SourceId);
             var target = nodesById.GetValueOrDefault(edge.TargetId);
             edge.SourcePurl = source is null ? null : scoped ? NodePurl(source, edge.Path) : source.Purl;
-            edge.TargetPurl = (target is null ? null : scoped ? NodePurl(target, edge.Path) : target.Purl) ?? resolver.Resolve(null, null, edge.TargetId, null, edge.TargetName, edge.Path);
+            var targetPurl = target is null ? null : scoped ? NodePurl(target, edge.Path) : target.Purl;
+            if (targetPurl is null && target is null)
+            {
+                targetPurl = resolver.Resolve(null, null, edge.TargetId, null, edge.TargetName, edge.Path);
+            }
+            edge.TargetPurl = targetPurl;
         });
         ScopeNodesToTheirCallers(resolver, callGraph, nodesById);
         ForEachItem(sourceAssemblyMappings, mapping => mapping.Purl = resolver.Resolve(mapping.AssemblyName, mapping.ModuleName, mapping.AssemblyId ?? mapping.SourceId, mapping.Namespace, mapping.ClassName, mapping.SourcePath));
 
-        string? NodePurl(MethodNode node, string? location) =>
-            resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
+        string? NodePurl(MethodNode node, string? location)
+        {
+            if (IsTreeDeclaredNode(node))
+            {
+                return null;
+            }
+            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).
             ?? (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(node.Namespace) ? resolver.Resolve(namespaceName: node.Namespace, location: location) : null);
+            return node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) ? WithoutNamespaceGuess(purl, node.Namespace) : purl;
+        }
+
+        // A namespace the tree declares, named by a call whose type the tree does not declare,
+        // can still reach a package that owns that namespace, and then the purl carries the
+        // package's version. A purl without a version is the resolver's prefix guess for the
+        // framework (System.* maps to System.Runtime and the like), which the tree's own
+        // declaration of that namespace puts in doubt, so it is not credited.
+        string? WithoutNamespaceGuess(string? purl, string? namespaceName) =>
+            purl is not null && !purl.Contains('@', StringComparison.Ordinal) && namespaceName is not null && declaredNamespaces.Contains(namespaceName)
+                ? null
+                : purl;
+
+        bool IsTreeDeclaredNode(MethodNode node) =>
+            !node.IsExternal
+            || (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && IsDeclaredType(node.Namespace, node.ClassName));
+
+        // The type an unresolved call names is the tree's own only when the tree declares that
+        // type: a call into a type the tree declares would normally have bound, while a
+        // namespace the tree merely shares with a package says nothing about the package's
+        // types (declaring one method in Newtonsoft.Json must not hide JsonConvert).
+        bool IsDeclaredType(string? namespaceName, string? className) =>
+            !string.IsNullOrWhiteSpace(namespaceName) && !string.IsNullOrWhiteSpace(className)
+            && declaredTypes.Contains(string.Concat(namespaceName, ".", className));
+
+        void AddDeclaredType(string? namespaceName, string? className)
+        {
+            if (!string.IsNullOrWhiteSpace(namespaceName) && !string.IsNullOrWhiteSpace(className))
+            {
+                declaredTypes.Add(string.Concat(namespaceName, ".", className));
+            }
+        }
+
+        void AddDeclaredTypeName(string? fullName)
+        {
+            if (!string.IsNullOrWhiteSpace(fullName))
+            {
+                declaredTypes.Add(fullName);
+            }
+        }
+
+        // The full name of the (possibly nested) type that declares a source method, read from
+        // its source signature ("Ns.Outer.Inner.Run(System.String):System.Void"): a nested
+        // type's ClassName is its own name only, but a call spells the whole chain.
+        static string? DeclaringTypeOf(Method method)
+        {
+            var signature = method.SourceSignature;
+            var open = signature?.IndexOf('(', StringComparison.Ordinal) ?? -1;
+            if (signature is null || open <= 0 || string.IsNullOrEmpty(method.Name))
+            {
+                return null;
+            }
+            var head = signature.AsSpan(0, open);
+            var generic = head.IndexOf('[');
+            if (generic > 0)
+            {
+                head = head[..generic];
+            }
+            var suffix = "." + method.Name;
+            return head.EndsWith(suffix, StringComparison.Ordinal) ? head[..^suffix.Length].ToString() : null;
+        }
+
+        static bool IsTreeDeclared(string? assembly, string? module, IReadOnlySet<string> treeAssemblyNames) =>
+            ContainsName(assembly, treeAssemblyNames) || ContainsName(module, treeAssemblyNames);
+
+        // An assembly display name ("App, Version=1.0.0.0, ..."), a module name, or a file name
+        // ("App.dll") as the simple assembly name.
+        static bool ContainsName(string? value, IReadOnlySet<string> treeAssemblyNames)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+            var comma = value.IndexOf(',', StringComparison.Ordinal);
+            var name = (comma >= 0 ? value.AsSpan(0, comma) : value.AsSpan()).Trim();
+            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                name = name[..^4];
+            }
+            return !name.IsEmpty && treeAssemblyNames.Contains(name.ToString());
+        }
 
         static void ForEachItem<T>(List<T> items, Action<T> enrich)
         {
@@ -1870,7 +2032,9 @@ public static partial class Dosai
     /// let the scanned tree supply one through a PATH entry. The probe runs once per process
     /// across every tree, so no single scan root applies; instead the resolution refuses every
     /// location a tree can plant an executable in: the current working directory, the root of
-    /// the analysis that triggered the probe, and the MCP server's confinement root (SafeProcess.ProbeExcludedRoots).
+    /// the analysis that triggered the probe, and the MCP server's confinement root, each with
+    /// its repository root (the nearest ancestor holding .git, .hg or .svn), plus every PATH or
+    /// DOTNET_ROOT entry with a node_modules segment (SafeProcess.ProbeExcludedRoots).
     /// Relative PATH entries are still rejected, and the child runs from a neutral directory,
     /// so no working-directory lookup can resolve into a tree being scanned either.
     /// </summary>
@@ -2738,7 +2902,18 @@ public static partial class Dosai
         var files = new HashSet<SyntaxTree>();
         try
         {
-            foreach (var diagnostic in compilation.GetDeclarationDiagnostics())
+            // Roslyn fans declaration completion out to ThreadPool threads only when the
+            // compilation allows concurrent build: SourceNamespaceSymbol.ForceComplete runs
+            // its members through RoslynParallel.For and ClsComplianceChecker schedules
+            // VisitNamespaceMembersAsTasks, both gated on Options.ConcurrentBuild (read in
+            // the Roslyn source of the referenced Microsoft.CodeAnalysis packages). On pool
+            // threads the recursion that follows nesting runs on the process default stack,
+            // which overflows far above the nesting the dedicated stack absorbs, and the
+            // overflow is uncatchable: it ends the process. The pass is debug-only, so it
+            // reads a non-concurrent copy of the compilation: every completion runs inline on
+            // this thread, inside DedicatedStack.Run.
+            var serial = compilation.WithOptions(compilation.Options.WithConcurrentBuild(false));
+            foreach (var diagnostic in serial.GetDeclarationDiagnostics())
             {
                 if (diagnostic.Severity == DiagnosticSeverity.Error)
                 {
@@ -2787,6 +2962,13 @@ public static partial class Dosai
     /// <summary>A callee spelling above this length spans a call chain; such a site is recorded by its member name instead of the rendered chain.</summary>
     private const int MaxUnresolvedCalleeTextLength = 256;
 
+    /// <summary>
+    ///     The most segments the past-cap name walk collects: a hostile file of ever-longer
+    ///     qualified names cannot grow the walk past this, and a name deeper than any real
+    ///     namespace stands.
+    /// </summary>
+    private const int MaxUnresolvedCalleeSegments = 64;
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -2802,6 +2984,8 @@ public static partial class Dosai
         public int DroppedInitializerCalls { get; set; }
         public string? RelativePath { get; set; }
         public int DroppedUnresolvedSites { get; set; }
+        public string? FirstKeptPackagePurl { get; set; }
+        public int KeptPackageSites { get; set; }
     }
 
     private static Method CreateMethodFromSymbol(
@@ -3952,6 +4136,8 @@ public static partial class Dosai
                 symbols.FirstAbandonedDispatch = walker.FirstAbandonedDispatch;
                 symbols.RelativePath = relativePath;
                 symbols.DroppedUnresolvedSites = walker.DroppedUnresolvedSites;
+                symbols.FirstKeptPackagePurl = walker.FirstKeptPackagePurl;
+                symbols.KeptPackageSites = walker.KeptPackageSites;
             }
 
             return symbols;
@@ -3969,7 +4155,9 @@ public static partial class Dosai
         var droppedUnresolvedSites = 0;
         var filesAtUnresolvedCallCap = 0;
         var firstFilesAtUnresolvedCallCap = new List<string>();
+        var keptPackageSites = 0;
         string? firstAbandonedDispatch = null;
+        string? firstKeptPackagePurl = null;
         foreach (var fileResult in fileSymbols)
         {
             if (fileResult is null)
@@ -3988,6 +4176,8 @@ public static partial class Dosai
             abandonedDispatchSites += fileResult.AbandonedDispatchSites;
             firstAbandonedDispatch ??= fileResult.FirstAbandonedDispatch;
             droppedInitializerCalls += fileResult.DroppedInitializerCalls;
+            firstKeptPackagePurl ??= fileResult.FirstKeptPackagePurl;
+            keptPackageSites += fileResult.KeptPackageSites;
             if (fileResult.DroppedUnresolvedSites > 0)
             {
                 filesAtUnresolvedCallCap++;
@@ -4005,10 +4195,15 @@ public static partial class Dosai
                 $"{droppedInitializerCalls} call site(s) in Visual Basic field and property initializers (As New clauses included) were not recorded: initializer-call attribution covers C# only (shared and per-constructor initializers are a follow-up)."));
         }
 
-        if (filesAtUnresolvedCallCap > 0)
+        if (filesAtUnresolvedCallCap > 0 && keptPackageSites > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); call sites whose namespace qualification resolves to a known package were kept, so package reachability survives padding."));
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
+        }
+        else if (filesAtUnresolvedCallCap > 0)
+        {
+            mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
@@ -4448,13 +4643,19 @@ public static partial class Dosai
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
-        private readonly HashSet<(int SiteStart, int CalleeStart)> recordedSites = [];
+        private readonly HashSet<(int SiteStart, int CalleeEnd)> recordedSites = [];
         private readonly HashSet<string> keptPackagePurls = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId)> recordedSiteCallers = new();
         private readonly HashSet<string> droppedSiteKeys = new(StringComparer.Ordinal);
 
         /// <summary>Distinct call sites the per-file cap dropped, for the merge-time diagnostic.</summary>
         public int DroppedUnresolvedSites => droppedSiteKeys.Count;
+
+        /// <summary>Distinct purls the cap's keep path credited, and the first of them, so the merge-time diagnostic reports what the cap actually kept.</summary>
+        public string? FirstKeptPackagePurl { get; private set; }
+
+        /// <summary>Call sites the cap's keep path kept as rows in this file: one per distinct package purl.</summary>
+        public int KeptPackageSites => keptPackagePurls.Count;
 
         // Roots overlap: every block, initializer and (VB) statement is handed to this walker,
         // and each nested one is already inside its parent's operation tree, which recorded a
@@ -4634,7 +4835,12 @@ public static partial class Dosai
             {
                 return;
             }
-            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.Start);
+            // The site id is per call, not per chain: the statement's start and where the
+            // callee's own spelling ends (its name token's position in the full span), which
+            // two calls of one chain never share. The two starts used here before collapsed
+            // every call of a chain into the chain's first site, and the cap stopped counting
+            // past it.
+            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.End);
             var siteIsKnown = recordedSites.Contains(siteId);
             var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
             (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
@@ -4685,6 +4891,7 @@ public static partial class Dosai
                     return;
                 }
                 keptPackagePurls.Add(purl);
+                FirstKeptPackagePurl ??= purl;
             }
             else if (!siteIsKnown)
             {
@@ -4763,10 +4970,10 @@ public static partial class Dosai
         }
 
         /// <summary>
-        ///     The callee's spelling. A callee longer than <see cref="MaxUnresolvedCalleeTextLength" />
-        ///     spans a call chain (<c>a.B(...).C(...).Missing</c>), and rendering it for every call
-        ///     of the chain is quadratic in the chain length, so such a callee is recorded by its
-        ///     member name alone; its receiver is a value chain, never a namespace qualification.
+        ///     Whether a member name can be walked out of the callee at all: the top node is one
+        ///     of the name-bearing kinds. Size decides nothing here; what the name is (the
+        ///     spine's dotted name, or the member name alone past a value receiver) is decided
+        ///     by <see cref="UnresolvedCalleeText" />.
         /// </summary>
         private static bool HasMemberName(SyntaxNode callee) => callee is MemberAccessExpressionSyntax
             or MemberBindingExpressionSyntax
@@ -4774,21 +4981,76 @@ public static partial class Dosai
             or AliasQualifiedNameSyntax
             or Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax;
 
+        /// <summary>
+        ///     The callee's spelling. Past <see cref="MaxUnresolvedCalleeTextLength" /> the
+        ///     spelling is decided by shape, not size: a callee's full span crosses the cap
+        ///     through its type arguments or through trivia the call does not control, and the
+        ///     left spine of name nodes still spells a dotted name whose namespace is the one
+        ///     fact that resolves it to a package. The spine is walked one identifier per level
+        ///     (never a span or a text render, whose walks cost the chain's depth per level), a
+        ///     receiver that is itself a value ends it at the member name as before, and the
+        ///     walk is bounded at <see cref="MaxUnresolvedCalleeSegments" /> segments.
+        /// </summary>
         private static string UnresolvedCalleeText(SyntaxNode callee)
         {
             if (callee.FullSpan.Length <= MaxUnresolvedCalleeTextLength)
             {
                 return SafeSyntaxText.Text(callee);
             }
-            return callee switch
+
+            // Collected rightmost first (the walk descends the spine), then read back as a name.
+            var segments = new List<string>(8);
+            var current = callee;
+            var levels = 0;
+            while (true)
             {
-                MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
-                MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
-                Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
-                AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
-                Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple => simple.Identifier.ValueText,
-                _ => string.Empty
-            };
+                if (current is Microsoft.CodeAnalysis.CSharp.Syntax.GenericNameSyntax generic)
+                {
+                    segments.Add(generic.Identifier.ValueText);
+                    break;
+                }
+                // A `?.` binding's receiver lives on the enclosing conditional access and is a
+                // value, so the member name ends the name; the `global` alias is not a segment
+                // of the name the full text would have carried either.
+                if (current is MemberBindingExpressionSyntax memberBinding)
+                {
+                    segments.Add(memberBinding.Name.Identifier.ValueText);
+                    break;
+                }
+                if (current is Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax simple)
+                {
+                    if (simple.Identifier.ValueText != "global")
+                    {
+                        segments.Add(simple.Identifier.ValueText);
+                    }
+                    break;
+                }
+                if (levels >= MaxUnresolvedCalleeSegments)
+                {
+                    break;
+                }
+                switch (current)
+                {
+                    case MemberAccessExpressionSyntax memberAccess:
+                        segments.Add(memberAccess.Name.Identifier.ValueText);
+                        current = memberAccess.Expression;
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified:
+                        segments.Add(qualified.Right.Identifier.ValueText);
+                        current = qualified.Left;
+                        break;
+                    case AliasQualifiedNameSyntax aliasQualified:
+                        segments.Add(aliasQualified.Name.Identifier.ValueText);
+                        current = aliasQualified.Alias;
+                        break;
+                    default:
+                        // A value chain: the receiver is not a name, and the member name alone stands.
+                        return segments.Count > 0 ? segments[0] : string.Empty;
+                }
+                levels++;
+            }
+            segments.Reverse();
+            return string.Join(".", segments);
         }
 
         private static string CleanUnresolvedName(string name)

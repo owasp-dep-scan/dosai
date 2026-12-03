@@ -47,7 +47,7 @@ public static partial class LanguageFrontendAnalyzer
 
     public static bool IsFSharpCompilerServiceAvailable => TryLoadFSharpCompilerService() is not null;
 
-    public static bool IsRNativeParserAvailable => ResolveExecutable("Rscript") is not null;
+    public static bool IsRNativeParserAvailable => SafeProcess.ResolveRscript() is not null;
 
     /// <remarks>
     ///     Each file is analyzed on its own (its declarations, calls and dependencies depend only on
@@ -689,9 +689,13 @@ public static partial class LanguageFrontendAnalyzer
 
     private static bool TryAnalyzeRWithNativeParser(string basePath, string file, List<Method> methods, List<Dependency> dependencies, List<MethodCalls> calls)
     {
-        // Resolved through SafeProcess: only absolute PATH entries outside the scanned tree
-        // are searched, so a tree-supplied Rscript cannot run.
-        var rscript = SafeProcess.ResolveFromPath(["Rscript", "rscript"], [basePath]);
+        // Opt-in through an absolute DOSAI_RSCRIPT (SafeProcess.ResolveRscript). The R
+        // frontend runs the executable it resolves, so PATH is never searched for Rscript:
+        // any PATH entry a scan can influence is a tree-supplied executable waiting to run,
+        // an ancestor's node_modules/.bin that npm or npx put on PATH included, and a value
+        // that names a file inside the excluded roots is refused the same way. Windows needs
+        // no candidate probing either: the value names the file exactly (Rscript.exe).
+        var rscript = SafeProcess.ResolveRscript(basePath);
         if (rscript is null)
         {
             return false;
@@ -935,15 +939,6 @@ write.table(pd, file = "", sep = "\t", row.names = FALSE, col.names = TRUE, quot
         {
             return null;
         }
-    }
-
-    private static string? ResolveExecutable(string name)
-    {
-        // The historical candidates ("Rscript" then "rscript") are kept; resolution itself goes
-        // through SafeProcess, which searches only absolute PATH entries outside the scan root
-        // (no root is known for the availability probe).
-        var candidates = name.Equals("Rscript", StringComparison.OrdinalIgnoreCase) ? new[] { name, "Rscript", "rscript" } : [name];
-        return SafeProcess.ResolveFromPath(candidates.Distinct(StringComparer.Ordinal).ToArray(), excludedRoots: null);
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
