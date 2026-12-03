@@ -1,0 +1,21 @@
+Dosai.Tests/ExecutableResolutionHardeningTests.cs
+  s_9f878d0ca15371::t_7e4da165460852 196-203
+  s_9f878d0ca15371::t_9d9d684537e947 1-10,16-20,22-25,42-44,46-47,60-62,64-70,73,83-85,87-88,102-104,106-114,116-120,122-136,139-141,147-151,154-157,159-195,205-222
+  s_9f878d0ca15371::t_228bed10f0880c 11-15,21,26-41,45,48-59,63,71-72,74-82,86,89-101,105,115,121,137-138,142-146,152-153,158,204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f37df6c21ebb9b5fc37b846ab11cd02605f01e42",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
