@@ -1,0 +1,42 @@
+docs/commands.md
+  s_9f878d0ca15371::t_5f92d58310690e 106,146
+Dosai/SafeProcess.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 11-15,47-48,51-65,68,76-106,110-137,139-158,160,162-163,165,167-171,251-252,254-255,310-316,333-338,345-361
+  s_9f878d0ca15371::t_fbcde346027f6a 339-341,362-363
+  s_9f878d0ca15371::t_1836f968cf75cf 69,71,73
+docs/THREAT_MODEL.md
+  s_9f878d0ca15371::t_fa2e36c3dd7746 53,76
+Dosai/LanguageFrontendAnalyzer.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 50,692-698
+Dosai/Dosai.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 1873-1875
+Dosai.Tests/DosaiTests.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 4026-4028,4041,4045,4057
+Dosai/BuildPreparation.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 133,136-141
+Dosai.Tests/ExecutableResolutionHardeningTests.cs
+  s_9f878d0ca15371::t_5622e0e6c8c652 120-122
+  s_9f878d0ca15371::t_0a9b0e68e50ec7 104-119,123-146,158
+  s_9f878d0ca15371::t_ddee3857ada3a0 209-217
+README.md
+  s_9f878d0ca15371::t_95a37ea504d654 152
+Dosai.Tests/SafeProcessTests.cs
+  s_9f878d0ca15371::t_647d15bd6c303c 67-68,75,79-82,88,104-107,112-113,119,122,127,130,143-146,153,159,165
+  s_9f878d0ca15371::t_6eee34b28c2875 12-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e36e5277e3fec5e0dd4c59058e4ef8d740e022b4",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
