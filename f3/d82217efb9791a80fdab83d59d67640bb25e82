@@ -1,0 +1,20 @@
+Dosai.Tests/PurlAttributionTests.cs
+  s_1983ba18665ce0::t_0ed1bdeb5b6a5f 109-128,133-134,144-146,148-187
+  s_1983ba18665ce0::t_f3351a81772b97 129-132,135-143,147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f3d82217efb9791a80fdab83d59d67640bb25e82",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
