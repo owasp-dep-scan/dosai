@@ -6,11 +6,12 @@ namespace Dosai.Tests;
 
 // December 2026 security report, hardening note: the Linux open-flags constant written as
 // O_NOCTTY read 0x0400, which is O_APPEND; O_NOCTTY is octal 0400, hex 0x100. The flags'
-// outcomes are pinned here on the running platform: a FIFO opens without blocking (its read
-// is refused as not a regular file), a directory opens through O_DIRECTORY, and a symlink
-// fails the O_NOFOLLOW walk with ELOOP. The O_DIRECTORY and O_NOFOLLOW constants are the
-// generic asm-generic values, shared by arm64 and x86_64; only architectures .NET does not
-// run on number them differently.
+// outcomes are pinned here on the running platform: a directory opens through O_DIRECTORY, a
+// symlinked component fails the O_NOFOLLOW walk with ELOOP, and a plain file inside the root
+// opens (the FIFO refusal pinned elsewhere covers O_NONBLOCK). O_DIRECTORY and O_NOFOLLOW
+// are architecture-dependent on Linux: arm and arm64 keep the AArch32 numbering (0x4000 and
+// 0x8000, per the kernel's arch/arm64 uapi fcntl.h) where the asm-generic architectures use
+// 0x10000 and 0x20000, and the constant selection runs on the process architecture.
 public class UnixOpenFlagsTests
 {
     [SkippableFact]

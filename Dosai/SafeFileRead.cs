@@ -401,15 +401,20 @@ internal static partial class SafeFileRead
         public const int SymlinkLoop = 62; // ELOOP on Linux and macOS alike
         public const int FileTypeDisk = 1;
 
-        /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on Linux, 0x0100 on macOS.</summary>
-        private static int NoFollow => OperatingSystem.IsLinux() ? 0x20000 : 0x0100;
+        /// <summary>The running Unix's O_NOFOLLOW: 0x20000 on the Linux architectures using the
+        /// asm-generic numbering, 0x8000 on arm, arm64 and ppc64le (their uapi headers keep the
+        /// AArch32 numbering: the kernel's arch/arm64 and arch/powerpc uapi fcntl.h define
+        /// O_DIRECTORY and O_NOFOLLOW as 1&lt;&lt;14 and 1&lt;&lt;15), 0x0100 on macOS.</summary>
+        private static int NoFollow => OperatingSystem.IsLinux()
+            ? RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 or Architecture.Ppc64le ? 0x8000 : 0x20000
+            : 0x0100;
 
         /// <summary>O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY for the running Unix. The
         /// values differ between the two: on Linux 0x800/0x80000/0x100, on macOS 0x4/0x1000000/0x20000.
-        /// The Linux constants are the generic asm-generic ones, which arm64 shares with
-        /// x86_64; only the architectures .NET does not run on (alpha, mips, parisc, sparc)
-        /// number them differently. Linux spells O_NOCTTY as octal 0400, which is 0x100; the
-        /// literal once read 0x0400, octal 02000, which is O_APPEND.</summary>
+        /// These three come from asm-generic/fcntl.h and arm64 takes them from there too, so
+        /// they are the same on every architecture .NET runs on. Linux spells O_NOCTTY as
+        /// octal 0400, which is 0x100; the literal once read 0x0400, octal 02000, which is
+        /// O_APPEND.</summary>
         private static int OpenFlags => OperatingSystem.IsLinux()
             ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0100 /* O_NOCTTY */
             : OpenReadOnly | 0x0004 /* O_NONBLOCK */ | 0x1000000 /* O_CLOEXEC */ | 0x20000 /* O_NOCTTY */;
@@ -431,8 +436,12 @@ internal static partial class SafeFileRead
 
         public static int OpenDirectoryDescriptor(string directory)
         {
-            // O_DIRECTORY keeps the walking root from being swapped for a file (Linux 0x10000, macOS 0x100000).
-            var flags = OpenFlags | (OperatingSystem.IsLinux() ? 0x10000 : 0x100000);
+            // O_DIRECTORY keeps the walking root from being swapped for a file. Linux's value
+            // is architecture-dependent: arm, arm64 and ppc64le keep the AArch32 numbering 0x4000 while
+            // the asm-generic architectures use 0x10000 (the same uapi header split as
+            // O_NOFOLLOW above); macOS is 0x100000.
+            var linuxDirectory = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 or Architecture.Ppc64le ? 0x4000 : 0x10000;
+            var flags = OpenFlags | (OperatingSystem.IsLinux() ? linuxDirectory : 0x100000);
             return OpenInterruptTolerant(directory, flags);
         }
 
