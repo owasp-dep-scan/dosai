@@ -758,7 +758,7 @@ public sealed partial class PackageUrlResolver
                 }
             }
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // Resolver is best-effort and should never fail analysis.
         }
@@ -786,8 +786,12 @@ public sealed partial class PackageUrlResolver
             foreach (var library in libraries.EnumerateObject())
             {
                 var parts = library.Name.Split('/', 2);
-                if (parts.Length != 2)
+                if (parts.Length != 2 || library.Value.ValueKind != JsonValueKind.Object)
                 {
+                    // A malformed entry (its value not an object) names nothing; the resolver
+                    // is best-effort and a hostile or hand-written deps file must not end the
+                    // analysis (JsonElement's type errors are InvalidOperationException, not
+                    // JsonException, so they evade the parse-time catch).
                     continue;
                 }
 
@@ -821,7 +825,7 @@ public sealed partial class PackageUrlResolver
                 }
             }
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // Resolver is best-effort and should never fail analysis.
         }
@@ -869,7 +873,7 @@ public sealed partial class PackageUrlResolver
                 Diagnostics.Add($"Resolved {count} package purl(s) from lock file {Path.GetFileName(Path.GetDirectoryName(filePath))}/{Path.GetFileName(filePath)}.");
             }
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // Resolver is best-effort and should never fail analysis.
         }
