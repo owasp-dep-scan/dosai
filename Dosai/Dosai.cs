@@ -4816,7 +4816,12 @@ public static partial class Dosai
             {
                 return;
             }
-            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.Start);
+            // The site id is per call, not per chain: the statement's start and where the
+            // callee's own spelling ends (its name token's position in the full span), which
+            // two calls of one chain never share. The two starts used here before collapsed
+            // every call of a chain into the chain's first site, and the cap stopped counting
+            // past it.
+            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.End);
             var siteIsKnown = recordedSites.Contains(siteId);
             var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
             (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
