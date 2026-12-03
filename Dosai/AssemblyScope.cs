@@ -41,7 +41,7 @@ internal static class AssemblyScope
     {
         var assemblies = assemblyPaths
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .DistinctBy(Path.GetFullPath, StringComparer.OrdinalIgnoreCase)
+            .DistinctBy(Path.GetFullPath, SafeFileRead.PathComparer)
             .ToList();
         if (assemblies.Count == 0 || File.Exists(analysisPath))
         {
@@ -170,8 +170,13 @@ internal static class AssemblyScope
         }
 
         var excludesBin = !includeBuildArtifacts && excludeBinWhenSourceFilesPresent && hasSourceFiles;
+        // Path equality as the file system decides it: on Linux's case-sensitive file system
+        // lib/A.dll and lib/a.dll are two distinct files, and the case-insensitive table
+        // threw on the duplicate key, ending the whole command with no usable report (the
+        // December 2026 security report's T1). Where the file system ignores case, two paths
+        // differing in case name one file, and the collapse stays.
         var all = candidates
-            .ToDictionary(file => Path.GetFullPath(file), file => file, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(file => Path.GetFullPath(file), file => file, SafeFileRead.PathComparer)
             .Values
             .ToList();
         // One classification of everything, then the split: the classifier reads the restore
