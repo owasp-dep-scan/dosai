@@ -1,0 +1,20 @@
+Dosai.Tests/ReadFailureAccountingTests.cs
+  s_1983ba18665ce0::t_15d2d87fb4ceab 110-118,121-122,127-128,138-141
+  s_1983ba18665ce0::t_bd87b9ad4db341 105-109,119-120,123-126,129-137,142-199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de89f47630626cda6703752adcf7cc9e9d917f84",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
