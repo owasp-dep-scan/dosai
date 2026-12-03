@@ -1,0 +1,20 @@
+Dosai.Tests/UnresolvedCallCapsTests.cs
+  s_1983ba18665ce0::t_c29675d983e12d 166-189
+  s_1983ba18665ce0::t_3c449c01aafd98 165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c10a4c1b1a8ec5ea86329001d76907f42133b63",
+  "prompts": {},
+  "sessions": {
+    "s_1983ba18665ce0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ef56ba90-d295-42eb-927b-7559bd50d3d4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
