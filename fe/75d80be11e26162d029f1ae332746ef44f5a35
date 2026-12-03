@@ -1,0 +1,36 @@
+Dosai.Tests/MalformedPatternTests.cs
+  s_9f878d0ca15371::t_2c2627a4e7da73 94-96,98,100
+  s_9f878d0ca15371::t_0ea0070783bd84 97
+Dosai.Tests/RegexLinearTimeTests.cs
+  s_9f878d0ca15371::t_a6a5eb36173523 18,21-22,27-30
+  s_9f878d0ca15371::t_e3a6bd568c859e 108-109,111
+docs/THREAT_MODEL.md
+  s_9f878d0ca15371::t_a6a5eb36173523 84
+Dosai/McpServer.cs
+  s_9f878d0ca15371::t_b24e42a8038987 76-80
+Dosai/DataFlow.cs
+  s_9f878d0ca15371::t_fe3e6b26842644 79,86,94,100,1338-1347,1349-1353,1356-1368,1371-1374,1379-1381,1388-1392,1394-1413,1416-1418,1440,1443-1444,1446,1448,1450,1451,1453,1456,1476,1494-1497,1901,2920,5370
+Dosai/DataFlowAssembly.cs
+  s_9f878d0ca15371::t_b24e42a8038987 4169
+Dosai/SafeFileRead.cs
+  s_9f878d0ca15371::t_3deac50b238277 408-412,414
+Dosai.Tests/UnixOpenFlagsTests.cs
+  s_9f878d0ca15371::t_cefaf5cc5724bd 2-124
+  s_9f878d0ca15371::t_16c01c64cd3f75 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe75d80be11e26162d029f1ae332746ef44f5a35",
+  "prompts": {},
+  "sessions": {
+    "s_9f878d0ca15371": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_51065bfb-7317-409e-ac65-dcc969d562c5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
