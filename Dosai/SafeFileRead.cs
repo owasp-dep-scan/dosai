@@ -405,10 +405,13 @@ internal static partial class SafeFileRead
         private static int NoFollow => OperatingSystem.IsLinux() ? 0x20000 : 0x0100;
 
         /// <summary>O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY for the running Unix. The
-        /// values differ between the two: on Linux 0x800/0x80000/0x400, on macOS 0x4/0x1000000/0x20000
-        /// (0x100000 is O_DIRECTORY there, which would refuse a plain file).</summary>
+        /// values differ between the two: on Linux 0x800/0x80000/0x100, on macOS 0x4/0x1000000/0x20000.
+        /// The Linux constants are the generic asm-generic ones, which arm64 shares with
+        /// x86_64; only the architectures .NET does not run on (alpha, mips, parisc, sparc)
+        /// number them differently. Linux spells O_NOCTTY as octal 0400, which is 0x100; the
+        /// literal once read 0x0400, octal 02000, which is O_APPEND.</summary>
         private static int OpenFlags => OperatingSystem.IsLinux()
-            ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0400 /* O_NOCTTY */
+            ? OpenReadOnly | 0x0800 /* O_NONBLOCK */ | 0x80000 /* O_CLOEXEC */ | 0x0100 /* O_NOCTTY */
             : OpenReadOnly | 0x0004 /* O_NONBLOCK */ | 0x1000000 /* O_CLOEXEC */ | 0x20000 /* O_NOCTTY */;
 
         /// <summary>The open flags of the confinement walk: the plain ones plus O_NOFOLLOW, which fails a component that was swapped for a symlink.</summary>
