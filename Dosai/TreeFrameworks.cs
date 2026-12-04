@@ -21,7 +21,15 @@ namespace Depscan;
 /// </remarks>
 internal static partial class TreeFrameworks
 {
-    public static List<(string Name, string Evidence)> Detect(string root)
+    public static List<(string Name, string Evidence)> Detect(string root) => Detect(root, null);
+
+    /// <summary>
+    ///     The shared frameworks the tree declares. With a <paramref name="projectFilter" /> only
+    ///     the projects it accepts count, and the restore and runtime-config evidence (which is
+    ///     not tied to one project file here) is left out: the answer for one family of a mixed
+    ///     tree, whose shared-framework notes must name only that family's own projects.
+    /// </summary>
+    public static List<(string Name, string Evidence)> Detect(string root, Func<string, bool>? projectFilter)
     {
         var frameworks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
@@ -30,6 +38,7 @@ internal static partial class TreeFrameworks
                 .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
                 .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
+                .Where(file => projectFilter is null || projectFilter(file))
                 .Order(SafeFileRead.PathComparer)
                 .ToList();
             foreach (var project in projects)
@@ -89,8 +98,11 @@ internal static partial class TreeFrameworks
                 }
             }
 
-            CollectFromAssetsFiles(root, frameworks);
-            CollectFromRuntimeConfigs(root, frameworks);
+            if (projectFilter is null)
+            {
+                CollectFromAssetsFiles(root, frameworks);
+                CollectFromRuntimeConfigs(root, frameworks);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {
