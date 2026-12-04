@@ -1,0 +1,22 @@
+docs/compiler-engineering.md
+  s_bf34b69e7b5008::t_677389cbad20f1 179-181,365-367,374
+  s_bf34b69e7b5008::t_d760be53f6779c 101-124
+AGENTS.md
+  s_bf34b69e7b5008::t_15cf10b3dacd95 356-369,371-372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60b15e5e8eecc0594ea285669c630cefc2767546",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
