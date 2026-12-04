@@ -1,0 +1,21 @@
+Dosai.Tests/Issue150StreamAndDiscoveryTests.cs
+  s_bf34b69e7b5008::t_9e63d59be9d2a2 115-132
+Dosai.Tests/DebugLoggingTests.cs
+  s_bf34b69e7b5008::t_599c6c6ae4c274 545-547,550
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "afc0ad1c400979d86a8c29036ff4668b082e6680",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
