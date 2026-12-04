@@ -366,10 +366,10 @@ internal static class FrameworkReferences
     ///     process-wide fill - for the same reason as the net4x pack: a modern runtime assembly
     ///     beside it would win the name and forward the types back into the runtime. Without the
     ///     package the tree degrades to the process-wide set under a diagnostic naming what is
-    ///     missing, never a failure. A netstandard2.1 target uses the 2.0 set with a note naming
-    ///     the substitution (the cache's package carries no 2.1 folder); netstandard1.x keeps the
-    ///     process-wide base, since its builds compile against per-package reference assemblies
-    ///     this package does not hold.
+    ///     missing, never a failure. Only a netstandard2.0 target takes this base: netstandard2.1
+    ///     code type-forwards its new surface to netstandard, and no netstandard 2.1 contract
+    ///     assembly ships in the package or the SDK, so the 2.0 set cannot stand in for it;
+    ///     netstandard1.x and 2.1 keep the process-wide base.
     /// </summary>
     private static FrameworkReferenceSet ResolveForNetStandardTree(string root, string moniker, List<(string Name, string Evidence)> detected, FrameworkReferenceSet current)
     {
@@ -389,9 +389,8 @@ internal static class FrameworkReferences
 
         var collector = new TreePackCollector(notes, TreeFrameworks.SourceAssemblyNames(root));
         collector.AddDirectory(pack.Value.Directory, $"base framework netstandard reference assemblies (NETStandard.Library {pack.Value.Version}, NuGet cache)");
-        var exact = MonikerOf(moniker).Equals("netstandard2.0", StringComparison.Ordinal);
         notes.Add(string.Create(CultureInfo.InvariantCulture,
-            $"Base framework references for target '{moniker}' come from the netstandard reference assemblies (NETStandard.Library {pack.Value.Version}, NuGet cache{(exact ? string.Empty : $", whose netstandard2.0 set stands in for '{moniker}'")}); the process-wide runtime set fills nothing beside them."));
+            $"Base framework references for target '{moniker}' come from the netstandard reference assemblies (NETStandard.Library {pack.Value.Version}, NuGet cache); the process-wide runtime set fills nothing beside them."));
         foreach (var framework in detected.Where(framework => !string.Equals(framework.Name, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase)).OrderBy(framework => framework.Name, StringComparer.Ordinal))
         {
             notes.Add($"{framework.Name} via {framework.Evidence} was not layered over the netstandard reference assemblies; they already carry the netstandard surface.");
@@ -417,9 +416,8 @@ internal static class FrameworkReferences
 
     /// <summary>
     ///     The netstandard reference assemblies of the NETStandard.Library package under the NuGet
-    ///     cache, highest version, layout <c>build/netstandard2.0/ref/</c>. The package ships no
-    ///     2.1 folder, so a netstandard2.1 target resolves the same set; netstandard1.x targets
-    ///     resolve nothing here.
+    ///     cache, highest version, layout <c>build/netstandard2.0/ref/</c>. Only a netstandard2.0
+    ///     target resolves here (issue #154); other netstandard targets keep the process-wide base.
     /// </summary>
     internal static (string Directory, string Version)? ResolveNetStandardReferenceAssemblies(IEnumerable<string> nugetPackageRoots)
     {
@@ -595,8 +593,13 @@ internal static class FrameworkReferences
         var normalized = MonikerOf(moniker);
         if (normalized.StartsWith("netstandard", StringComparison.Ordinal))
         {
+            // netstandard2.0 exactly: the cache's NETStandard.Library ships the 2.0 reference
+            // set. netstandard2.1 code type-forwards its new surface (IAsyncEnumerable<T> and
+            // friends) to netstandard, and no netstandard 2.1 contract assembly ships in the
+            // package or the SDK, so the 2.0 set standing in for it fails every 2.1-only type
+            // with CS1069; a 2.1 target keeps the process-wide base.
             return FrameworkPreprocessorDefines.TryParseVersion(normalized["netstandard".Length..], out version)
-                && version.Major >= 2 ? ReferencePackTargetFamily.NetStandard : ReferencePackTargetFamily.None;
+                && version.Major == 2 && version.Minor == 0 ? ReferencePackTargetFamily.NetStandard : ReferencePackTargetFamily.None;
         }
 
         if (normalized.StartsWith("netcoreapp", StringComparison.Ordinal) || !normalized.StartsWith("net", StringComparison.Ordinal))

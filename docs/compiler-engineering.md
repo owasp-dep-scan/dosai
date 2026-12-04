@@ -91,12 +91,14 @@ either, because the net4x pack already carries their types and the skip is repor
 (or, without an SDK, the process-wide `netstandard` facade for that name alone) are added with a
 diagnostic, and a call into a netstandard2.0 library binds. Without the
 package the tree degrades to the process-wide set under a diagnostic naming the package and the
-runtime base actually used. A netstandard2.0+ tree reads the netstandard reference assemblies
+runtime base actually used. A netstandard2.0 tree reads the netstandard reference assemblies
 the same way (issue #154): the NETStandard.Library package's `build/netstandard2.0/ref/` set
-(highest version, the 2.0 set standing in for 2.1 with a note) owns the whole set, because
-binding a netstandard library against a modern runtime shadows the package assemblies its build
-compiles against - System.Memory resolved through a runtime facade, Microsoft.Bcl.AsyncInterfaces
-colliding with the runtime's own copy. netcoreapp, netstandard1.x and undetectable targets keep
+(highest version) owns the whole set, because binding a netstandard library against a modern
+runtime shadows the package assemblies its build compiles against - System.Memory resolved
+through a runtime facade, Microsoft.Bcl.AsyncInterfaces colliding with the runtime's own copy.
+netstandard2.1 keeps the process-wide base: its code type-forwards the 2.1-only surface to
+netstandard, and no 2.1 contract assembly ships in the package or the SDK. netcoreapp,
+netstandard1.x and undetectable targets keep
 the process-wide set with a diagnostic naming that base instead of silence, and a net4x
 project on a tree whose root-wide base is something else is named in a diagnostic and in
 `Metadata.ProjectGuardTargetFrameworks` (one base per scan root; per-project bases would need

@@ -117,11 +117,12 @@ public static class Probe
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net8.0", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net10.0", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net10.0-windows", out _));
-        // netstandard2.0+ resolve the NETStandard.Library reference assemblies (issue #154);
+        // netstandard2.0 resolves the NETStandard.Library reference assemblies (issue #154);
         // netstandard1.x builds compile against per-package reference assemblies this package
-        // does not hold, so they keep the process-wide base.
+        // does not hold, and netstandard2.1 code type-forwards its new surface to netstandard,
+        // so both keep the process-wide base.
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.NetStandard, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.0", out _));
-        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.NetStandard, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.1", out _));
+        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.1", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard1.6", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netcoreapp3.1", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks(null, out _));

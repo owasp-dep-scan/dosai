@@ -9,8 +9,11 @@ namespace Depscan.Tests;
 ///     shadowed the package assemblies the build compiles against: System.Memory's
 ///     <c>MemoryExtensions</c> resolved through a runtime facade and the calls were credited to
 ///     <c>pkg:nuget/System.Runtime</c>, and Microsoft.Bcl.AsyncInterfaces collided with the
-///     runtime's own copy of the type so every call came back unresolved. The tree now binds the
-///     NETStandard.Library reference assemblies from the NuGet cache, exactly as its build does.
+///     runtime's own copy of the type so every call came back unresolved. A netstandard2.0 tree
+///     now binds the NETStandard.Library reference assemblies from the NuGet cache, exactly as
+///     its build does; netstandard2.1 keeps the process-wide base, since its code type-forwards
+///     the 2.1-only surface to netstandard and no 2.1 contract assembly ships in the package or
+///     the SDK.
 ///     Package-dependent cases skip where the machine's cache lacks the package.
 /// </summary>
 public class Issue154NetStandardBindingTests
