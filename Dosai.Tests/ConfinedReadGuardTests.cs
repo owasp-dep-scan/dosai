@@ -55,7 +55,7 @@ public class ConfinedReadGuardTests
         var violations = new List<string>();
         foreach (var sourceFile in Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories))
         {
-            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile);
+            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile).Replace('\\', '/');
             foreach (var line in CommentFreeLines(sourceFile))
             {
                 foreach (var marker in BannedMarkers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
