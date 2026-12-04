@@ -98,15 +98,30 @@ runtime shadows the package assemblies its build compiles against - System.Memor
 through a runtime facade, Microsoft.Bcl.AsyncInterfaces colliding with the runtime's own copy.
 netstandard2.1 keeps the process-wide base: its code type-forwards the 2.1-only surface to
 netstandard, and no 2.1 contract assembly ships in the package or the SDK. netcoreapp,
-netstandard1.x and undetectable targets keep
-the process-wide set with a diagnostic naming that base instead of silence, and a net4x
-project on a tree whose root-wide base is something else is named in a diagnostic and in
-`Metadata.ProjectGuardTargetFrameworks` (one base per scan root; per-project bases would need
-per-project compilations). The mixed-tree note names the cost and the remedy, and the
-unresolved-call message picks it up (issue #146): where a net4x project binds a base its build
-does not use, a call the net4x build makes can come back unresolved or bind an overload the
-net4x build does not call, no restore or build changes that, and scanning the project on its
-own binds its .NET Framework reference assemblies.
+netstandard1.x and undetectable targets keep the process-wide set with a diagnostic naming
+that base instead of silence.
+
+A mixed tree does not bind one base at all: it compiles one Roslyn compilation per
+reference-pack family (issue #146). The files are partitioned by the family of the target each
+file's nearest project builds (`SourceFamilies`), so a net48 project beside a net8.0 one gets
+its own compilation against the .NET Framework reference assemblies while the net8.0 files
+bind the modern packs, and each family's moniker is its own most modern target (the same
+ranking that picks the tree-wide representative). netstandard files are the one bridge between
+families, because a net48 project and a net8.0 project can both reference one netstandard2.0
+library: they analyze with the most modern family present (they already bound its base when
+the tree compiled as one) and their trees also compile into every other family's compilation,
+without being analyzed there, so calls into them bind. A modern project cannot reference a
+net4x one, so no other cross-family bridging exists; netstandard files beside net4x projects
+with no modern family compile with the net4x family, whose base covers the netstandard surface.
+Files whose target classifies to no family (netcoreapp, an unreadable or property-referenced
+target) follow the scan root's representative, exactly as the single compilation resolved them.
+The tree's build-output and restore-cache offers are replayed into every family's reference
+set, so the per-name unification picks the same copies it picked when the tree compiled as one.
+A tree whose files all classify to one family keeps exactly the single compilation it always
+had, with the root-wide reference set and the same tree order, so its output is byte-identical
+to what one compilation produced. A mixed tree's diagnostics name the families, where the
+netstandard files compile, and `Metadata.ProjectGuardTargetFrameworks` still lists every
+project's target.
 
 The tree's own assemblies (build output under the scan root) and the restore output's package
 assemblies join those framework references through `CompilationReferenceSet`, still one reference
@@ -161,8 +176,9 @@ errors alone and never blocks other bindings.
 
 ### Per-project usings in one compilation (issue #110)
 
-A `global using` applies to every tree of a compilation, and the tree is one compilation, so a
-single tree holding the union of every project's usings gave a class library the Web SDK's
+A `global using` applies to every tree of a compilation, and a family's compilation is one
+compilation (a single-family tree's the only one), so a single tree holding the union of every
+project's usings gave a class library the Web SDK's
 `Microsoft.Extensions.Logging`: `ILogger` became CS0104-ambiguous with Serilog's and the library's
 calls stayed `SourceUnresolved` (79 CS0104 errors and 86 lost Serilog calls on
 modular-monolith-with-ddd). Each file now compiles with the usings of its own project:
@@ -346,14 +362,16 @@ member instead of one per mention. The cache is keyed by symbol **reference** th
 the containing-symbol chain), so a hash-keyed table slowed the worker loop, and a strong table
 would pin every symbol - and through constructed generics, per-callsite instantiations - for
 the whole run; weak reference keys cost nothing to drop and still dedup everything, because
-one compilation hands out one instance per source and metadata symbol. The per-file relative
+one compilation hands out one instance per source and metadata symbol (a bridge tree's symbols
+exist in two family compilations, but the cache is keyed by symbol and either instance renders
+the same text). The per-file relative
 path is likewise computed once per file, not per record.
 
 Deep nesting has two limits. All Roslyn operation work runs on a `DedicatedStack` thread (256 MB reserved on 64-bit), and walkers stop descending at a depth budget or when the stack runs low. The call-graph walker's budget follows the stack, so every call of a long fluent chain, head included, reaches the graph. The data-flow and crypto walkers render each visited call's source text and stop at 1,024 levels. Separately, the Roslyn operation factory builds a member's whole operation tree with unguarded recursion, so `OperationDepthGuard` keeps any member nesting deeper than the stack can carry (about 131,000 syntax levels on 64-bit) away from `GetOperation`. That member is skipped and its file is named in `Diagnostics`, instead of the process terminating with no output. Files shorter than the limit cannot exceed it and are never walked for the check.
 
 The graph builder guarantees that every edge endpoint exists as a node. External targets become external nodes when no source declaration exists. Repeated call sites of the same `(source, target, callType, evidence)` pair collapse into one counted edge (`CallSiteCount`) whose argument and evidence annotations are merged. Assembly call graph edge de-duplication includes evidence kind so direct IL, generated-state, delegate-target, and inferred candidate edges are not accidentally collapsed into one classification. Source and assembly call graphs are merged with dictionary-backed node lookups so duplicate node evidence can be combined without repeatedly scanning large node lists.
 
-Source and binary call graph extraction share a small CHA/RTA-style dispatch resolver. For source, it indexes concrete application types, interface implementations, overrides, and instantiated types observed from object creations. Instantiation evidence is **symbol-exact**: the created type's symbol (and, for a constructed generic, its original definition) marks exactly that type instantiated, because every symbol below the scan resolves through the one compilation. The string aliases this replaced also matched any same-named type in another namespace, which promoted unrelated types to RTA rank (`My.Own.Task` marking `System.Threading.Tasks.Task` instantiated). The index is built once per Roslyn compilation (its object-creation scan runs per syntax tree on the worker team and reads the created type with `GetTypeInfo` rather than building an operation tree; that still binds the creation's enclosing statement - for a creation heading a fluent chain, the whole chain, which is super-linear to bind - so creations inside members `OperationDepthGuard` skips are skipped here too. `GetTypeInfo` also knows the created type when the constructor call fails to bind, where the operation form was an `IInvalidOperation`, so `new T(unresolvedArgument)` - routine in unrestored trees - counts as instantiating `T`), buckets concrete types by interface and base-type original definition, and memoizes each (target, receiver) lookup for the per-file walkers. Only virtual invocations get candidates - `base.M()` runs exactly the bound method - and a call site keeps at most 16, instantiated types first. Interface implementations resolve through `FindImplementationForInterfaceMember` with the member as the interface declares it (`ConstructedFrom`): handed a generic method constructed with a call's type arguments, Roslyn throws. For assemblies, it matches known methods against decoded type metadata, base types, implemented interfaces, and instantiated IL types. Inferred virtual and interface edges carry a dispatch confidence tier: `exact` when the static receiver type is sealed or a struct, `rta-candidate` when the implementing type is instantiated in the compilation, or `cha-candidate`.
+Source and binary call graph extraction share a small CHA/RTA-style dispatch resolver. For source, it indexes concrete application types, interface implementations, overrides, and instantiated types observed from object creations. Instantiation evidence is **symbol-exact**: the created type's symbol (and, for a constructed generic, its original definition) marks exactly that type instantiated, because every symbol below the scan resolves through its family's compilation (issue #146; before that, through the one compilation of the whole tree). The string aliases this replaced also matched any same-named type in another namespace, which promoted unrelated types to RTA rank (`My.Own.Task` marking `System.Threading.Tasks.Task` instantiated). The index is built once per Roslyn compilation (its object-creation scan runs per syntax tree on the worker team and reads the created type with `GetTypeInfo` rather than building an operation tree; that still binds the creation's enclosing statement - for a creation heading a fluent chain, the whole chain, which is super-linear to bind - so creations inside members `OperationDepthGuard` skips are skipped here too. `GetTypeInfo` also knows the created type when the constructor call fails to bind, where the operation form was an `IInvalidOperation`, so `new T(unresolvedArgument)` - routine in unrestored trees - counts as instantiating `T`), buckets concrete types by interface and base-type original definition, and memoizes each (target, receiver) lookup for the per-file walkers. Only virtual invocations get candidates - `base.M()` runs exactly the bound method - and a call site keeps at most 16, instantiated types first. Interface implementations resolve through `FindImplementationForInterfaceMember` with the member as the interface declares it (`ConstructedFrom`): handed a generic method constructed with a call's type arguments, Roslyn throws. For assemblies, it matches known methods against decoded type metadata, base types, implemented interfaces, and instantiated IL types. Inferred virtual and interface edges carry a dispatch confidence tier: `exact` when the static receiver type is sealed or a struct, `rta-candidate` when the implementing type is instantiated in the compilation, or `cha-candidate`.
 
 Instantiated-generic IL ids (`Method<args>`) never match a source id exactly because the instantiation rewrites parameter types too, so the merged graph normalizes them onto the source original-definition node keyed by an instantiation-free identity, keeping the original instantiated id in `MethodNode.GenericInstantiation`.
 

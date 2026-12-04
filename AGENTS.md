@@ -353,8 +353,23 @@ dotnet test ./Dosai.sln
   user-supplied `--patterns` regexes, the bounded ReDoS detector, the `dotnet --list-runtimes`
   output parse, and the lookaround splitters that only ever see one identifier or one rendered
   display string.
+- A mixed tree compiles one Roslyn compilation per reference-pack family (issue #146), and a
+  single-family tree keeps exactly the one compilation it always had:
+  `SourceFamilies.PartitionSources` groups the tree's C# and VB files by the family of the
+  target each file's nearest project builds, and `PartitionPlan.IsSingleFamily` is the
+  byte-parity contract - when it holds, the caller builds the same compilation (references and
+  tree order included) as before the partition existed. netstandard files analyze with the most
+  modern family present and also compile into every other family's compilation as bridges
+  (never analyzed twice; a bridge tree's semantic model comes from its home family, which
+  `FrameworkContext.IndexTreesByCompilation` and the pipelines' home maps guarantee by first
+  family in order). Each family resolves its base through `FrameworkReferences.ForFamily(root,
+  moniker)` (same resolution as `ForTree`, pinned to the family's own most modern target), and
+  the tree's build-output and restore-cache offers replay into every family's
+  `CompilationReferenceSet`, so per-name unification picks the same copies it picked when the
+  tree compiled as one. The partition's diagnostics replace the old mixed-tree note.
 - Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
-  (methods, dataflows and crypto all do), never from `typeof(object).Assembly.Location` or
+  (or `ForFamily` for one family of a mixed tree; methods, dataflows and crypto all do), never
+  from `typeof(object).Assembly.Location` or
   `TRUSTED_PLATFORM_ASSEMBLIES` directly: a self-contained single-file Dosai has neither
   (issue #67), and the provider falls back to the bundled runtime's in-memory metadata (names
   embedded at build time by the `EmbedFrameworkAssemblyNames` target) and then to the newest
