@@ -180,7 +180,7 @@ public class Screening
 
         // The net4x project's own overload: its build declares Split(char[]), and the whole-tree
         // scan binds exactly that, not whatever a modern base would pick.
-        var split = Assert.Single((result.MethodCalls ?? []).Where(call => call.TargetId!.Contains(".Split(", StringComparison.Ordinal)));
+        var split = Assert.Single(result.MethodCalls ?? [], call => call.TargetId!.Contains(".Split(", StringComparison.Ordinal));
         Assert.Contains("char[]", split.TargetId, StringComparison.Ordinal);
     }
 
