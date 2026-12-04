@@ -39,7 +39,23 @@ dotnet test ./Dosai.sln
 - Prefer Roslyn `IOperation` over syntax-only analysis when semantic accuracy matters.
 - Parse C# only through `CSharpSourceParser.Parse`. Analyzed source may use a newer language
   version than the referenced compiler's default, and a parse error silently drops the file from
-  every result, so the accepted language version stays a single decision. The parser also
+  every result, so the accepted language version stays a single decision per compilation plan.
+  Roslyn rejects one compilation whose trees carry different language versions, so
+  `SourceFamilies.PartitionSources` makes one plan per target family (plus one for file-based
+  apps and loose top-level-statements snippets) and every tree of a plan parses at one version:
+  the highest over the projects whose files the plan analyzes and the projects bridged into it
+  (`LanguageVersionDetection.OwnVersion` per file; callers parse with
+  `PartitionPlan.ParseVersion`). A tree never parses below its own project's version, because
+  below C# 9 `record` is an identifier and below C# 14 an `extension` block is no declaration, so
+  a lower parse changes the tree's shape and loses the calls into it. A bridged file whose
+  receiving version equals its home tree's reuses that tree, any other is parsed again on the
+  worker team (`SourceFamilies.CompilationTrees`, `CSharpSourceParser.AtLanguageVersion`), and
+  bridged trees are never analyzed there. The app plan binds the modern base of its own target,
+  bridges only the projects its `#:project` directives name, never raises a family's version and
+  takes no Visual Basic. A path can name several tree instances: identify a file by path, never
+  by tree reference, and read the analyzed tree from the file's home compilation
+  (`CSharpHomeByPath`). Under a confinement scope the above-root `Directory.Build` lookup stops
+  at the confined root. The parser also
   enables the `FileBasedProgram` feature so file-based app `#:` directives parse as trivia;
   `#:package` lines surface as dependencies in `GetSourceMethods`, and an exact
   `#:package Id@Version` (or F# `#r "nuget: Id, Version"`) pins its purl through
@@ -353,8 +369,29 @@ dotnet test ./Dosai.sln
   user-supplied `--patterns` regexes, the bounded ReDoS detector, the `dotnet --list-runtimes`
   output parse, and the lookaround splitters that only ever see one identifier or one rendered
   display string.
+- A mixed tree compiles one Roslyn compilation per reference-pack family (issue #146), and a
+  single-family tree keeps exactly the one compilation it always had:
+  `SourceFamilies.PartitionSources` groups the tree's C# and VB files by the family of the
+  target each file's nearest project builds, and `PartitionPlan.IsSingleFamily` is the
+  byte-parity contract - when it holds, the caller builds the same compilation (references and
+  tree order included) as before the partition existed. netstandard files are their own family
+  and analyze against the netstandard reference assemblies (issue #154). A library several
+  families reference also compiles into the other families as a bridge (never analyzed twice):
+  every file bridges into each family its project declares a target of (`net48;net8.0`
+  analyzes modern and bridges into net48), a netstandard project bridges into every family,
+  and a modern-only or net4x-only project is never bridged. A bridge tree's semantic model comes
+  from its home family (`FrameworkContext.IndexTreesByCompilation` reads
+  `SourceCompilations.CSharpHomeByPath`, and the pipelines' home maps decide the analysis).
+  Every family's compilation has the same name, so no output carries a family moniker. A
+  family compiles against its own projects' build output and restore assets only
+  (`PartitionPlan.Offers`/`OffersProject`, `NuGetRestoreCache.GetReferenceOffersByProject`).
+  Dispatch candidates for a call in a bridged file are merged across the families it bridges
+  into (`SourceIndex.LookupAcross`), so keep new dispatch inference behind the index. Each family resolves its base through
+  `FrameworkReferences.ForFamily(root, moniker)` (same resolution as `ForTree`, pinned to the
+  family's own most modern target). The partition's diagnostics replace the old mixed-tree note.
 - Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
-  (methods, dataflows and crypto all do), never from `typeof(object).Assembly.Location` or
+  (or `ForFamily` for one family of a mixed tree; methods, dataflows and crypto all do), never
+  from `typeof(object).Assembly.Location` or
   `TRUSTED_PLATFORM_ASSEMBLIES` directly: a self-contained single-file Dosai has neither
   (issue #67), and the provider falls back to the bundled runtime's in-memory metadata (names
   embedded at build time by the `EmbedFrameworkAssemblyNames` target) and then to the newest

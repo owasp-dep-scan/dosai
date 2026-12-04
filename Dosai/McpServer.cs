@@ -149,10 +149,13 @@ public static class McpServer
         // long-lived process; a tree restored, built or edited between two calls must be seen
         // fresh, exactly as a new CLI process would see it.
         TargetFrameworkDetection.ResetCaches();
+        LanguageVersionDetection.ResetCache();
+        SafeFileRead.ResetInventory();
         GlobalUsings.ResetCache();
         MsBuildImports.ResetCache();
         FrameworkReferences.ResetTreeCache();
         TreeFrameworks.ResetCache();
+        NuGetRestoreCache.ResetCache();
         // One scope per tool call: every analysis the tool runs reports the call's own failures.
         using var readFailures = SafeFileRead.BeginReadFailureScope();
         var arguments = GetProperty(parameters.Value, "arguments") ?? default;

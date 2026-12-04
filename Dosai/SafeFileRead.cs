@@ -591,6 +591,7 @@ internal static partial class SafeFileRead
         // An iterator body, so the visited-directory and reported-message sets are rebuilt on
         // every enumeration; captured state would make a second pass over the same enumerable
         // return nothing.
+        NoteWalk(root);
         var reported = new HashSet<string>(StringComparer.Ordinal);
         var report = reportDiagnostic ?? ReportToStandardError;
         // One report per distinct message: a hostile directory is a single fact, and several
@@ -601,6 +602,192 @@ internal static partial class SafeFileRead
         }, new HashSet<string>(PathComparer), depth: 0))
         {
             yield return file;
+        }
+    }
+
+    /// <summary>
+    ///     <see cref="EnumerateAllFilesSafe" /> with the walk remembered for the run: the first
+    ///     caller of a (root, pattern) pair lists the tree, and every later caller of the same
+    ///     pair reads that frozen list. A methods run used to walk the scan root once per reader
+    ///     per pattern - 46 walks of a two-file app whose neighbor is a node_modules of a thousand
+    ///     packages (issue #152) - and every walk paid the full directory listing again. The
+    ///     frozen list is immutable, so callers that held the result of their own
+    ///     <c>ToList()</c> keep working, and callers that iterated lazily now see one
+    ///     materialization instead. The cache lives for the running command: the MCP server
+    ///     clears it between tool calls (<see cref="ResetInventory" />), exactly like the other
+    ///     per-root caches.
+    /// </summary>
+    public static IReadOnlyList<string> EnumerateTreeFiles(string root, string searchPattern = "*.*", Action<string>? reportDiagnostic = null)
+    {
+        string fullRoot;
+        try
+        {
+            fullRoot = Path.GetFullPath(root);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return EnumerateAllFilesSafe(root, searchPattern, reportDiagnostic).ToList();
+        }
+
+        // "tree" and "tree/" are one root: readers that trim the separator and readers that
+        // keep it must share one walk.
+        fullRoot = Path.TrimEndingDirectorySeparator(fullRoot);
+        var key = (fullRoot, searchPattern);
+        lock (InventoryLock)
+        {
+            if (InventoryByRootAndPattern.TryGetValue(key, out var cached))
+            {
+                // The later caller's diagnostics channel sees what its own walk would have
+                // reported: the messages the walk produced are replayed to it, so a slice
+                // that names its unreadable directories keeps naming them (review of issue
+                // #152).
+                cached.Replay(reportDiagnostic);
+                return cached;
+            }
+        }
+
+        // Computed outside the lock, so two commands (or two worker threads) do not serialize
+        // their walks behind one another; a rare duplicate walk inserts the winner and both
+        // callers see the same answer. The messages the walk reports are remembered beside the
+        // list, for the replays above.
+        var reported = new List<string>();
+        var excludedBefore = DebugLog.ExcludedTotals;
+        var walked = EnumerateAllFilesSafe(root, searchPattern, message =>
+        {
+            reported.Add(message);
+            reportDiagnostic?.Invoke(message);
+        }).ToList();
+        var excludedAfter = DebugLog.ExcludedTotals;
+        var remembered = new RememberedWalk(walked, reported, excludedAfter.Directories - excludedBefore.Directories, excludedAfter.Files - excludedBefore.Files);
+        lock (InventoryLock)
+        {
+            InventoryByRootAndPattern.TryAdd(key, remembered);
+            return InventoryByRootAndPattern[key];
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> WalkCounts = new(PathComparer);
+
+    private static void NoteWalk(string root)
+    {
+        try
+        {
+            WalkCounts.AddOrUpdate(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), 1, (_, count) => count + 1);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+        }
+    }
+
+    /// <summary>How many times the tree below <paramref name="root" /> was listed in this process; the tests that pin the walks-per-command count read it.</summary>
+    internal static int WalkCountFor(string root) =>
+        WalkCounts.TryGetValue(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), out var count) ? count : 0;
+
+    /// <summary>The frozen list of one walk, with the messages it reported, replayed to every later caller of the same (root, pattern) pair.</summary>
+    private sealed class RememberedWalk(List<string> files, List<string> reported, long excludedDirectories, long excludedFiles) : IReadOnlyList<string>
+    {
+        private readonly List<string> _files = files;
+        private readonly List<string> _reported = reported;
+        private readonly long _excludedDirectories = excludedDirectories;
+        private readonly long _excludedFiles = excludedFiles;
+
+        public int Count => _files.Count;
+        public string this[int index] => _files[index];
+
+        public IEnumerator<string> GetEnumerator() => _files.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        internal void Replay(Action<string>? reportDiagnostic)
+        {
+            // The caller's --debug discovery line reports what --exclude removed from the list
+            // it reads, so a later reader of the remembered walk sees the same counts the walk
+            // had.
+            DebugLog.NoteExcluded(_excludedDirectories, _excludedFiles);
+            if (reportDiagnostic is null)
+            {
+                return;
+            }
+
+            foreach (var message in _reported)
+            {
+                reportDiagnostic(message);
+            }
+        }
+    }
+
+    private static readonly Lock InventoryLock = new();
+    private static readonly Dictionary<(string Root, string Pattern), RememberedWalk> InventoryByRootAndPattern = new(new InventoryKeyEqualityComparer());
+
+    /// <summary>Forgets every remembered walk. The MCP server calls it per tool call; a long-lived process must see a tree its user has since changed.</summary>
+    internal static void ResetInventory()
+    {
+        lock (InventoryLock)
+        {
+            InventoryByRootAndPattern.Clear();
+            OutsideRootMemos.Clear();
+        }
+    }
+
+    private static readonly AsyncLocal<int> InventoryScopeDepth = new();
+
+    /// <summary>
+    ///     Marks one analysis entry point. The outermost scope of a call chain forgets the
+    ///     remembered walks, like <see cref="ResetInventory" />; an entry point nested inside
+    ///     another (crypto runs the methods and data-flow analyses of the same tree, each on a
+    ///     dedicated thread that inherits the caller's execution context) keeps them, so the
+    ///     tree is listed once per command instead of once per nested analysis (issue #152).
+    ///     The depth is per call chain, not process-wide: two unrelated analyses running side
+    ///     by side each reset at their own start, as they did before.
+    /// </summary>
+    internal static IDisposable BeginInventoryScope()
+    {
+        var previous = InventoryScopeDepth.Value;
+        if (previous == 0)
+        {
+            ResetInventory();
+        }
+        InventoryScopeDepth.Value = previous + 1;
+        return new InventoryScope(previous);
+    }
+
+    private sealed class InventoryScope(int previousDepth) : IDisposable
+    {
+        public void Dispose() => InventoryScopeDepth.Value = previousDepth;
+    }
+
+    private static readonly Dictionary<string, OutsideRootMemo> OutsideRootMemos = new(PathComparer);
+
+    /// <summary>
+    ///     The <see cref="OutsideRootMemo" /> of one root, shared by every discovery pass of the
+    ///     running command and cleared with the remembered walks. Each pass used to build its
+    ///     own, so no answer was ever asked twice from the same memo.
+    /// </summary>
+    internal static OutsideRootMemo OutsideRootMemoFor(string root)
+    {
+        var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        lock (InventoryLock)
+        {
+            if (!OutsideRootMemos.TryGetValue(key, out var memo))
+            {
+                memo = new OutsideRootMemo(key);
+                OutsideRootMemos[key] = memo;
+            }
+            return memo;
+        }
+    }
+
+    /// <summary>The root compares the way the file system decides path equality; the pattern compares ordinally (callers pass literals).</summary>
+    private sealed class InventoryKeyEqualityComparer : IEqualityComparer<(string Root, string Pattern)>
+    {
+        public bool Equals((string Root, string Pattern) left, (string Root, string Pattern) right) =>
+            string.Equals(left.Pattern, right.Pattern, StringComparison.Ordinal) && string.Equals(left.Root, right.Root, PathComparison);
+
+        public int GetHashCode((string Root, string Pattern) key)
+        {
+            unchecked
+            {
+                return (PathComparer.GetHashCode(key.Root) * 397) ^ StringComparer.Ordinal.GetHashCode(key.Pattern);
+            }
         }
     }
 
@@ -773,6 +960,38 @@ internal static partial class SafeFileRead
     }
 
     /// <summary>
+    ///     Discovery-filter answers of <see cref="IsOutsideRootPhysically" /> for one root,
+    ///     remembered by path: one methods run asked the same assembly three times (once per
+    ///     discovery pass), and each answer resolved every path component down from the file
+    ///     system root, which on a built tree was a third of the discovery time (issue #150).
+    ///     The open itself proves the handle per read, so a link swapped after the answer was
+    ///     remembered is still refused at the read; this memo only spares the walk's own
+    ///     filtering. The confinement walk never uses it - its check decides where the walk
+    ///     may descend, so it must look at the directory as it is now.
+    /// </summary>
+    internal sealed class OutsideRootMemo(string root)
+    {
+        private readonly string? _physicalRoot = TryResolvePhysicalPath(root);
+        private readonly Dictionary<string, bool> _answers = new(PathComparer);
+        private readonly Lock _lock = new();
+
+        public bool IsOutside(string path)
+        {
+            lock (_lock)
+            {
+                if (_answers.TryGetValue(path, out var cached))
+                {
+                    return cached;
+                }
+
+                var answer = IsOutsideRootPhysically(path, root, _physicalRoot);
+                _answers[path] = answer;
+                return answer;
+            }
+        }
+    }
+
+    /// <summary>
     ///     Fully resolved form of <paramref name="path" />: every existing component is
     ///     substituted with its final link target, walking down from the path root, and
     ///     components past the first missing one are kept as written - they cannot be links yet,
@@ -936,6 +1155,16 @@ internal static partial class SafeFileRead
         }
         foreach (var subdirectory in subdirectories)
         {
+            // A directory named node_modules below the root is an npm package store, which no
+            // tree reader reads as the tree's own (issue #153). It is pruned here, before the
+            // visited set: a workspace link (node_modules/api -> ../packages/api) listed first
+            // would otherwise mark the tree's own project visited and hide it, and every walk
+            // would list a store of thousands of packages only for the readers to drop them
+            // (issue #152). The root itself may be one.
+            if (subdirectory.Name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             // An excluded directory is pruned, not filtered: nothing beneath it is read.
             if (PathExclusions.IsExcluded(subdirectory.FullName, isDirectory: true))
             {
@@ -981,11 +1210,23 @@ internal static partial class SafeFileRead
 ///     <see cref="File.OpenHandle" />, so reads go through <see cref="RandomAccess" /> at the
 ///     stream's position. Every read fills across short reads and stops at the stat size.
 /// </summary>
+/// <remarks>
+///     Reads are served through one internal buffer, refilled at the stream's position: a
+///     <see cref="System.Reflection.PortableExecutable.PEReader" /> reads PE headers a field at
+///     a time and seeks back between passes, and every small read was a system call of its own,
+///     which on a built tree was most of the wall-clock regression of issue #147 (issue #150).
+///     A seek inside the buffered range moves the position only; the descriptor is positioned
+///     when the next refill or raw read needs it.
+/// </remarks>
 internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
 {
+    private const int BufferSize = 4096;
     private readonly long _length = GetLengthOrRefuse(handle);
     private long _position;
     private bool _disposed;
+    private byte[]? _buffer;
+    private long _bufferStart;
+    private int _bufferCount;
 
     public SafeFileHandle Handle => handle;
 
@@ -1037,21 +1278,7 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
     public override int Read(byte[] buffer, int offset, int count)
     {
         ValidateBuffer(buffer, offset, count);
-        var total = 0;
-        while (total < count && _position < _length)
-        {
-            // A read() can return fewer bytes than asked (a signal landing mid-transfer
-            // does that without EINTR, and busy parallel runs make it observable); callers
-            // like ZipArchive's end-of-file scan rely on full reads, so fill before returning.
-            var read = ReadAtPosition(buffer.AsSpan(offset + total, count - total));
-            if (read <= 0)
-            {
-                break;
-            }
-            _position += read;
-            total += read;
-        }
-        return total;
+        return Read(buffer.AsSpan(offset, count));
     }
 
     public override int Read(Span<byte> buffer)
@@ -1059,13 +1286,37 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         var total = 0;
         while (total < buffer.Length && _position < _length)
         {
-            var read = ReadAtPosition(buffer[total..]);
-            if (read <= 0)
+            // A request at least as large as the buffer reads straight from the descriptor:
+            // buffering it first would copy through a 4 KiB window and pay one system call per
+            // window for the multi-megabyte metadata reads (review of issue #150). The buffered
+            // range is gone either way, because the descriptor moved past it.
+            if (buffer.Length - total >= BufferSize)
+            {
+                _bufferCount = 0;
+                var read = ReadAtPosition(buffer[total..]);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                _position += read;
+                total += read;
+                continue;
+            }
+
+            if (!EnsureBuffered())
             {
                 break;
             }
-            _position += read;
-            total += read;
+
+            // A read() can return fewer bytes than asked (a signal landing mid-transfer
+            // does that without EINTR, and busy parallel runs make it observable); callers
+            // like ZipArchive's end-of-file scan rely on full reads, so the buffer serves
+            // what it holds and the loop keeps filling before returning.
+            var available = (int)Math.Min((long)buffer.Length - total, _bufferStart + _bufferCount - _position);
+            _buffer!.AsSpan((int)(_position - _bufferStart), available).CopyTo(buffer[total..]);
+            _position += available;
+            total += available;
         }
         return total;
     }
@@ -1092,11 +1343,39 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         {
             throw new IOException("seek before the start of the file");
         }
-        _position = OperatingSystem.IsWindows() ? target : SafeFileRead.Native.SeekDescriptor(handle, target);
+
+        // Inside the buffered range the descriptor needs no positioning; the next refill
+        // positions it when the read leaves the range.
+        _position = target;
         return _position;
     }
 
-    /// <summary>One read at the stream's position, capped at the stat size.</summary>
+    /// <summary>
+    ///     Whether the stream's position is covered by the buffer, refilling it there when it
+    ///     is not. The refill reads the descriptor at the position, which positions it (an
+    ///     explicit offset on Windows, an <c>lseek</c> before the read on Unix), so a seek that
+    ///     only moved the stream's position is safe.
+    /// </summary>
+    private bool EnsureBuffered()
+    {
+        if (_position >= _bufferStart && _position < _bufferStart + _bufferCount)
+        {
+            return true;
+        }
+
+        var remaining = _length - _position;
+        if (remaining <= 0)
+        {
+            return false;
+        }
+
+        _buffer ??= new byte[BufferSize];
+        _bufferStart = _position;
+        _bufferCount = ReadAtPosition(_buffer.AsSpan(0, (int)Math.Min(BufferSize, remaining)));
+        return _bufferCount > 0;
+    }
+
+    /// <summary>One descriptor read at the stream's position, capped at the stat size.</summary>
     private int ReadAtPosition(Span<byte> buffer)
     {
         var remaining = _length - _position;
@@ -1104,9 +1383,16 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         {
             buffer = buffer[..(int)remaining];
         }
-        return OperatingSystem.IsWindows()
-            ? RandomAccess.Read(handle, buffer, _position)
-            : SafeFileRead.Native.ReadFromDescriptor(handle, buffer);
+        if (OperatingSystem.IsWindows())
+        {
+            return RandomAccess.Read(handle, buffer, _position);
+        }
+
+        // The descriptor's own position is whatever the last refill or raw read left it at, so
+        // every descriptor read positions first; inside one buffered refill that is one lseek
+        // per 4 KiB instead of one per field.
+        SafeFileRead.Native.SeekDescriptor(handle, _position);
+        return SafeFileRead.Native.ReadFromDescriptor(handle, buffer);
     }
 
     public override void Flush() { }

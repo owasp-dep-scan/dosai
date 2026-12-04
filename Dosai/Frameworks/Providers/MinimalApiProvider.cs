@@ -235,7 +235,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
             return false;
         }
 
-        if (ctx.CSharp?.GetSemanticModel(invocation.SyntaxTree).GetSymbolInfo(invocation).Symbol is IMethodSymbol bound)
+        if (ctx.GetSemanticModel(invocation.SyntaxTree)?.GetSymbolInfo(invocation).Symbol is IMethodSymbol bound)
         {
             return bound.ContainingType?.Name is not ("MapExtensions" or "IMapper" or "Mapper") &&
                    !bound.Parameters.Any(parameter => parameter.Type.ToDisplayString().Contains("IApplicationBuilder", StringComparison.Ordinal));
@@ -460,7 +460,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
                 continue;
             }
 
-            var symbolInfo = ctx.CSharp.GetSemanticModel(invocation.SyntaxTree).GetSymbolInfo(argument.Expression);
+            var symbolInfo = ctx.GetSemanticModel(invocation.SyntaxTree)!.GetSymbolInfo(argument.Expression);
             // When the Map* overloads come from an unresolved framework reference, the method-group
             // conversion cannot complete and Symbol comes back null; the candidate set still names
             // the group's methods, so fall back to the unique candidate with this handler's name.
@@ -507,7 +507,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
     ///     even when the Map* overload does not (unresolved framework references).
     /// </summary>
     private static IMethodSymbol? LambdaSymbol(FrameworkContext ctx, LambdaExpressionSyntax lambda) =>
-        ctx.CSharp?.GetSemanticModel(lambda.SyntaxTree).GetSymbolInfo(lambda).Symbol as IMethodSymbol is { MethodKind: MethodKind.AnonymousFunction } symbol ? symbol : null;
+        ctx.GetSemanticModel(lambda.SyntaxTree)?.GetSymbolInfo(lambda).Symbol as IMethodSymbol is { MethodKind: MethodKind.AnonymousFunction } symbol ? symbol : null;
 
     /// <summary>
     ///     The handler argument of a Map* call: a lambda's attributes, or a method group's symbol
@@ -525,7 +525,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
                     return (LambdaSymbol(ctx, simple), ProviderHelpers.AttributesOf(simple.AttributeLists).ToList());
                 case IdentifierNameSyntax or MemberAccessExpressionSyntax when ctx.CSharp is not null:
                 {
-                    var symbolInfo = ctx.CSharp.GetSemanticModel(invocation.SyntaxTree).GetSymbolInfo(argument.Expression);
+                    var symbolInfo = ctx.GetSemanticModel(invocation.SyntaxTree)!.GetSymbolInfo(argument.Expression);
                     var name = argument.Expression is IdentifierNameSyntax identifier ? identifier.Identifier.Text : ((MemberAccessExpressionSyntax)argument.Expression).Name.Identifier.Text;
                     var method = symbolInfo.Symbol as IMethodSymbol ??
                                  symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().Where(candidate => candidate.Name == name).GroupBy(candidate => candidate.ToDisplayString()).Select(group => group.First()).FirstOrDefault();

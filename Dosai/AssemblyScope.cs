@@ -132,9 +132,16 @@ internal static class AssemblyScope
         // Discovery is best-effort: unreadable or over-long subtrees are skipped and reported,
         // and the scan continues with the readable remainder.
         var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
-        var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
-        foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path, "*.*", diagnostics))
+        var outsideRoot = SafeFileRead.OutsideRootMemoFor(path);
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(path, "*.*", diagnostics))
         {
+            if (PathSegments.IsUnderNodeModules(path, file))
+            {
+                // An npm package's assemblies and sources are not the tree's own build output
+                // (issue #153); nswag ships both.
+                continue;
+            }
+
             var extension = Path.GetExtension(file);
             if (IsSupportedSourceExtension(extension))
             {
@@ -152,7 +159,7 @@ internal static class AssemblyScope
             // (Dosai.GetSourceMethods), and the IL passes share this enumeration, so it is
             // refused here for the inventory, the call graph and the data-flow pass alike.
             // The refusal names the tree's own path, never the resolved outside location.
-            if (SafeFileRead.IsOutsideRootPhysically(file, path, physicalRoot))
+            if (outsideRoot.IsOutside(file))
             {
                 if (reportedOutside.Add(file))
                 {

@@ -83,19 +83,79 @@ scan root so it is deterministic across the run.
 A net4x tree reads the .NET Framework reference assemblies from the NuGet cache (issue #127):
 restore auto-fetches `microsoft.netframework.referenceassemblies.<tfm>`, and the exact package
 (highest version, layout `build/.NETFramework/v<Major.Minor[.Patch]>/` plus its `Facades/`, no
-cross-TFM substitution; a lower package version serves when the highest lacks the target's folder) owns the whole set the way a base reference pack owns the corlib, only
+a lower package version serves when the highest lacks the target's folder) owns the whole set the way a base reference pack owns the corlib, only
 stronger: mscorlib is the corlib, the process-wide runtime set fills nothing beside it, and the
 modern shared frameworks the tree declares (WindowsDesktop via `UseWindowsForms`) are not layered
 either, because the net4x pack already carries their types and the skip is reported. The net461 to net471 packs ship no
 `Facades/netstandard.dll`, so the SDK's `Microsoft.NET.Build.Extensions` netstandard facades
 (or, without an SDK, the process-wide `netstandard` facade for that name alone) are added with a
-diagnostic, and a call into a netstandard2.0 library binds. Without the
-package the tree degrades to the process-wide set under a diagnostic naming the package and the
-runtime base actually used. netstandard, netcoreapp and undetectable targets keep the
-process-wide set too, now with a diagnostic naming that base instead of silence, and a net4x
-project on a tree whose root-wide base is something else is named in a diagnostic and in
-`Metadata.ProjectGuardTargetFrameworks` (one base per scan root; per-project bases would need
-per-project compilations).
+diagnostic, and a call into a netstandard2.0 library binds. When the exact
+package is not cached, the nearest cached net4x package stands in (the lowest version above the
+target, so net462 serves net452, else the highest below it) and the diagnostic names both the
+missing package and the substitute. With no net4x package at all, a net4x family of a mixed tree
+binds the base of the tree's representative target, and a single-family net4x tree degrades to
+the process-wide set; either way the diagnostic names the package and the base actually used. In a
+mixed tree, a family's shared-framework notes (the "was not layered" lines) consider only the
+projects that declare a target of that family. For the modern family, a netcoreapp target counts (a library that targets `netstandard2.0;netcoreapp3.1` keeps its ASP.NET Core `FrameworkReference` on the netcoreapp arm), and so does every netstandard, netcoreapp or modern project reached through `<ProjectReference>` items from a project of the family (`FrameworkReferences.ModernEvidenceProjects`: items read through `MsBuildImports`, inside the scan root, a visited set for cycles); a net4x project never joins that way. A netstandard2.0 tree reads the netstandard reference assemblies
+the same way (issue #154): the NETStandard.Library package's `build/netstandard2.0/ref/` set
+(highest version) owns the whole set, because binding a netstandard library against a modern
+runtime shadows the package assemblies its build compiles against - System.Memory resolved
+through a runtime facade, Microsoft.Bcl.AsyncInterfaces colliding with the runtime's own copy.
+netstandard1.x binds the same 2.0 set (a 1.x library's surface fits within it, and a restored
+package assembly then wins over a runtime assembly of the same name). netstandard2.1 binds its
+own 2.1 contract set from the NETStandard.Library.Ref package (the NuGet cache, else the .NET
+`packs` folder, layout `ref/netstandard2.1/`), because the 2.0 set lacks the types 2.1 code uses
+(`IAsyncEnumerable<T>` and friends). netcoreapp and undetectable targets keep the process-wide set
+with a diagnostic naming that base instead of silence. Without the NETStandard.Library package, or
+the NETStandard.Library.Ref package for 2.1, a netstandard tree degrades to the process-wide set
+under a diagnostic.
+
+One consequence of the netstandard base to know about: an unrestored netstandard2.0 tree (no
+`project.assets.json`, no build output) no longer gets the bindings the modern process-wide base
+used to give for packages the project merely names. A `System.Text.Json` or `System.Memory`
+call that bound through the runtime now stays `Unresolved:` with no package purl, because the
+netstandard contract set carries neither and nothing was restored to supply them; the
+"Semantic binding failed" diagnostic counts the sites. Restoring the tree (`dotnet restore`)
+restores the bindings, and they then carry the package purls.
+
+A mixed tree does not bind one base at all: it compiles one Roslyn compilation per
+reference-pack family (issue #146). The files are partitioned by the family of the target each
+file's nearest project builds (`SourceFamilies`), so a net48 project beside a net8.0 one gets
+its own compilation against the .NET Framework reference assemblies while the net8.0 files
+bind the modern packs, and each family's moniker is its own most modern target (the same
+ranking that picks the tree-wide representative). netstandard files are their own family and
+analyze against the netstandard reference assemblies, the base their own build binds (issue
+#154), not the modern pack of an app beside them. A library several families can reference is
+bridged: its trees also compile into the other families' compilations, without being analyzed
+there, so calls into them bind. Which families those are comes from the targets its project
+declares, not from its representative alone: a netstandard project bridges into every other
+family, and a project that declares `net48;net8.0` (representative net8.0, so analyzed with the
+modern packs) also compiles into the net48 family that a net48 project referencing it needs. A
+modern-only or net4x-only project is never bridged, since a modern project cannot reference a
+net4x one. Files whose target classifies to no family (netcoreapp, an unreadable or
+property-referenced target) follow the scan root's representative, exactly as the single
+compilation resolved them. A family compiles against the build output and the
+`project.assets.json` package assemblies of its own projects only (`NuGetRestoreCache.
+GetReferenceOffersByProject`, `PartitionPlan.Offers`/`OffersProject`), plus any assembly that
+sits under no project: the net8.0 build of a package that a modern project restores must not
+stand in for the netstandard2.0 build of a library, and two families on two versions of a
+package each keep theirs. The binding-union note is written per family for that family's
+projects and reported once. Every family's compilation carries the same assembly name
+(`Dosai.SourceAnalysis.CSharp`, and the equivalent for data flow and crypto), so the assembly
+and module on a record do not depend on which family analyzed or bridged the file. Call sites
+in a bridged file also look for implementers in the families it is bridged into
+(`SourceIndex.LookupAcross`: the target and receiver are carried into each sibling index by
+source declaration, as the trees are shared, or by metadata name), so a netstandard interface
+implemented in a net48 and a net8.0 project reaches both. On a mixed tree a call that fails
+overload resolution against methods that exist (a bridged signature needing a package no
+restore output supplies) is kept as a `SourceUnresolved` site rather than dropped, and the
+family note says to restore. Framework providers see every family's compilation, and a tree's
+semantic model comes from the family that analyzes it (`SourceCompilations.CSharpHomeByPath`).
+A tree whose files all classify to one family keeps exactly the single compilation it always
+had, with the root-wide reference set and the same tree order, so its output is byte-identical
+to what one compilation produced. A mixed tree's diagnostics name the families, where the
+bridged files compile, and `Metadata.ProjectGuardTargetFrameworks` still lists every
+project's target.
 
 The tree's own assemblies (build output under the scan root) and the restore output's package
 assemblies join those framework references through `CompilationReferenceSet`, still one reference
@@ -150,8 +210,9 @@ errors alone and never blocks other bindings.
 
 ### Per-project usings in one compilation (issue #110)
 
-A `global using` applies to every tree of a compilation, and the tree is one compilation, so a
-single tree holding the union of every project's usings gave a class library the Web SDK's
+A `global using` applies to every tree of a compilation, and a family's compilation is one
+compilation (a single-family tree's the only one), so a single tree holding the union of every
+project's usings gave a class library the Web SDK's
 `Microsoft.Extensions.Logging`: `ILogger` became CS0104-ambiguous with Serilog's and the library's
 calls stayed `SourceUnresolved` (79 CS0104 errors and 86 lost Serilog calls on
 modular-monolith-with-ddd). Each file now compiles with the usings of its own project:
@@ -202,8 +263,11 @@ Dosai now creates per-language compilations from all source files in the inspect
 - C#: `CSharpCompilation.Create("Dosai.SourceAnalysis.CSharp", ...)`
 - VB.NET: `VisualBasicCompilation.Create("Dosai.SourceAnalysis.VisualBasic", ...)`
 
-All C# parsing goes through one helper (`CSharpSourceParser`), which parses with
-`LanguageVersion.Preview` - the widest grammar the referenced compiler accepts - plus the
+All C# parsing goes through one helper (`CSharpSourceParser`), which parses at the language
+version the analyzed project builds with - its `<LangVersion>` when set (read through the
+project's imports and the nearest `Directory.Build.props`/`targets`), else the target
+framework's documented default (net8.0 builds C# 12, netstandard2.0 C# 7.3, net4x C# 7.3; see
+`LanguageVersionDetection`) - plus the
 `FileBasedProgram` parser feature, so the `#:` directives of file-based apps
 (`dotnet run app.cs`) parse as trivia instead of reporting CS9298 on every directive line.
 The parse options also define the preprocessor symbols of the file's target framework (see the
@@ -218,9 +282,63 @@ compiler Dosai references, and source that fails to parse disappears from the in
 graph, and data-flow results without an error. C# 15 syntax - union declarations, `closed`
 hierarchies, extension indexers, collection expression arguments, labeled `break`/`continue`,
 the `unsafe(...)`/pointer-relaxation shapes, and the `safe` modifier on extern members and
-explicit-layout fields - is the current example; the Roslyn 5.9.0 line parses them only under
-`Preview`, because its `Default` is still C# 14. Preview only widens the accepted grammar; it
-does not change the meaning of source that already parsed.
+explicit-layout fields - is the current example; the Roslyn 5.9.0 line parses it only under
+`Preview`, because it names no CSharp15 value. A target whose default the compiler cannot name
+(net11.0's C# 15) therefore parses at `Preview`, and so does a tree where no project names a
+version. Parsing newer than the project builds with is not a pure widening: a construct that
+binds differently under the newer rules binds the newer way, which is why the per-target default
+matters (issue #149: a net8.0 project parsed at C# 14 bound `names.Reverse()` to the span
+extension and read a `field` identifier in an accessor as the synthesized backing field). One
+compilation cannot hold two language versions, so the trees of a compilation parse at one
+version, chosen per compilation plan (see "Per-version compilations" below). A diagnostic names
+the projects that build lower than the version their plan parses at.
+
+### Per-version compilations
+
+`SourceFamilies.PartitionSources` makes one compilation plan per target family, as it did before
+language versions mattered, plus at most one plan for file-based apps. Every tree of a family's
+plan parses at one language version: the highest over the projects whose files the plan analyzes
+and the projects whose files are bridged into it (`LanguageVersionDetection.OwnVersion` gives each
+file's own project version; the callers parse with `PartitionPlan.ParseVersion`). A net8.0 project
+(C# 12) beside a net10.0 one (C# 14) in the modern family therefore both parse at C# 14, and a
+net48 project (C# 7.3) that references a netstandard2.0 library built at C# 14 sits in a family
+that parses at C# 14. The rule that matters is that a tree never parses below its own project's
+version: below C# 9 `record` is an identifier and below C# 14 an `extension(...)` block is no
+declaration, so a lower parse changes the shape of the tree, moves later declarations out of
+their namespace and loses every call into the library.
+
+A bridged file (a library that several families reference, see the family section above) whose
+receiving plan parses at the version of its home tree reuses that tree. Any other is parsed
+again at the receiving version (`CSharpSourceParser.AtLanguageVersion`, from the tree's own text,
+so file-local usings and reference-source trimming carry over), on the worker team
+(`SourceFamilies.CompilationTrees`, results by index) and once per version. The analyzed tree of
+a file is the one in its home compilation (`CSharpHomeByPath`); other copies share its path,
+which is the identity the framework context (`FrameworkContext.CSharpTrees`) and the dispatch
+lookup across compilations (`SourceIndex.LookupAcross`, mapping a declaration by path and span)
+use. A tree of one family keeps its single compilation, byte-identical to before.
+
+A file-based app, and a loose `.cs` file with top-level statements even without `#!` or `#:`
+lines (documentation snippets, test inputs), is built on its own and no project references it.
+These files form one plan of their own in the modern family, bound against the modern base of
+their `#:property TargetFramework` or else the SDK's own target (as `GlobalUsings` treats them),
+with that target's preprocessor symbols, at their own language version (preview, C# 15, unless
+`#:property LangVersion` says otherwise). The projects an app names with `#:project`, and only
+those, are bridged into the plan (the plan's version is then at least the project's). The plan
+never raises a family's version, nothing of it is bridged elsewhere, and Visual Basic files never
+join it. A loose file without top-level statements is no entry point and follows the family of
+the root. The note on a plan says which version it parses at and names the projects that build
+lower; there is no note when every file of a plan already builds at its version.
+
+Known limitation: inside one family the lower-version projects parse at the family's version, so
+a construct that binds differently under the newer rules (a `field` identifier in an accessor, an
+array's `Reverse()` where the span extension applies) binds the newer way in them. Exact
+per-project versions would need one binding-only compilation per version, passed to the others as
+`CompilationReference`s so that no compilation holds two versions; that is future work.
+
+The `Directory.Build.props`/`targets` lookup above the scan root (a scan of one project
+directory builds with the repository's files) stops at the confined root while a confinement
+scope is active, as the MCP server's `--mcp-root` sets one: a directory above it is neither
+probed nor named, and cannot change a version.
 
 File-based apps are analyzed like any other C# file: the `#:` directives become trivia, the
 top-level statements report the compiler-synthesized `<Main>$` entry point, and a `#:package
@@ -283,7 +401,7 @@ When enumerating source files from a directory, Dosai excludes `bin` and `obj` d
 
 Members declared in a C# 14+ `extension` block are contained in a compiler-synthesized nested type whose metadata name is empty, so the inventory, the method-call records, and the call graph all walk outward to the nearest named type and attribute them to the enclosing static class. Extension indexer accessors are not declared members of the inventory (indexers are absent from `Methods[]` and `Properties[]` in source mode generally), so their call graph node is created from the use site; the outward walk is what keeps its class name populated.
 
-All recursive discovery enumerations (sources, assemblies, framework files, metadata references) share `SafeFileRead.EnumerateAllFilesSafe`: a lazy per-directory recursive walker that skips an unreadable or over-long subtree, keeps enumerating its siblings, and reports the skip through the caller's diagnostics channel where one exists (`Diagnostics[]` for the metadata reference sweep and assembly discovery) or a stderr warning otherwise. Warnings never go to stdout, which the MCP server reserves for its JSON-RPC stream, and repeats of the same message are suppressed. Symbolic links and junctions are followed, because linked source and dependency directories are a normal repository layout; a link that re-enters an already visited directory is skipped, so cycles terminate, and a depth ceiling bounds pathological nesting. Enumeration stays lazy so callers filter as they stream, and each analysis makes one pass per tree rather than one per requested extension.
+All recursive discovery enumerations (sources, assemblies, framework files, metadata references) share `SafeFileRead.EnumerateAllFilesSafe`: a lazy per-directory recursive walker that skips an unreadable or over-long subtree, keeps enumerating its siblings, and reports the skip through the caller's diagnostics channel where one exists (`Diagnostics[]` for the metadata reference sweep and assembly discovery) or a stderr warning otherwise. Warnings never go to stdout, which the MCP server reserves for its JSON-RPC stream, and repeats of the same message are suppressed. Symbolic links and junctions are followed, because linked source and dependency directories are a normal repository layout; a link that re-enters an already visited directory is skipped, so cycles terminate, and a depth ceiling bounds pathological nesting. Enumeration stays lazy so callers filter as they stream, and each analysis makes one pass per tree rather than one per requested extension. The tree readers go through `SafeFileRead.EnumerateTreeFiles`, which remembers the walk per (root, pattern) for the running command: the first reader of a pair lists the tree and the rest read that frozen list, where a methods run used to start one full walk per reader per pattern - 46 walks of a two-file app beside a node_modules of a thousand packages (issue #152), now thirteen, one per distinct pattern. The remembered answer is the real walk's, never a reimplementation of its matching, so exclusion scopes, confinement and the sorted order hold exactly; a command entry resets the memory, so a fixture a test rebuilds between two scans is seen fresh.
 
 ## Stable method identities
 
@@ -325,14 +443,16 @@ member instead of one per mention. The cache is keyed by symbol **reference** th
 the containing-symbol chain), so a hash-keyed table slowed the worker loop, and a strong table
 would pin every symbol - and through constructed generics, per-callsite instantiations - for
 the whole run; weak reference keys cost nothing to drop and still dedup everything, because
-one compilation hands out one instance per source and metadata symbol. The per-file relative
+one compilation hands out one instance per source and metadata symbol (a bridge tree's symbols
+exist in two family compilations, but the cache is keyed by symbol and either instance renders
+the same text). The per-file relative
 path is likewise computed once per file, not per record.
 
 Deep nesting has two limits. All Roslyn operation work runs on a `DedicatedStack` thread (256 MB reserved on 64-bit), and walkers stop descending at a depth budget or when the stack runs low. The call-graph walker's budget follows the stack, so every call of a long fluent chain, head included, reaches the graph. The data-flow and crypto walkers render each visited call's source text and stop at 1,024 levels. Separately, the Roslyn operation factory builds a member's whole operation tree with unguarded recursion, so `OperationDepthGuard` keeps any member nesting deeper than the stack can carry (about 131,000 syntax levels on 64-bit) away from `GetOperation`. That member is skipped and its file is named in `Diagnostics`, instead of the process terminating with no output. Files shorter than the limit cannot exceed it and are never walked for the check.
 
 The graph builder guarantees that every edge endpoint exists as a node. External targets become external nodes when no source declaration exists. Repeated call sites of the same `(source, target, callType, evidence)` pair collapse into one counted edge (`CallSiteCount`) whose argument and evidence annotations are merged. Assembly call graph edge de-duplication includes evidence kind so direct IL, generated-state, delegate-target, and inferred candidate edges are not accidentally collapsed into one classification. Source and assembly call graphs are merged with dictionary-backed node lookups so duplicate node evidence can be combined without repeatedly scanning large node lists.
 
-Source and binary call graph extraction share a small CHA/RTA-style dispatch resolver. For source, it indexes concrete application types, interface implementations, overrides, and instantiated types observed from object creations. Instantiation evidence is **symbol-exact**: the created type's symbol (and, for a constructed generic, its original definition) marks exactly that type instantiated, because every symbol below the scan resolves through the one compilation. The string aliases this replaced also matched any same-named type in another namespace, which promoted unrelated types to RTA rank (`My.Own.Task` marking `System.Threading.Tasks.Task` instantiated). The index is built once per Roslyn compilation (its object-creation scan runs per syntax tree on the worker team and reads the created type with `GetTypeInfo` rather than building an operation tree; that still binds the creation's enclosing statement - for a creation heading a fluent chain, the whole chain, which is super-linear to bind - so creations inside members `OperationDepthGuard` skips are skipped here too. `GetTypeInfo` also knows the created type when the constructor call fails to bind, where the operation form was an `IInvalidOperation`, so `new T(unresolvedArgument)` - routine in unrestored trees - counts as instantiating `T`), buckets concrete types by interface and base-type original definition, and memoizes each (target, receiver) lookup for the per-file walkers. Only virtual invocations get candidates - `base.M()` runs exactly the bound method - and a call site keeps at most 16, instantiated types first. Interface implementations resolve through `FindImplementationForInterfaceMember` with the member as the interface declares it (`ConstructedFrom`): handed a generic method constructed with a call's type arguments, Roslyn throws. For assemblies, it matches known methods against decoded type metadata, base types, implemented interfaces, and instantiated IL types. Inferred virtual and interface edges carry a dispatch confidence tier: `exact` when the static receiver type is sealed or a struct, `rta-candidate` when the implementing type is instantiated in the compilation, or `cha-candidate`.
+Source and binary call graph extraction share a small CHA/RTA-style dispatch resolver. For source, it indexes concrete application types, interface implementations, overrides, and instantiated types observed from object creations. Instantiation evidence is **symbol-exact**: the created type's symbol (and, for a constructed generic, its original definition) marks exactly that type instantiated, because every symbol below the scan resolves through its family's compilation (issue #146; before that, through the one compilation of the whole tree). The string aliases this replaced also matched any same-named type in another namespace, which promoted unrelated types to RTA rank (`My.Own.Task` marking `System.Threading.Tasks.Task` instantiated). The index is built once per Roslyn compilation (its object-creation scan runs per syntax tree on the worker team and reads the created type with `GetTypeInfo` rather than building an operation tree; that still binds the creation's enclosing statement - for a creation heading a fluent chain, the whole chain, which is super-linear to bind - so creations inside members `OperationDepthGuard` skips are skipped here too. `GetTypeInfo` also knows the created type when the constructor call fails to bind, where the operation form was an `IInvalidOperation`, so `new T(unresolvedArgument)` - routine in unrestored trees - counts as instantiating `T`), buckets concrete types by interface and base-type original definition, and memoizes each (target, receiver) lookup for the per-file walkers. Only virtual invocations get candidates - `base.M()` runs exactly the bound method - and a call site keeps at most 16, instantiated types first. Interface implementations resolve through `FindImplementationForInterfaceMember` with the member as the interface declares it (`ConstructedFrom`): handed a generic method constructed with a call's type arguments, Roslyn throws. For assemblies, it matches known methods against decoded type metadata, base types, implemented interfaces, and instantiated IL types. Inferred virtual and interface edges carry a dispatch confidence tier: `exact` when the static receiver type is sealed or a struct, `rta-candidate` when the implementing type is instantiated in the compilation, or `cha-candidate`.
 
 Instantiated-generic IL ids (`Method<args>`) never match a source id exactly because the instantiation rewrites parameter types too, so the merged graph normalizes them onto the source original-definition node keyed by an instantiation-free identity, keeping the original instantiated id in `MethodNode.GenericInstantiation`.
 

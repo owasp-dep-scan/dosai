@@ -117,7 +117,13 @@ public static class Probe
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net8.0", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net10.0", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.ModernNet, FrameworkReferences.ClassifyTargetForReferencePacks("net10.0-windows", out _));
-        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.0", out _));
+        // netstandard2.0 resolves the NETStandard.Library reference assemblies (issue #154);
+        // netstandard1.x builds compile against per-package reference assemblies this package
+        // does not hold, and netstandard2.1 code type-forwards its new surface to netstandard,
+        // so both keep the process-wide base.
+        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.NetStandard, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.0", out _));
+        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard2.1", out _));
+        Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netstandard1.6", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks("netcoreapp3.1", out _));
         Assert.Equal(FrameworkReferences.ReferencePackTargetFamily.None, FrameworkReferences.ClassifyTargetForReferencePacks(null, out _));
     }
@@ -197,17 +203,22 @@ public static class Probe
 
         // The net4x-absent note selects the restore advice; the netstandard and pack notes do not.
         var absent = set("No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache; the base framework references come from Dosai's own runtime (trusted-platform-assemblies, .NET 11), so APIs that differ. Restoring the tree fetches the package.");
-        var message = Depscan.Dosai.UnresolvedCallDiagnostic(3, absent);
+        var message = Depscan.Dosai.UnresolvedCallDiagnostic(3, absent, []);
         Assert.Contains("the .NET Framework reference assemblies are missing from the NuGet cache", message, StringComparison.Ordinal);
         Assert.Contains("restoring the tree fetches them", message, StringComparison.Ordinal);
         Assert.DoesNotContain("framework references come from installed packs", message, StringComparison.Ordinal);
 
         var netStandard = set("The tree's representative target 'netstandard2.0' has no reference pack; the base framework references come from Dosai's own runtime.");
-        Assert.Contains("framework references come from installed packs", Depscan.Dosai.UnresolvedCallDiagnostic(3, netStandard), StringComparison.Ordinal);
-        Assert.Contains("restoring or building the tree does not", Depscan.Dosai.UnresolvedCallDiagnostic(3, set("No reference pack for 'X' ...")), StringComparison.Ordinal);
+        Assert.Contains("framework references come from installed packs", Depscan.Dosai.UnresolvedCallDiagnostic(3, netStandard, []), StringComparison.Ordinal);
+        // A mixed tree's net4x family carries its own base note in the source diagnostics (the
+        // root set names only the representative family, issue #146); the family note selects
+        // the restore advice exactly as the root note does.
+        var familyAbsent = set("Base framework references for target 'net48' come from Dosai's own runtime (trusted-platform-assemblies, .NET 11). No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache.");
+        Assert.Contains("restoring the tree fetches them", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null), [$"No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache; the family diagnostic carries it."]), StringComparison.Ordinal);
+        Assert.Contains("restoring or building the tree does not", Depscan.Dosai.UnresolvedCallDiagnostic(3, set("No reference pack for 'X' ..."), []), StringComparison.Ordinal);
         using (FrameworkReferences.OverrideForTesting(new FrameworkReferenceSet([], FrameworkReferences.NoneSource, null, [])))
         {
-            Assert.Contains("Dosai resolved no framework metadata references", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null)), StringComparison.Ordinal);
+            Assert.Contains("Dosai resolved no framework metadata references", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null), []), StringComparison.Ordinal);
         }
     }
 
@@ -263,22 +274,74 @@ public static class Probe
             note);
     }
 
-    [Fact]
-    public void Methods_NetStandardTree_KeepsTheRuntimeBindingAndNamesTheBase()
+    [SkippableFact]
+    public void Methods_NetStandardTree_BindsTheNetStandardReferenceAssemblies()
     {
+        // The package owns the whole set: the tree's calls bind through netstandard.dll and the
+        // facades beside it (issue #154), not through Dosai's own runtime, so a package assembly
+        // the build compiles against keeps its own name.
+        var pack = FrameworkReferences.ResolveNetStandardReferenceAssemblies([NuGetCache()]);
+        Skip.If(pack is null, "netstandard.library is not in the NuGet cache (dotnet restore of a netstandard2.0 project fetches it)");
         using var fixture = new TempDir();
         Write(fixture.Path, "lib.csproj", Csproj("netstandard2.0"));
         Write(fixture.Path, "Probe.cs", ProbeSource);
 
         var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
         Assert.NotEmpty(BindingAssemblies(result));
-        Assert.All(BindingAssemblies(result), binding => Assert.Contains("Version=11.0.0.0", binding.Assembly, StringComparison.Ordinal));
+        Assert.All(BindingAssemblies(result), binding => Assert.DoesNotContain("Version=11.0.0.0", binding.Assembly, StringComparison.Ordinal));
         var note = SingleBaseNote(result);
-        Assert.Equal(
-            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"The tree's representative target 'netstandard2.0' has no reference pack; the base framework references come from Dosai's own runtime ({FrameworkReferences.Current.Source}, .NET {Environment.Version.Major})."),
-            note);
-        // The base case must not read as an installed-pack problem.
+        Assert.StartsWith($"Base framework references for target 'netstandard2.0' come from the netstandard reference assemblies (NETStandard.Library {pack!.Value.Version}, NuGet cache); the process-wide runtime set fills nothing beside them.", note, StringComparison.Ordinal);
         Assert.DoesNotContain("No reference pack", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Methods_NetStandardTree_WithoutTheCachePackage_KeepsTheProcessWideSetWithTheAbsentNote()
+    {
+        using var fixture = new TempDir();
+        Write(fixture.Path, "lib.csproj", Csproj("netstandard2.0"));
+        Write(fixture.Path, "Probe.cs", ProbeSource);
+        using (FrameworkReferences.OverrideNuGetRootForTesting(System.IO.Path.Combine(fixture.Path, "empty-cache")))
+        {
+            var tree = FrameworkReferences.ForTree(fixture.Path);
+            Assert.Equal(FrameworkReferences.Current.References, tree.References);
+            Assert.Equal(FrameworkReferences.Current.Source, tree.Source);
+            Assert.NotNull(tree.Diagnostic);
+            Assert.StartsWith(
+                $"No netstandard reference assemblies (package NETStandard.Library) were found in the NuGet cache; the base framework references come from Dosai's own runtime ({FrameworkReferences.Current.Source}, .NET {Environment.Version.Major})",
+                tree.Diagnostic, StringComparison.Ordinal);
+            Assert.EndsWith("Restoring the tree fetches the package.", tree.Diagnostic, StringComparison.Ordinal);
+            // The note carries the marker the unresolved-call message keys the restore advice on.
+            Assert.Contains(FrameworkReferences.NetStandardPackAbsentMarker, tree.Diagnostic, StringComparison.Ordinal);
+            // The unresolved-call message names restore as the fix, the one thing that fetches
+            // the package.
+            Assert.Contains("restoring the tree fetches them", Depscan.Dosai.UnresolvedCallDiagnostic(3, tree, []), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void NetStandardPackageSelection_ReadsTheHighestVersionLayoutFromTheNuGetCache()
+    {
+        using var cache = new TempDir();
+        void WritePackage(string version, bool withReferenceSet)
+        {
+            // A package folder without the reference set: build holds only a lib directory, the
+            // shape a restore of a package variant without the ref layout leaves behind.
+            var directory = withReferenceSet
+                ? System.IO.Path.Combine(cache.Path, "netstandard.library", version, "build", "netstandard2.0", "ref")
+                : System.IO.Path.Combine(cache.Path, "netstandard.library", version, "build", "netstandard2.0", "lib");
+            Write(directory, withReferenceSet ? "netstandard.dll" : "placeholder.txt", "shape only");
+        }
+
+        WritePackage("2.0.3", withReferenceSet: true);
+        Assert.Equal("2.0.3", FrameworkReferences.ResolveNetStandardReferenceAssemblies([cache.Path])!.Value.Version);
+        // A version whose layout lacks the reference set does not hide a lower one that has it.
+        WritePackage("2.0.7", withReferenceSet: false);
+        Assert.Equal("2.0.3", FrameworkReferences.ResolveNetStandardReferenceAssemblies([cache.Path])!.Value.Version);
+        // The highest version wins once it carries the reference set, whatever its label.
+        WritePackage("2.1.0-preview1.final", withReferenceSet: true);
+        Assert.Equal("2.1.0-preview1.final", FrameworkReferences.ResolveNetStandardReferenceAssemblies([cache.Path])!.Value.Version);
+        // An empty cache resolves nothing.
+        Assert.Null(FrameworkReferences.ResolveNetStandardReferenceAssemblies([]));
     }
 
     [SkippableFact]
@@ -307,7 +370,7 @@ public static class Probe
     }
 
     [Fact]
-    public void Methods_MixedTree_NamesTheNet4xProjectsThatBindAgainstTheModernBase()
+    public void Methods_MixedTree_CompilesEachFamilyAgainstItsOwnBase()
     {
         using var fixture = new TempDir();
         Directory.CreateDirectory(System.IO.Path.Combine(fixture.Path, "modern"));
@@ -318,9 +381,12 @@ public static class Probe
         Write(System.IO.Path.Combine(fixture.Path, "legacy"), "Probe.cs", ProbeSource);
 
         var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        // The per-family note (issue #146): the tree holds two families and each compiles
+        // against its own base, so no project binds a foreign framework set.
         Assert.Contains(result.Diagnostics ?? [], diagnostic =>
-            diagnostic.Contains("Base framework references follow the root's representative target 'net10.0'", StringComparison.Ordinal)
-            && diagnostic.Contains("1 net4x project targeting net48 binds against that base too", StringComparison.Ordinal)
+            diagnostic.Contains("source analysis compiles each against its own base", StringComparison.Ordinal)
+            && diagnostic.Contains("'net10.0'", StringComparison.Ordinal)
+            && diagnostic.Contains("'net48'", StringComparison.Ordinal)
             && diagnostic.Contains("Metadata.ProjectGuardTargetFrameworks lists every project's target", StringComparison.Ordinal));
     }
 

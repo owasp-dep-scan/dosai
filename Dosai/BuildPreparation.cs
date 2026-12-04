@@ -93,9 +93,9 @@ public static class BuildPreparation
             {
                 return solutions;
             }
-            return SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
+            return SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
                 .Where(project => !IsUnderBuildDirectory(root, project))
                 .Take(MaxProjectFiles)
                 .ToList();

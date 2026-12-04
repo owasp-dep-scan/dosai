@@ -15,6 +15,7 @@ public class ConfinedReadGuardTests
     private static readonly (string File, string Marker, string Reason)[] Allowlist =
     [
         ("Dosai/SafeFileRead.cs", "", "the confined open itself owns the raw handles"),
+        ("Dosai/FrameworkPackageOverrides.cs", "", "the reference pack's data/PackageOverrides.txt: machine content by construction"),
         ("Dosai/FrameworkReferences.cs", "", "reference packs, shared frameworks and the NuGet cache: machine content by construction, read while the MCP server is confined"),
         ("Dosai/CompilationReferenceSet.cs", "Origin.Framework => new FileStream", "framework-pack files are machine content"),
         ("Dosai/DataFlowAssembly.cs", "new FileStream(local, FileMode.Open", "the pack or shared-framework copy FindInstalledAssembly named: machine content, the tree copy is confined above it"),
@@ -55,7 +56,7 @@ public class ConfinedReadGuardTests
         var violations = new List<string>();
         foreach (var sourceFile in Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories))
         {
-            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile);
+            var relative = Path.GetRelativePath(Path.GetDirectoryName(projectDirectory)!, sourceFile).Replace('\\', '/');
             foreach (var line in CommentFreeLines(sourceFile))
             {
                 foreach (var marker in BannedMarkers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

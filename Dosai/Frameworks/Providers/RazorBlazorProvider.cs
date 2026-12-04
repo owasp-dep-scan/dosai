@@ -219,7 +219,7 @@ foreach (var tree in ctx.CSharpTrees)
                 continue;
             }
 
-            var model = ctx.CSharp.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
             var root = tree.GetCompilationUnitRoot();
             foreach (var typeDeclaration in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
@@ -351,7 +351,7 @@ foreach (var tree in ctx.CSharpTrees)
             return null;
         }
 
-        var model = ctx.CSharp.GetSemanticModel(pageModel.Tree);
+        var model = ctx.GetSemanticModel(pageModel.Tree)!;
         var handlers = new List<(string, string?, MethodDeclarationSyntax?)>();
         foreach (var method in pageModel.Type.Members.OfType<MethodDeclarationSyntax>())
         {

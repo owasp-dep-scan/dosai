@@ -21,15 +21,24 @@ namespace Depscan;
 /// </remarks>
 internal static partial class TreeFrameworks
 {
-    public static List<(string Name, string Evidence)> Detect(string root)
+    public static List<(string Name, string Evidence)> Detect(string root) => Detect(root, null);
+
+    /// <summary>
+    ///     The shared frameworks the tree declares. With a <paramref name="projectFilter" /> only
+    ///     the projects it accepts count, and the restore and runtime-config evidence (which is
+    ///     not tied to one project file here) is left out: the answer for one family of a mixed
+    ///     tree, whose shared-framework notes must name only that family's own projects.
+    /// </summary>
+    public static List<(string Name, string Evidence)> Detect(string root, Func<string, bool>? projectFilter)
     {
         var frameworks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var projects = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
+            var projects = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
+                .Where(file => projectFilter is null || projectFilter(file))
                 .Order(SafeFileRead.PathComparer)
                 .ToList();
             foreach (var project in projects)
@@ -74,8 +83,8 @@ internal static partial class TreeFrameworks
                 }
             }
 
-            foreach (var buildFile in SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.props")
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.targets"))
+            foreach (var buildFile in SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.props")
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.targets"))
                          .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)).Order(SafeFileRead.PathComparer))
             {
                 // Each build file's own expansion: an import inside one brings its items too.
@@ -89,8 +98,11 @@ internal static partial class TreeFrameworks
                 }
             }
 
-            CollectFromAssetsFiles(root, frameworks);
-            CollectFromRuntimeConfigs(root, frameworks);
+            if (projectFilter is null)
+            {
+                CollectFromAssetsFiles(root, frameworks);
+                CollectFromRuntimeConfigs(root, frameworks);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {
@@ -174,13 +186,13 @@ internal static partial class TreeFrameworks
         try
         {
             var sourceNames = SourceAssemblyNames(root);
-            foreach (var depsFile in SafeFileRead.EnumerateAllFilesSafe(root, "*.deps.json"))
+            foreach (var depsFile in SafeFileRead.EnumerateTreeFiles(root, "*.deps.json"))
             {
                 // A deps file the tree supplies by hand names whatever it likes as a project,
                 // and a package named that way would lose its purl. Only a build's own deps
                 // file counts: one in a bin or obj directory below the root, beside the
-                // assembly it describes.
-                if (!IsBuildOutputDepsFile(root, depsFile))
+                // assembly it describes - never one an npm package ships (issue #153).
+                if (PathSegments.IsUnderNodeModules(root, depsFile) || !IsBuildOutputDepsFile(root, depsFile))
                 {
                     continue;
                 }
@@ -297,9 +309,9 @@ internal static partial class TreeFrameworks
 
         try
         {
-            foreach (var project in SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
+            foreach (var project in SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
                          .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)))
             {
                 var name = Path.GetFileNameWithoutExtension(project);
@@ -336,9 +348,9 @@ internal static partial class TreeFrameworks
     private static void CollectFromAssetsFiles(string root, Dictionary<string, string> frameworks)
     {
         // obj/ is excluded from discovery by design, so these files are enumerated explicitly.
-        foreach (var assetsFile in SafeFileRead.EnumerateAllFilesSafe(root, "project.assets.json"))
+        foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
         {
-            if (!SafeFileRead.TryReadAllText(assetsFile, out var content))
+            if (PathSegments.IsUnderNodeModules(root, assetsFile) || !SafeFileRead.TryReadAllText(assetsFile, out var content))
             {
                 continue;
             }
@@ -405,9 +417,9 @@ internal static partial class TreeFrameworks
     /// <summary>A built tree's runtimeconfig names the exact frameworks the app runs on.</summary>
     private static void CollectFromRuntimeConfigs(string root, Dictionary<string, string> frameworks)
     {
-        foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+        foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
         {
-            if (!SafeFileRead.TryReadAllText(runtimeConfig, out var content))
+            if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
             {
                 continue;
             }

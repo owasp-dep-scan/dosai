@@ -275,7 +275,7 @@ internal static partial class MsBuildImports
         {
             foreach (var pattern in BuildFilePatterns)
             {
-                foreach (var file in SafeFileRead.EnumerateAllFilesSafe(root, pattern).Where(file => !IsUnderBuildDirectory(root, file)))
+                foreach (var file in SafeFileRead.EnumerateTreeFiles(root, pattern).Where(file => !IsUnderBuildDirectory(root, file)))
                 {
                     var full = Path.GetFullPath(file);
                     messages.UnionWith(ExpandCore(root, Path.GetDirectoryName(full) ?? string.Empty, full, new ExpansionContext()).Diagnostics);

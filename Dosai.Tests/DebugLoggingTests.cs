@@ -542,8 +542,11 @@ namespace App
             }
         }
 
+        // One walk per (root, pattern) counts a pruned directory once, on the first
+        // discovered-under line (issue #152); the per-call delta of later readers of the same
+        // walk is zero.
         var sourceDiscovery = Assert.Single(recorder.Snapshot(), line => line.Contains("discovered under", StringComparison.Ordinal) && line.Contains(" .cs", StringComparison.Ordinal));
         Assert.Contains(": 1 .cs;", sourceDiscovery, StringComparison.Ordinal);
-        Assert.Contains("pruned 1 director(ies)", sourceDiscovery, StringComparison.Ordinal);
+        Assert.Contains(recorder.Snapshot(), line => line.Contains("discovered under", StringComparison.Ordinal) && line.Contains("pruned 1 director(ies)", StringComparison.Ordinal));
     }
 }

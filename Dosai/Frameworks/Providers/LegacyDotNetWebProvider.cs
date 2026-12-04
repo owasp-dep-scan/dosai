@@ -25,7 +25,7 @@ public sealed class LegacyDotNetWebProvider : IFrameworkProvider
         {
             foreach (var tree in ctx.CSharpTrees)
             {
-                var model = ctx.CSharp.GetSemanticModel(tree);
+                var model = ctx.GetSemanticModel(tree)!;
                 var rawUrls = ctx.RawUrlsFor(tree);
                 foreach (var typeDeclaration in FrameworkContext.Declarations<TypeDeclarationSyntax>(tree))
                 {

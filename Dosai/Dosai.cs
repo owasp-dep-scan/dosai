@@ -586,6 +586,7 @@ public static partial class Dosai
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
+        using var inventoryScope = SafeFileRead.BeginInventoryScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
@@ -668,7 +669,7 @@ public static partial class Dosai
         methods.AddRange(sourceMethods);
         using (DebugLog.Phase("methods.enrichment"))
         {
-            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
+            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping, stage.TreeBoundAssemblyNames);
         }
         var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
@@ -728,7 +729,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path)));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -823,8 +824,15 @@ public static partial class Dosai
 
         internal void Observe(Frameworks.SourceCompilations compilations)
         {
-            if (compilations.CSharp is not null) _compilations.Add(new WeakReference(compilations.CSharp));
-            if (compilations.VisualBasic is not null) _compilations.Add(new WeakReference(compilations.VisualBasic));
+            foreach (var compilation in compilations.CSharpAll)
+            {
+                _compilations.Add(new WeakReference(compilation));
+            }
+
+            foreach (var compilation in compilations.VisualBasicAll)
+            {
+                _compilations.Add(new WeakReference(compilation));
+            }
         }
 
         internal void RecordAfterRelease()
@@ -848,19 +856,25 @@ public static partial class Dosai
     /// </summary>
     /// <summary>
     ///     The diagnostic for unresolved source call sites, choosing the advice that matches why
-    ///     binding failed: no framework references at all, missing installed packs, a net4x tree
-    ///     whose reference-assemblies package the NuGet cache lacks (the one case a restore
-    ///     fixes, because restore auto-fetches that package), else the generic
-    ///     missing-or-conflicting message.
+    ///     binding failed: no framework references at all, missing installed packs, a net4x or
+    ///     netstandard family whose reference-assemblies package the NuGet cache lacks (the cases
+    ///     a restore fixes, because restore auto-fetches those packages; the family diagnostics
+    ///     carry these on a mixed tree, whose per-family bases the root set does not name), else
+    ///     the generic missing-or-conflicting message.
     /// </summary>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences)
-        => FrameworkReferences.Current.References.Count == 0
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics)
+    {
+        var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>();
+        return FrameworkReferences.Current.References.Count == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: Dosai resolved no framework metadata references (see the framework-reference diagnostic), so every framework call is unresolved regardless of the tree's restore state.")
             : treeReferences.Diagnostic is { } treeNote && treeNote.Contains("No reference pack", StringComparison.Ordinal)
                 ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: reference assemblies are missing (see the framework-reference diagnostics naming the packs); installing the SDK or runtime that ships them fixes it, restoring or building the tree does not.")
-                : treeReferences.Diagnostic is { } netFrameworkNote && netFrameworkNote.Contains(FrameworkReferences.NetFrameworkPackAbsentMarker, StringComparison.Ordinal)
+                : notes.Any(note => note.Contains(FrameworkReferences.NetFrameworkPackAbsentMarker, StringComparison.Ordinal))
                     ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the .NET Framework reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
-                    : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+                    : notes.Any(note => note.Contains(FrameworkReferences.NetStandardPackAbsentMarker, StringComparison.Ordinal))
+                        ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the netstandard reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
+                        : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+    }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
     {
@@ -897,6 +911,7 @@ public static partial class Dosai
         CallGraph CallGraph,
         List<SourceAssemblyMapping> SourceAssemblyMappings,
         bool SourceMode,
+        KeptReferences TreeBoundAssemblyNames,
         List<string> Diagnostics,
         Frameworks.FrameworkAnalysisResult FrameworkResult,
         List<ApiEndpoint> LegacyEndpoints,
@@ -914,7 +929,7 @@ public static partial class Dosai
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static SourceStage AnalyzeSourcesAndFrameworks(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver, Frameworks.FrameworkAnalysisOptions? frameworkOptions)
     {
-        var (sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, compilations, sourceDiagnostics) = AnalyzeSourcesWithDebugLogging(path, assemblyMethods, purlResolver);
+        var (sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, treeBoundAssemblyNames, compilations, sourceDiagnostics) = AnalyzeSourcesWithDebugLogging(path, assemblyMethods, purlResolver);
         CompilationReleaseProbe.Value?.Observe(compilations);
         DebugLog.Count("source methods", sourceMethods.Count);
         DebugLog.Count("call graph (source) nodes", callGraph.Nodes.Count);
@@ -926,7 +941,7 @@ public static partial class Dosai
         List<Frameworks.SecurityFinding> securityFindings;
         using (DebugLog.Phase("methods.framework-analysis"))
         {
-            var frameworkContext = Frameworks.FrameworkContext.FromCompilations(path, compilations.CSharp, compilations.VisualBasic, purlResolver);
+            var frameworkContext = Frameworks.FrameworkContext.FromCompilations(path, compilations, purlResolver);
             frameworkResult = Frameworks.FrameworkRegistry.Analyze(frameworkContext, frameworkOptions);
             DebugLog.Count("framework api endpoints", frameworkResult.ApiEndpoints.Count);
             DebugLog.Count("framework services", frameworkResult.Services.Count);
@@ -941,16 +956,16 @@ public static partial class Dosai
             securityFindings = DebugLog.Measure("methods.security-analysis", () => Frameworks.SecurityAnalyzer.Run(frameworkContext, frameworkResult, apiEndpoints));
         }
 
-        return new SourceStage(sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, sourceDiagnostics,
+        return new SourceStage(sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, treeBoundAssemblyNames, sourceDiagnostics,
             frameworkResult, legacyEndpoints, apiEndpoints, securityFindings);
     }
 
     /// <summary>
-    ///     <see cref="GetSourceMethods" /> wrapped in its debug phase. The pipeline's twelve-part
-    ///     tuple stays inside this helper instead of forcing GetMethodsSlice to pre-declare every
-    ///     element just to scope a phase around the call.
+    ///     <see cref="GetSourceMethods" /> wrapped in its debug phase. The pipeline's tuple stays
+    ///     inside this helper instead of forcing GetMethodsSlice to pre-declare every element
+    ///     just to scope a phase around the call.
     /// </summary>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, KeptReferences TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         using var phase = DebugLog.Phase("methods.source-analysis");
         return GetSourceMethods(path, assemblyMethods, purlResolver);
@@ -1131,8 +1146,12 @@ public static partial class Dosai
         List<ConstructorInfo> constructors,
         CallGraph callGraph,
         List<AssemblyInformation> assemblyInformation,
-        List<SourceAssemblyMapping> sourceAssemblyMappings)
+        List<SourceAssemblyMapping> sourceAssemblyMappings,
+        KeptReferences treeBoundAssemblyNames)
     {
+        // Registered before the workers start: a framework-bound record with no version of its
+        // own is judged against the framework reference the compilations kept for its name.
+        resolver.RegisterKeptReferences(treeBoundAssemblyNames);
         // The tree's own names: source methods carry a source signature, the assemblies built
         // from source (and the sibling projects' assemblies a build output copies in) carry an
         // application assembly name, and a call whose target is the application's own code is
@@ -1173,6 +1192,20 @@ public static partial class Dosai
             AddDeclaredType(constructor.Namespace, constructor.ClassName);
         }
 
+        // Issue #148: a source record whose bound assembly or module names an assembly the
+        // compilation did NOT keep from the tree bound a framework reference, and no package the
+        // tree names may be credited with its call. IL records describe code in a tree file, so
+        // the check applies to the source evidence kinds only; dependency rows are
+        // declarations, not bindings, and keep the package tables.
+        bool BoundToTreeOutput(string? assembly, string? module, string? location) => resolver.IsFrameworkBound(assembly, module, location);
+
+        static bool IsSourceEvidence(AnalysisEvidenceKind kind) => kind
+            is AnalysisEvidenceKind.SourceRoslynDirect
+            or AnalysisEvidenceKind.SourceRoslynSummary
+            or AnalysisEvidenceKind.SourceRoslynVirtualCandidate
+            or AnalysisEvidenceKind.SourceRoslynDelegateTarget
+            or AnalysisEvidenceKind.SourceUnresolved;
+
         ForEachItem(methods, method =>
         {
             method.Purl = IsTreeDeclared(method.Assembly, method.Module, treeAssemblyNames) || method.SourceSignature is not null
@@ -1188,10 +1221,11 @@ public static partial class Dosai
             // application does not itself declare.
             var treeDeclared = call.IsInternal
                 || (call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && IsDeclaredType(call.Namespace, call.ClassName));
+            var frameworkBound = !treeDeclared && IsSourceEvidence(call.EvidenceKind) && BoundToTreeOutput(call.Assembly, call.Module, call.Path);
             call.Purl = treeDeclared
                 ? null
-                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
-            if (call.Purl is null && !treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
+                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path, boundToTreeAssembly: frameworkBound);
+            if (call.Purl is null && !treeDeclared && !frameworkBound && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
             {
                 call.Purl = resolver.Resolve(namespaceName: call.Namespace, location: call.Path);
             }
@@ -1200,10 +1234,10 @@ public static partial class Dosai
                 call.Purl = WithoutNamespaceGuess(call.Purl, call.Namespace);
             }
         });
-        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path));
-        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path));
-        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path));
-        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path));
+        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path, boundToTreeAssembly: BoundToTreeOutput(property.Assembly, property.Module, property.Path)));
+        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path, boundToTreeAssembly: BoundToTreeOutput(field.Assembly, field.Module, field.Path)));
+        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path, boundToTreeAssembly: BoundToTreeOutput(@event.Assembly, @event.Module, @event.Path)));
+        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path, boundToTreeAssembly: BoundToTreeOutput(constructor.Assembly, constructor.Module, constructor.Path)));
         ForEachItem(assemblyInformation, assembly => assembly.Purl = IsTreeDeclared(assembly.Name, null, treeAssemblyNames)
             ? null
             : resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
@@ -1243,7 +1277,12 @@ public static partial class Dosai
             {
                 return null;
             }
-            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
+            // A node whose assembly names something the compilation did not keep from the tree
+            // bound a framework reference; the package tables answer only through the restore
+            // output's assembly evidence, never through the name fallback (issue #148). A node
+            // shared by projects that disagree on the version keeps the tree-wide answer,
+            // because the restore evidence is tree-wide too (issue #81).
+            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location, boundToTreeAssembly: BoundToTreeOutput(node.Assembly, node.Module, location))
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).
             ?? (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(node.Namespace) ? resolver.Resolve(namespaceName: node.Namespace, location: location) : null);
@@ -1838,9 +1877,9 @@ public static partial class Dosai
                 return frameworks;
             }
 
-            foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+            foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
             {
-                if (!SafeFileRead.TryReadAllText(runtimeConfig, out var content))
+                if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
                 {
                     continue;
                 }
@@ -3071,8 +3110,8 @@ public static partial class Dosai
     /// </summary>
     /// <param name="path">Filesystem path to C# source file or directory containing C# source files</param>
     /// <param name="assemblyMethods">List of assembly methods</param>
-    /// <returns>Tuple with List of source methods and using directives</returns>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    /// <returns>Tuple of List of source methods and using directives</returns>
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, KeptReferences TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         var assembliesToInspect = GetFilesToInspect(path, Constants.AssemblyExtension, Constants.ExeExtension);
         var sourcesToInspect = GetFilesToInspect(path, Constants.CSharpSourceExtension);
@@ -3092,6 +3131,22 @@ public static partial class Dosai
         // Per-symbol attribute-extraction failures (issue #56 containment) collect here and
         // surface in MethodsSlice.Diagnostics instead of aborting the scan.
         var mergedDiagnostics = new List<string>();
+        // Notes on the language-version decisions of the tree's projects (issue #149); the
+        // per-plan note on projects that build lower than their plan comes with the partition.
+        mergedDiagnostics.AddRange(LanguageVersionDetection.ForRoot(path).Notes);
+        // The per-family partition (issue #146): a mixed tree compiles one compilation per
+        // reference-pack family, so a net48 project's calls bind the .NET Framework reference
+        // assemblies while the net8.0 project's bind the modern packs. A single-family tree
+        // builds exactly the one compilation it always did.
+        var familyPartition = SourceFamilies.PartitionSources(path, sourcesToInspect
+            .Where(source =>
+            {
+                var extension = Path.GetExtension(source);
+                return extension.Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase)
+                    || extension.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase);
+            })
+            .ToArray());
+        mergedDiagnostics.AddRange(familyPartition.Diagnostics);
         var dispatchIndexes = new Dictionary<Compilation, DispatchResolver.SourceIndex>();
         // Framework references: the tree's reference packs (AspNetCore/WindowsDesktop for a web
         // or desktop tree, a target-matched base pack) on top of the process-wide set - the
@@ -3099,16 +3154,11 @@ public static partial class Dosai
         // newest installed shared framework (issues #67 and #74). The tree's own assemblies and
         // restore output join them one reference per assembly name, highest version first: a
         // package's newer copy of a framework assembly in bin/ beside the pack's made every call
-        // into it ambiguous (issue #81).
-        var frameworkReferences = FrameworkReferences.ForTree(path);
-        var metadataReferences = new CompilationReferenceSet(frameworkReferences.References);
-
-        DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
-        // A metadata copy of an assembly the tree builds from source (its own bin/ output, a
-        // NuGet package of the same name) duplicates the source's types: extension calls into
-        // it became ambiguous and bound to either copy depending on evaluation timing, so the
-        // call graph changed between runs (issue #65). The source is the copy analyzed.
+        // into it ambiguous (issue #81). A mixed tree resolves one base per family (issue #146)
+        // and replays the same tree offers into each family's set, so the per-name unification
+        // picks the same copy it picked when the tree compiled as one.
         var builtFromSourceSkipped = 0;
+        var buildOutputOffers = new List<string>();
         foreach (var externalAssembly in assembliesToInspect.Where(IsManagedAssembly))
         {
             if (TreeFrameworks.IsBuiltFromSource(path, externalAssembly))
@@ -3117,12 +3167,14 @@ public static partial class Dosai
                 continue;
             }
 
-            metadataReferences.AddBuildOutput(externalAssembly, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
+            buildOutputOffers.Add(externalAssembly);
         }
+
         // Restored-but-unbuilt trees: packageFolders plus the per-target compile entries in
         // project.assets.json name the package DLLs inside the NuGet cache, so semantic
         // binding no longer depends on bin/ output. Cache references load from bytes so the
         // shared packages folder is never locked for the process lifetime.
+        var restoreCacheOffers = new List<string>();
         foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(path))
         {
             if (TreeFrameworks.IsBuiltFromSource(path, cacheAssembly))
@@ -3131,7 +3183,80 @@ public static partial class Dosai
                 continue;
             }
 
-            metadataReferences.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+            restoreCacheOffers.Add(cacheAssembly);
+        }
+
+        List<(SourceFamilies.FamilyPlan Plan, FrameworkReferenceSet Base, CompilationReferenceSet Set)> familyReferenceSets;
+        if (familyPartition.IsSingleFamily)
+        {
+            var frameworkReferences = FrameworkReferences.ForTree(path);
+            DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
+            familyReferenceSets =
+            [
+                (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
+                    frameworkReferences,
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References), null))
+            ];
+        }
+        else
+        {
+            familyReferenceSets = [];
+            foreach (var plan in familyPartition.Families)
+            {
+                var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
+                DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References), plan)));
+            }
+
+            purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
+        }
+
+        CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family)
+        {
+            // A metadata copy of an assembly the tree builds from source (its own bin/ output, a
+            // NuGet package of the same name) duplicates the source's types: extension calls into
+            // it became ambiguous and bound to either copy depending on evaluation timing, so the
+            // call graph changed between runs (issue #65). The source is the copy analyzed.
+            // On a mixed tree a family is offered the output of its own projects only (and the
+            // assemblies that sit under no project): the net8.0 build of a package that a modern
+            // project restores must not stand in for the netstandard2.0 build of a library.
+            foreach (var offer in buildOutputOffers)
+            {
+                if (family is not null && !familyPartition.Offers(family, offer))
+                {
+                    continue;
+                }
+
+                set.AddBuildOutput(offer, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
+            }
+
+            if (family is null)
+            {
+                foreach (var offer in restoreCacheOffers)
+                {
+                    set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                }
+            }
+            else
+            {
+                foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
+                {
+                    if (!familyPartition.OffersProject(family, projectDirectory))
+                    {
+                        continue;
+                    }
+
+                    foreach (var offer in paths)
+                    {
+                        if (!TreeFrameworks.IsBuiltFromSource(path, offer))
+                        {
+                            set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                        }
+                    }
+                }
+            }
+
+            return set;
         }
 
         if (builtFromSourceSkipped > 0)
@@ -3139,14 +3264,34 @@ public static partial class Dosai
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{builtFromSourceSkipped} assembly reference(s) were left out of the source compilation because the tree builds an assembly of the same name from source; calls into those assemblies bind to the source."));
         }
 
-        mergedDiagnostics.AddRange(metadataReferences.Diagnostics());
-        if (purlResolver.UnionBindingDiagnostic(metadataReferences.TreeBindings()) is { } unionBinding)
+        foreach (var familyDiagnostic in familyReferenceSets.SelectMany(family => family.Set.Diagnostics()).Distinct(StringComparer.Ordinal))
         {
-            mergedDiagnostics.Add(unionBinding);
+            mergedDiagnostics.Add(familyDiagnostic);
         }
 
-        var referenceList = metadataReferences.References();
-        DebugLog.Count("roslyn metadata references", referenceList.Count);
+        if (familyPartition.IsSingleFamily)
+        {
+            if (purlResolver.UnionBindingDiagnostic(familyReferenceSets[0].Set.TreeBindings()) is { } unionBinding)
+            {
+                mergedDiagnostics.Add(unionBinding);
+            }
+        }
+        else
+        {
+            // Each family's set answers for its own projects: another family's copy is not its
+            // choice, and a clause two families share is reported once.
+            foreach (var (plan, _, set) in familyReferenceSets)
+            {
+                if (purlResolver.UnionBindingDiagnostic(set.TreeBindings(), directory => familyPartition.OffersProject(plan, directory)) is { } unionBinding
+                    && !mergedDiagnostics.Contains(unionBinding, StringComparer.Ordinal))
+                {
+                    mergedDiagnostics.Add(unionBinding);
+                }
+            }
+        }
+
+        var referenceList = familyReferenceSets[0].Set.References();
+        DebugLog.Count("roslyn metadata references", familyReferenceSets.Sum(family => family.Set.References().Count));
         // Parsing dominates wall time on large trees and is embarrassingly parallel - one
         // tree per file, no shared state - so the read+parse pair runs on the same worker
         // team the symbol loop uses. Results land by index, so tree order (and therefore
@@ -3162,7 +3307,7 @@ public static partial class Dosai
             {
                 if (SafeFileRead.TryReadAllText(csharpSources[index], out var content))
                 {
-                    var tree = CSharpSourceParser.Parse(content, csharpSources[index], path);
+                    var tree = CSharpSourceParser.Parse(content, csharpSources[index], path, familyPartition.ParseVersion(csharpSources[index]));
                     parsedCsharpTrees[index] = tree;
                     parsedClassifications[index] = ReferenceSources.Classify(tree);
                 }
@@ -3182,16 +3327,71 @@ public static partial class Dosai
         // synthetic tree every BCL call in them fails to bind and vanishes from the graph.
         var globalUsings = GlobalUsings.Resolve(path);
         mergedDiagnostics.AddRange(globalUsings.Diagnostics);
-        if (globalUsings.Tree is { } implicitUsingsTree)
+        // The compilations: one per family on a mixed tree (issue #146), each family's trees in
+        // file order with the shared implicit-usings tree first and the netstandard bridge trees
+        // appended (compiled for call binding, never analyzed). A single-family tree builds the
+        // one compilation it always did, from the same tree list in the same order.
+        List<CSharpCompilation> csharpCompilations;
+        Dictionary<string, CSharpCompilation> csharpHomeByPath;
+        if (familyPartition.IsSingleFamily)
         {
-            csharpTrees.Insert(0, implicitUsingsTree);
+            if (globalUsings.Tree is { } implicitUsingsTree)
+            {
+                csharpTrees.Insert(0, familyPartition.SingleVersion is { } singleVersion ? CSharpSourceParser.AtLanguageVersion(implicitUsingsTree, singleVersion.Version) : implicitUsingsTree);
+            }
+
+            var csharpCompilation = CSharpCompilation.Create(
+                "Dosai.SourceAnalysis.CSharp",
+                syntaxTrees: csharpTrees,
+                references: referenceList,
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            csharpCompilations = [csharpCompilation];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
+            foreach (var tree in csharpTrees)
+            {
+                csharpHomeByPath.TryAdd(tree.FilePath, csharpCompilation);
+            }
         }
-        var csharpCompilation = CSharpCompilation.Create(
-            "Dosai.SourceAnalysis.CSharp",
-            syntaxTrees: csharpTrees,
-            references: referenceList,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        DebugLog.Count("csharp syntax trees", csharpTrees.Count);
+        else
+        {
+            var keptByPath = new Dictionary<string, CSharpSyntaxTree>(SafeFileRead.PathComparer);
+            foreach (var tree in csharpTrees)
+            {
+                keptByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            csharpCompilations = [];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
+            // One compilation per plan, every tree of it at the plan's language version (issue
+            // #149): a bridged tree whose home version differs is parsed again at the receiving
+            // plan's, so a path can name several tree instances, one per compilation, and only
+            // the home compilation's is analyzed.
+            var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, globalUsings.Tree);
+            foreach (var (plan, _, set) in familyReferenceSets)
+            {
+                var trees = compilationTrees.For(plan);
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = CSharpCompilation.Create(
+                    "Dosai.SourceAnalysis.CSharp",
+                    syntaxTrees: trees,
+                    references: set.References(),
+                    options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                csharpCompilations.Add(compilation);
+                foreach (var file in plan.CSharpFiles)
+                {
+                    if (keptByPath.ContainsKey(file))
+                    {
+                        csharpHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
+
+        DebugLog.Count("csharp syntax trees", csharpCompilations.Sum(compilation => compilation.SyntaxTrees.Count()));
         var vbSources = sourcesToInspect
             .Where(source => Path.GetExtension(source).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
             .ToArray();
@@ -3205,25 +3405,90 @@ public static partial class Dosai
         }
 
         var vbTrees = parsedVbTrees.OfType<VisualBasicSyntaxTree>().ToList();
-        var vbCompilation = VisualBasicCompilation.Create(
-            "Dosai.SourceAnalysis.VisualBasic",
-            syntaxTrees: vbTrees,
-            references: referenceList,
-            options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
-        DebugLog.Count("visualbasic syntax trees", vbTrees.Count);
-        if ((csharpTrees.Count > 0 || vbTrees.Count > 0) && frameworkReferences.Diagnostic is { } frameworkDiagnostic)
+        List<VisualBasicCompilation> vbCompilations;
+        Dictionary<string, VisualBasicCompilation> vbHomeByPath;
+        if (familyPartition.IsSingleFamily)
         {
-            mergedDiagnostics.Add(frameworkDiagnostic);
+            var vbCompilation = VisualBasicCompilation.Create(
+                "Dosai.SourceAnalysis.VisualBasic",
+                syntaxTrees: vbTrees,
+                references: referenceList,
+                options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            vbCompilations = [vbCompilation];
+            vbHomeByPath = new Dictionary<string, VisualBasicCompilation>(StringComparer.Ordinal);
+            foreach (var tree in vbTrees)
+            {
+                vbHomeByPath.TryAdd(tree.FilePath, vbCompilation);
+            }
+        }
+        else
+        {
+            var vbByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in vbTrees)
+            {
+                vbByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            vbCompilations = [];
+            vbHomeByPath = new Dictionary<string, VisualBasicCompilation>(StringComparer.Ordinal);
+            foreach (var (plan, _, set) in familyReferenceSets)
+            {
+                var trees = new List<VisualBasicSyntaxTree>();
+                foreach (var file in plan.VbFiles.Concat(plan.BridgeVbFiles))
+                {
+                    if (vbByPath.TryGetValue(file, out var tree))
+                    {
+                        trees.Add(tree);
+                    }
+                }
+
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = VisualBasicCompilation.Create(
+                    "Dosai.SourceAnalysis.VisualBasic",
+                    syntaxTrees: trees,
+                    references: set.References(),
+                    options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+                vbCompilations.Add(compilation);
+                foreach (var file in plan.VbFiles)
+                {
+                    if (vbByPath.ContainsKey(file))
+                    {
+                        vbHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
+
+        DebugLog.Count("visualbasic syntax trees", vbCompilations.Sum(compilation => compilation.SyntaxTrees.Count()));
+        if (csharpCompilations.Sum(compilation => compilation.SyntaxTrees.Count()) > 0 || vbTrees.Count > 0)
+        {
+            foreach (var frameworkDiagnostic in familyReferenceSets.Select(family => family.Base.Diagnostic).OfType<string>().Distinct(StringComparer.Ordinal))
+            {
+                mergedDiagnostics.Add(frameworkDiagnostic);
+            }
         }
 
         // Keyed lookups: a linear search per file was quadratic in the file count.
         var csharpTreesByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
-        foreach (var tree in csharpTrees)
+        foreach (var compilation in csharpCompilations)
         {
-            csharpTreesByPath.TryAdd(tree.FilePath, tree);
+            foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
+            {
+                // The tree a file is analyzed from is its home compilation's own instance: a
+                // bridged copy in another compilation (another language version, or family) is
+                // bound against, never read here.
+                if (!csharpHomeByPath.TryGetValue(tree.FilePath, out var treeHome) || ReferenceEquals(treeHome, compilation))
+                {
+                    csharpTreesByPath.TryAdd(tree.FilePath, tree);
+                }
+            }
         }
         var vbTreesByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
-        foreach (var tree in vbTrees)
+        foreach (var tree in vbCompilations.SelectMany(compilation => compilation.SyntaxTrees).OfType<VisualBasicSyntaxTree>())
         {
             vbTreesByPath.TryAdd(tree.FilePath, tree);
         }
@@ -3242,14 +3507,59 @@ public static partial class Dosai
         var renderCache = new SourceRenderCache();
         using (DebugLog.Phase("methods.dispatch-index"))
         {
-            if (csharpTrees.Count > 0)
+            foreach (var compilation in csharpCompilations)
             {
-                dispatchIndexes[csharpCompilation] = DispatchResolver.SourceIndex.Create(csharpCompilation, workerCount);
+                dispatchIndexes[compilation] = DispatchResolver.SourceIndex.Create(compilation, workerCount);
             }
 
-            if (vbTrees.Count > 0)
+            foreach (var compilation in vbCompilations)
             {
-                dispatchIndexes[vbCompilation] = DispatchResolver.SourceIndex.Create(vbCompilation, workerCount);
+                dispatchIndexes[compilation] = DispatchResolver.SourceIndex.Create(compilation, workerCount);
+            }
+        }
+
+        // Call sites in a tree that other families compile too (a library referenced from
+        // several families, issue #146) also look for implementers in those families: each
+        // family's dispatch index knows only its own types.
+        var dispatchSiblingsByPath = new Dictionary<string, DispatchResolver.SourceIndex[]>(SafeFileRead.PathComparer);
+        if (!familyPartition.IsSingleFamily)
+        {
+            var siblingLists = new Dictionary<string, List<DispatchResolver.SourceIndex>>(SafeFileRead.PathComparer);
+            foreach (var compilation in csharpCompilations)
+            {
+                foreach (var tree in compilation.SyntaxTrees)
+                {
+                    if (csharpHomeByPath.TryGetValue(tree.FilePath, out var treeHome) && !ReferenceEquals(treeHome, compilation))
+                    {
+                        if (!siblingLists.TryGetValue(tree.FilePath, out var list))
+                        {
+                            siblingLists[tree.FilePath] = list = [];
+                        }
+
+                        list.Add(dispatchIndexes[compilation]);
+                    }
+                }
+            }
+
+            foreach (var compilation in vbCompilations)
+            {
+                foreach (var tree in compilation.SyntaxTrees)
+                {
+                    if (vbHomeByPath.TryGetValue(tree.FilePath, out var treeHome) && !ReferenceEquals(treeHome, compilation))
+                    {
+                        if (!siblingLists.TryGetValue(tree.FilePath, out var list))
+                        {
+                            siblingLists[tree.FilePath] = list = [];
+                        }
+
+                        list.Add(dispatchIndexes[compilation]);
+                    }
+                }
+            }
+
+            foreach (var (file, list) in siblingLists)
+            {
+                dispatchSiblingsByPath[file] = [.. list];
             }
         }
 
@@ -3287,8 +3597,13 @@ public static partial class Dosai
                     // The loop's `continue` over an unparseable file is an empty result here.
                     return symbols;
                 }
+                if (!csharpHomeByPath.TryGetValue(sourceFilePath, out var home))
+                {
+                    // A bridge tree never analyzes outside its home family.
+                    return symbols;
+                }
                 csRoot = tree.GetCompilationUnitRoot();
-                model = csharpCompilation.GetSemanticModel(tree);
+                model = home.GetSemanticModel(tree);
             }
             else if (extn.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
             {
@@ -3296,8 +3611,12 @@ public static partial class Dosai
                 {
                     return symbols;
                 }
+                if (!vbHomeByPath.TryGetValue(sourceFilePath, out var home))
+                {
+                    return symbols;
+                }
                 vbRoot = tree.GetCompilationUnitRoot();
-                model = vbCompilation.GetSemanticModel(tree);
+                model = home.GetSemanticModel(tree);
             }
             else
             {
@@ -4109,7 +4428,11 @@ public static partial class Dosai
             // method calls / object creation / property access / event assignment
             if (model is not null)
             {
-                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
+                bool IsBridgedInto(SyntaxTree tree, Compilation compilation)
+                    => (csharpHomeByPath.TryGetValue(tree.FilePath, out var csharpHome) && !ReferenceEquals(csharpHome, compilation))
+                       || (vbHomeByPath.TryGetValue(tree.FilePath, out var vbHome) && !ReferenceEquals(vbHome, compilation));
+
+                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], dispatchSiblingsByPath.TryGetValue(sourceFilePath, out var dispatchSiblings) ? dispatchSiblings : [], familyPartition.IsSingleFamily ? null : tree => IsBridgedInto(tree, model.Compilation), allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
                 var operationNodes = csRoot is not null
                     // A primary constructor's base-type arguments (`class D(int x) : B(x)`) are its
                     // constructor initializer.
@@ -4225,8 +4548,15 @@ public static partial class Dosai
 
         if (DebugLog.Enabled)
         {
-            LogDeclarationErrors(csharpCompilation, csharpTrees.Count > 0);
-            LogDeclarationErrors(vbCompilation, vbTrees.Count > 0);
+            foreach (var compilation in csharpCompilations)
+            {
+                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0);
+            }
+
+            foreach (var compilation in vbCompilations)
+            {
+                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0);
+            }
         }
 
         // The per-file symbol-analysis phase ends with the merge; the frontends run on their own
@@ -4362,7 +4692,21 @@ public static partial class Dosai
         {
             AddMapping(method, "Method");
         }
-        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, new Frameworks.SourceCompilations { CSharp = csharpCompilation, VisualBasic = vbCompilation }, mergedDiagnostics);
+        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set))), new Frameworks.SourceCompilations
+        {
+            CSharp = csharpCompilations.FirstOrDefault(),
+            CSharpAll = csharpCompilations,
+            VisualBasic = vbCompilations.FirstOrDefault(),
+            VisualBasicAll = vbCompilations,
+            CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
+        }, mergedDiagnostics);
+
+        // What the source compilations kept (issue #148), by name and version: a record whose
+        // bound assembly is not one the tree supplied binds a framework reference, and must not
+        // credit a package the tree merely names. The tree's copies are keyed by version, not
+        // unioned by name across families, so one family's package copy of System.Memory does
+        // not make another family's call into the framework's System.Memory look tree-bound.
+        static KeptReferences TreeBoundAssemblyNames(IEnumerable<(string? Family, CompilationReferenceSet Set)> sets) => KeptReferences.From(sets);
 
         void AddNode(string id, string name, string? className, string? namespaceName, string? file, string? assembly, string? module, string kind, int lineNumber, int columnNumber, bool isExternal)
         {
@@ -4639,7 +4983,7 @@ public static partial class Dosai
         return string.Empty;
     }
 
-    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
+    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
@@ -4844,7 +5188,8 @@ public static partial class Dosai
             var siteIsKnown = recordedSites.Contains(siteId);
             var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
             (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
-            if (underCap && !PassesUnresolvedSiteFilters(operation, out resolution))
+            var overloadFailure = false;
+            if (underCap && !PassesUnresolvedSiteFilters(operation, out resolution, out overloadFailure))
             {
                 // The filters run before the cap counts the site, so only sites that give rows
                 // use up the cap, as they always did.
@@ -4885,7 +5230,7 @@ public static partial class Dosai
                 var purl = namespaceGuess is null
                     ? null
                     : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
-                if (purl is null || keptPackagePurls.Contains(purl) || !PassesUnresolvedSiteFilters(operation, out resolution))
+                if (purl is null || keptPackagePurls.Contains(purl) || !PassesUnresolvedSiteFilters(operation, out resolution, out overloadFailure))
                 {
                     droppedSiteKeys.Add(siteKey);
                     return;
@@ -4944,9 +5289,12 @@ public static partial class Dosai
                             Kind = AnalysisEvidenceKind.SourceUnresolved,
                             Source = "roslyn-source-unresolved",
                             Confidence = "Low",
-                            Description = fromInitializer
-                                ? "Call site did not bind; the target assembly was not available to the compilation. The caller is the constructor the compiler generates from the member initializer."
-                                : "Call site did not bind; the target assembly was not available to the compilation.",
+                            Description = (fromInitializer, overloadFailure) switch
+                            {
+                                (_, true) => "Call site did not bind: no overload of the target accepts the argument types this family's compilation resolved, usually because a package the signature needs was not restored. Restoring the projects gives the call its target.",
+                                (true, _) => "Call site did not bind; the target assembly was not available to the compilation. The caller is the constructor the compiler generates from the member initializer.",
+                                _ => "Call site did not bind; the target assembly was not available to the compilation."
+                            },
                             FileName = fileName,
                             LineNumber = location.Line + 1,
                             ColumnNumber = location.Character + 1
@@ -4963,10 +5311,44 @@ public static partial class Dosai
         ///     type and overload resolution fails - GetSymbolInfo then returns real candidates,
         ///     and emitting an unresolved edge for it would blame a reference that exists.
         /// </summary>
-        private bool PassesUnresolvedSiteFilters(IInvalidOperation operation, out (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution)
+        private bool PassesUnresolvedSiteFilters(IInvalidOperation operation, out (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution, out bool overloadFailure)
         {
             resolution = ResolveCallers(operation, operation.Syntax.SpanStart);
-            return resolution.Callers.Count > 0 && IsMissingTarget(operation.Syntax);
+            overloadFailure = false;
+            if (resolution.Callers.Count == 0)
+            {
+                return false;
+            }
+
+            if (IsMissingTarget(operation.Syntax))
+            {
+                return true;
+            }
+
+            // On a mixed tree a library's file also compiles into the other families, where a
+            // signature that needs a package no restore output supplies (System.Memory beside a
+            // net48 caller) fails overload resolution against methods that do exist. The call
+            // stays on the graph as an unresolved site instead of vanishing; a single-family
+            // tree keeps the rule above.
+            overloadFailure = isBridgedTree is not null && IsOverloadFailureIntoSource(operation.Syntax);
+            return overloadFailure;
+        }
+
+        private bool IsOverloadFailureIntoSource(Microsoft.CodeAnalysis.SyntaxNode syntax)
+        {
+            var info = syntax switch
+            {
+                InvocationExpressionSyntax invocation => model.GetSymbolInfo(invocation),
+                ObjectCreationExpressionSyntax created => model.GetSymbolInfo(created),
+                _ => default
+            };
+            return info.CandidateReason == CandidateReason.OverloadResolutionFailure
+                && info.CandidateSymbols.Length > 0
+                && info.CandidateSymbols.All(candidate => candidate.Locations.Any(location => location.IsInSource))
+                // Only a candidate that another family's library brought into this compilation
+                // can fail for a signature the family's own references do not supply; a
+                // candidate in the family's own trees binds as it always did.
+                && info.CandidateSymbols.Any(candidate => candidate.Locations.Any(location => location.SourceTree is { } tree && isBridgedTree!(tree)));
         }
 
         /// <summary>
@@ -5278,7 +5660,7 @@ public static partial class Dosai
                 return;
             }
 
-            var lookup = dispatchIndex.Lookup(operation.TargetMethod, operation.Instance?.Type);
+            var lookup = dispatchIndex.LookupAcross(operation.TargetMethod, operation.Instance?.Type, dispatchSiblings);
             if (lookup.Failure is { } failure)
             {
                 AbandonedDispatchSites++;
@@ -5638,8 +6020,8 @@ public static partial class Dosai
             using var discoveryPhase = DebugLog.Enabled ? DebugLog.Phase($"discovery {string.Join("/", fileExtensions)}") : null;
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
-            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
-            foreach (var inputFile in SafeFileRead.EnumerateAllFilesSafe(path))
+            var outsideRoot = SafeFileRead.OutsideRootMemoFor(path);
+            foreach (var inputFile in SafeFileRead.EnumerateTreeFiles(path))
             {
                 var extension = Path.GetExtension(inputFile);
                 if (!buckets.TryGetValue(extension, out var bucket))
@@ -5650,13 +6032,14 @@ public static partial class Dosai
                 // tree content pointing at a machine location: its types would join the
                 // compilation exactly like a package folder planted in the assets file, so it
                 // is not the tree's build output. Source files keep following links.
-                if (!sourceExtensions.Contains(extension) && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
+                if (!sourceExtensions.Contains(extension) && outsideRoot.IsOutside(inputFile))
                 {
                     skippedBuildOutput++;
                     continue;
                 }
                 if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
                     (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
+                    PathSegments.IsUnderNodeModules(path, inputFile) ||
                     inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
                 {
                     skippedBuildOutput++;

@@ -24,7 +24,7 @@ public static partial class DataFlowAnalyzer
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(opCode => unchecked((short)(ushort)opCode.Value));
 
-    private static int AnalyzeAssemblyDataFlows(string path, DataFlowPatternSet patterns, DataFlowResult result, bool includeBuildArtifacts)
+    private static int AnalyzeAssemblyDataFlows(string path, DataFlowPatternSet patterns, DataFlowResult result, bool includeBuildArtifacts, PackageUrlResolver? purlResolver = null)
     {
         var assemblyPaths = GetAssemblyFiles(path, includeBuildArtifacts, result.Diagnostics);
         if (assemblyPaths.Count == 0)
@@ -42,7 +42,7 @@ public static partial class DataFlowAnalyzer
             result.Diagnostics.Add(copiesDiagnostic);
         }
 
-        using var context = new AssemblyDataFlowContext(result, patterns, path);
+        using var context = new AssemblyDataFlowContext(result, patterns, path, purlResolver);
         context.TreatAsOneAssembly(copies);
         var summaries = new Dictionary<string, AssemblyMethodSummary>(StringComparer.Ordinal);
 
@@ -2068,7 +2068,7 @@ public static partial class DataFlowAnalyzer
         // TryGetValue also fills its out slot with the header value.
         if (MatchForwardedHeaderRead(reader, instructions, instructionIndex, member) is { } forwardedPattern)
         {
-            var forwardedNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, [forwardedPattern], ForwardedHeaders.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+            var forwardedNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, [forwardedPattern], ForwardedHeaders.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
             forwardedNode.Properties[ForwardedHeaders.HeaderProperty] = ForwardedHeaders.HeaderOf(forwardedPattern)!;
             var forwardedTaint = new AssemblyTaint([forwardedNode.Id], ToTaintKinds([forwardedPattern]), []);
             foreach (var argumentTaint in argumentTaints)
@@ -2093,7 +2093,7 @@ public static partial class DataFlowAnalyzer
         var sourcePatterns = context.MatchSource(member).Concat(context.MatchPropertySource(reader, token, member)).Distinct().ToList();
         if (sourcePatterns.Count > 0)
         {
-            var node = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, sourcePatterns, sourcePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+            var node = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, sourcePatterns, sourcePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
             var sourceTaint = new AssemblyTaint([node.Id], ToTaintKinds(sourcePatterns), []);
             if (!member.ReturnsVoid || opCode == OpCodes.Newobj)
             {
@@ -2127,7 +2127,7 @@ public static partial class DataFlowAnalyzer
             var livePatterns = sinkTaint is null ? [] : sinkPatterns.Where(pattern => !sinkTaint.IsSanitizedFor(pattern.Category)).ToList();
             if (sinkTaint is not null && livePatterns.Count > 0)
             {
-                var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, livePatterns, livePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+                var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, livePatterns, livePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                 context.AddEdges(sinkTaint.NodeIds, sinkNode.Id, opCode == OpCodes.Newobj ? "AssemblySinkObjectCreation" : "AssemblySinkCall", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var sinkArgumentIndex = dangerous is null
                     ? resolvedArguments.FindIndex(taint => taint is not null)
@@ -2190,7 +2190,7 @@ public static partial class DataFlowAnalyzer
                     Category = summary.SinkCategories.FirstOrDefault(category => !taint.IsSanitizedFor(category)) ?? "interprocedural",
                     Description = "Assembly IL sink reached through a summarized callee"
                 };
-                var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [summaryPattern], summaryPattern.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+                var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [summaryPattern], summaryPattern.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                 sinkNode.Properties["summaryMethod"] = summary.Method;
                 context.AddEdges(taint.NodeIds, sinkNode.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var label = sinkParameterIndex == ReceiverIndex ? "receiver" : $"arg{sinkParameterIndex}";
@@ -2209,7 +2209,7 @@ public static partial class DataFlowAnalyzer
                     }
 
                     var memberPattern = new DataFlowPattern { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = member.Symbol, Category = category, Description = "Assembly IL sink reached through a summarized callee's receiver member" };
-                    var memberSink = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [memberPattern], category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+                    var memberSink = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [memberPattern], category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                     memberSink.Properties["summaryMethod"] = summary.Method;
                     memberSink.Properties["receiverMember"] = field.Symbol;
                     context.AddEdges(fieldTaint.NodeIds, memberSink.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
@@ -2281,14 +2281,14 @@ public static partial class DataFlowAnalyzer
             if (summary.ReturnSources.Count > 0)
             {
                 // A helper that returns a source is a source at its call site.
-                var sourceNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, summary.ReturnSources, summary.ReturnSources.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+                var sourceNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, summary.ReturnSources, summary.ReturnSources.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                 sourceNode.Properties["summaryMethod"] = summary.Method;
                 returnTaints.Add(new AssemblyTaint([sourceNode.Id], ToTaintKinds(summary.ReturnSources), []));
             }
 
             if (returnTaints.Count > 0 && CombineAssemblyTaints(returnTaints) is { } returnCombined)
             {
-                var callNode = context.AddNode("CallSummary", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+                var callNode = context.AddNode("CallSummary", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                 context.AddEdges(returnCombined.NodeIds, callNode.Id, "AssemblyInterproceduralReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 state.Push(returnCombined.Append(callNode.Id), opCode == OpCodes.Newobj ? receiverOrigin : null);
                 return;
@@ -2305,7 +2305,7 @@ public static partial class DataFlowAnalyzer
         var passthroughPatterns = context.MatchPassthrough(member).ToList();
         if (passthroughPatterns.Count > 0 || sanitizerPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal))
         {
-            var callNode = context.AddNode("Call", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset);
+            var callNode = context.AddNode("Call", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
             context.AddEdges(combined.NodeIds, callNode.Id, "AssemblyCallReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
             state.Push(combined.Append(callNode.Id), resultOrigin);
         }
@@ -3082,7 +3082,51 @@ public static partial class DataFlowAnalyzer
         var containingType = ResolveMemberParent(reader, member.Parent);
         var signature = ReadSignatureInfo(reader, member.Signature, null);
         var symbol = BuildAssemblyMethodSymbol(containingType, name, signature.ParameterTypes, signature.ReturnsVoid, signature.ReturnType, name);
-        return new AssemblyMemberInfo(symbol, name, containingType, signature.ParameterCount, signature.HasThis, signature.ReturnsVoid, signature.ReturnType, signature.ParameterTypes);
+        return new AssemblyMemberInfo(symbol, name, containingType, signature.ParameterCount, signature.HasThis, signature.ReturnsVoid, signature.ReturnType, signature.ParameterTypes, ReferencedAssemblyName(reader, member.Parent));
+    }
+
+    /// <summary>
+    ///     The assembly reference a member's parent type resolves to, as a display name with its
+    ///     version (<c>System.Net.Http, Version=8.0.0.0</c>); null for the analyzed assembly's own
+    ///     types and shapes with no assembly scope.
+    /// </summary>
+    private static string? ReferencedAssemblyName(MetadataReader reader, EntityHandle parent)
+    {
+        for (var depth = 0; depth < 64; depth++)
+        {
+            switch (parent.Kind)
+            {
+                case HandleKind.TypeSpecification:
+                    var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                    if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                    {
+                        return null;
+                    }
+
+                    blob.ReadSignatureTypeCode();
+                    parent = blob.ReadTypeHandle();
+                    continue;
+                case HandleKind.TypeReference:
+                    var scope = reader.GetTypeReference((TypeReferenceHandle)parent).ResolutionScope;
+                    if (scope.Kind == HandleKind.TypeReference)
+                    {
+                        parent = scope;
+                        continue;
+                    }
+
+                    if (scope.Kind != HandleKind.AssemblyReference)
+                    {
+                        return null;
+                    }
+
+                    var assemblyReference = reader.GetAssemblyReference((AssemblyReferenceHandle)scope);
+                    return string.Create(CultureInfo.InvariantCulture, $"{reader.GetString(assemblyReference.Name)}, Version={assemblyReference.Version}");
+                default:
+                    return null;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -4171,7 +4215,7 @@ public static partial class DataFlowAnalyzer
         };
     }
 
-    private sealed class AssemblyDataFlowContext(DataFlowResult result, DataFlowPatternSet patterns, string basePath) : IDisposable
+    private sealed class AssemblyDataFlowContext(DataFlowResult result, DataFlowPatternSet patterns, string basePath, PackageUrlResolver? sharedPurlResolver = null) : IDisposable
     {
         /// <summary>
         ///     Sink categories whose exploitability hinges on a guard only the source walker can
@@ -4190,7 +4234,7 @@ public static partial class DataFlowAnalyzer
         private readonly HashSet<string> _sliceKeys = result.Slices.Select(slice => $"{slice.SourceId}\u001f{slice.SinkId}\u001f{slice.SinkArgumentIndex}\u001f{slice.SinkArgument}").ToHashSet(StringComparer.Ordinal);
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = result.Edges.GroupBy(edge => edge.SourceId, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         private readonly DataFlowPatternIndex _patternIndex = new(patterns);
-        private readonly PackageUrlResolver _purlResolver = PackageUrlResolver.Create(basePath);
+        private readonly PackageUrlResolver _purlResolver = sharedPurlResolver ?? PackageUrlResolver.Create(basePath);
         private readonly Dictionary<string, AssemblyTaint> _fieldTaints = new(StringComparer.Ordinal);
         // Per field, how many times its stored taint grew; and the reads of the method under analysis.
         private readonly Dictionary<string, int> _fieldVersions = new(StringComparer.Ordinal);
@@ -4728,7 +4772,20 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        public DataFlowNode AddNode(string kind, string name, AssemblyMethodInfo method, string assemblyPath, bool isSource, bool isSink, IReadOnlyCollection<DataFlowPattern> matchedPatterns, string? category, string? symbol, string? typeName, string? code, int ilOffset)
+        // A callee whose assembly name the source compilations did not keep from the tree's build
+        // or restore output bound the framework's copy, so no package the tree merely names may
+        // be credited with the call (issue #148). The version it bound is the one of the
+        // reference the compilations kept for the name, never the callee's AssemblyRef version:
+        // that is what the dependency was compiled against, and the app unifies it to the
+        // framework copy. Records with no callee assembly keep the old answer.
+        private string? ResolvePurl(AssemblyMethodInfo method, string assemblyPath, string? symbol, string? typeName, string? referencedAssembly)
+        {
+            return _purlResolver.TryGetFrameworkBoundName(referencedAssembly, out var boundName)
+                ? _purlResolver.Resolve(boundName, null, symbol, method.Namespace, typeName, assemblyPath, boundToTreeAssembly: true)
+                : _purlResolver.Resolve(method.AssemblyName, Path.GetFileName(assemblyPath), symbol, method.Namespace, typeName, assemblyPath);
+        }
+
+        public DataFlowNode AddNode(string kind, string name, AssemblyMethodInfo method, string assemblyPath, bool isSource, bool isSink, IReadOnlyCollection<DataFlowPattern> matchedPatterns, string? category, string? symbol, string? typeName, string? code, int ilOffset, string? referencedAssembly = null)
         {
             var location = method.ResolveLocation(ilOffset, assemblyPath);
             var assemblyKey = Path.GetFullPath(string.IsNullOrWhiteSpace(method.AssemblyPath) ? assemblyPath : method.AssemblyPath);
@@ -4740,7 +4797,7 @@ public static partial class DataFlowAnalyzer
 
             var path = TreePath(location.FilePath, assemblyKey);
             var purl = matchedPatterns.Select(pattern => pattern.Purl).FirstOrDefault(purl => !string.IsNullOrWhiteSpace(purl)) ??
-                       _purlResolver.Resolve(method.AssemblyName, Path.GetFileName(assemblyPath), symbol, method.Namespace, typeName, assemblyPath);
+                       ResolvePurl(method, assemblyPath, symbol, typeName, referencedAssembly);
             var node = new DataFlowNode
             {
                 Id = $"dfn{++_nodeCounter}",
@@ -4921,8 +4978,10 @@ public static partial class DataFlowAnalyzer
     private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand);
     private sealed record AssemblySuccessor(int Index, bool IsExceptionHandler, ExceptionRegionKind RegionKind);
     private sealed record AssemblySignatureInfo(int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string> ParameterTypes);
-    internal sealed record AssemblyMemberInfo(string Symbol, string Name, string ContainingType, int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string>? ParameterTypes = null)
+    internal sealed record AssemblyMemberInfo(string Symbol, string Name, string ContainingType, int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string>? ParameterTypes = null, string? ReferencedAssembly = null)
     {
+        // ReferencedAssembly: the display name (with version) of the assembly a member reference's
+        // type scope names, the identity the compiler bound the call to (issue #148).
         /// <summary>The rendered parameter types when known (member references render them): instantiation evidence for the reachable walk's type analysis (issue #120).</summary>
         public IReadOnlyList<string> RenderedParameterTypes => ParameterTypes ?? [];
     }

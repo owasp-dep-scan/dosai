@@ -81,6 +81,147 @@ public static class NuGetRestoreCache
             .ToList();
     }
 
+    /// <summary>
+    ///     The package assemblies of each project's own <c>project.assets.json</c>, one entry per
+    ///     assets file in path order, keyed by the project's directory (the folder holding
+    ///     <c>obj</c>). <see cref="GetReferencePaths" /> merges every project into one list where
+    ///     the first project to name an assembly claims it; a mixed tree compiles each target
+    ///     family against its own projects' assemblies only (issue #146), so the net8.0 build of
+    ///     a package one project restores never stands in for the netstandard2.0 build another
+    ///     restores.
+    /// </summary>
+    internal static IReadOnlyList<(string ProjectDirectory, IReadOnlyList<string> Paths)> GetReferenceOffersByProject(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return [];
+        }
+
+        string canonicalRoot;
+        try
+        {
+            canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
+
+        lock (ResultsLock)
+        {
+            if (ProjectOffersByRoot.TryGetValue(canonicalRoot, out var cached))
+            {
+                return cached;
+            }
+
+            var offers = new List<(string, IReadOnlyList<string>)>();
+            var trust = new PackageFolderTrust();
+            var reportedRefusals = new HashSet<string>(StringComparer.Ordinal);
+            var assetsFiles = 0;
+            try
+            {
+                foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(canonicalRoot, "project.assets.json"))
+                {
+                    if (assetsFiles >= MaxAssetsFiles)
+                    {
+                        break;
+                    }
+
+                    if (PathSegments.IsUnderNodeModules(canonicalRoot, assetsFile))
+                    {
+                        continue;
+                    }
+
+                    assetsFiles++;
+                    var paths = new List<string>();
+                    string? restoredProjectPath = null;
+                    ReadAssetsFile(assetsFile, canonicalRoot, trust, reportedRefusals, [], paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase), projectPath => restoredProjectPath = projectPath);
+                    var projectDirectory = OwningProjectDirectory(assetsFile, restoredProjectPath, canonicalRoot);
+                    if (projectDirectory is not null)
+                    {
+                        offers.Add((projectDirectory, paths));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Best-effort, like the merged list: what was read before the failure counts.
+            }
+
+            ProjectOffersByRoot[canonicalRoot] = offers;
+            return offers;
+        }
+    }
+
+    private static readonly Dictionary<string, List<(string ProjectDirectory, IReadOnlyList<string> Paths)>> ProjectOffersByRoot = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     Forgets every per-root result. The MCP server calls this before each tool call so a tree
+    ///     restored or edited between two calls is read fresh, as a new process would read it.
+    /// </summary>
+    internal static void ResetCache()
+    {
+        lock (ResultsLock)
+        {
+            ResultsByRoot.Clear();
+            ProjectOffersByRoot.Clear();
+        }
+    }
+
+    /// <summary>
+    ///     The directory of the project an assets file was restored for. The file names its project
+    ///     in <c>project.restore.projectPath</c>, which holds under every layout; the folder
+    ///     holding <c>obj</c> is only right for the default one (an artifacts layout or a redirected
+    ///     <c>BaseIntermediateOutputPath</c> puts the file elsewhere). The recorded path is used only
+    ///     when it names a directory inside the scan root (checked by path before the
+    ///     directory is looked up, so tree content cannot make Dosai probe any other location) that exists; a restore done on another machine
+    ///     records a location that is not here, and then the one project file of that name in the tree
+    ///     stands for it.
+    /// </summary>
+    internal static string? OwningProjectDirectory(string assetsFile, string? restoredProjectPath, string scanRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(restoredProjectPath))
+        {
+            try
+            {
+                var recorded = restoredProjectPath.Replace('\\', Path.DirectorySeparatorChar);
+                var named = Path.GetDirectoryName(recorded);
+                if (!string.IsNullOrEmpty(named) && Path.IsPathRooted(named))
+                {
+                    // The containment decision is lexical and comes first: a recorded path is tree
+                    // content, and a path outside the scan root (another drive included) must not
+                    // be probed at all.
+                    var full = Path.GetFullPath(named);
+                    if (SafeFileRead.IsWithinRoot(full, scanRoot) && Directory.Exists(full))
+                    {
+                        return full;
+                    }
+                }
+
+                // Restored elsewhere (a CI machine) and scanned as a copy: the project file name
+                // still names the project when exactly one file of that name sits in the tree.
+                var projectFileName = Path.GetFileName(recorded);
+                if (projectFileName.Length > 0 && PathSegments.IsSafeSegment(projectFileName))
+                {
+                    var matches = SafeFileRead.EnumerateTreeFiles(scanRoot, projectFileName)
+                        .Where(match => !PathSegments.IsUnderNodeModules(scanRoot, match))
+                        .Take(2)
+                        .ToList();
+                    if (matches.Count == 1 && Path.GetDirectoryName(Path.GetFullPath(matches[0])) is { } byName)
+                    {
+                        return byName;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                // A malformed recorded path falls back to the folder layout.
+            }
+        }
+
+        return Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(assetsFile)));
+    }
+
     public static NuGetRestoreSummary GetSummary(string? root) => ResolveRoot(root).Summary;
 
     /// <summary>One-line restore-output diagnostics for the root (empty when nothing was found).</summary>
@@ -153,11 +294,17 @@ public static class NuGetRestoreCache
         var trust = new PackageFolderTrust();
         try
         {
-            foreach (var assetsFile in SafeFileRead.EnumerateAllFilesSafe(root, "project.assets.json"))
+            foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
             {
                 if (assetsFiles >= MaxAssetsFiles)
                 {
                     break;
+                }
+
+                if (PathSegments.IsUnderNodeModules(root, assetsFile))
+                {
+                    // An npm package's restore output is not the tree's (issue #153).
+                    continue;
                 }
                 assetsFiles++;
                 declaredPackages += ReadAssetsFile(assetsFile, root, trust, reportedRefusals, diagnostics, referencePaths, referenceFileNames);
@@ -183,7 +330,7 @@ public static class NuGetRestoreCache
     }
 
     /// <summary>Resolves one assets file's package assemblies; returns how many package libraries it declares.</summary>
-    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames)
+    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames, Action<string?>? onProjectPath = null)
     {
         JsonDocument document;
         try
@@ -196,6 +343,15 @@ public static class NuGetRestoreCache
         }
         using (document)
         {
+            if (onProjectPath is not null)
+            {
+                onProjectPath(document.RootElement.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
+                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
+                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
+                    ? projectPathElement.GetString()
+                    : null);
+            }
+
             var relativeAssetsFile = Path.GetRelativePath(scanRoot, assetsFile);
             var libraryPaths = ReadLibraryPaths(document.RootElement);
             var packageFolders = ReadTrustedPackageFolders(document.RootElement, scanRoot, relativeAssetsFile, libraryPaths.Keys.ToList(), trust, reportedRefusals, diagnostics);
@@ -282,6 +438,53 @@ public static class NuGetRestoreCache
     }
 
     /// <summary>
+    ///     The assembly version of one package asset a project.assets.json lists, read from the
+    ///     assembly's metadata under the same trust rules as <see cref="GetReferencePaths" />:
+    ///     only trusted package folders, only plain path segments, and an in-tree folder's
+    ///     asset must resolve back into the folder. Null when the file cannot be found or read
+    ///     (a package missing from the cache), which callers treat as unknown.
+    /// </summary>
+    internal static Version? ReadAssetAssemblyVersion(string scanRoot, IReadOnlyList<string> packageFolderEntries, string libraryPath, string assetName)
+    {
+        try
+        {
+            if (!TrySplitIntoSegments(libraryPath, out var librarySegments) || !TrySplitIntoSegments(assetName, out var assetSegments))
+            {
+                return null;
+            }
+
+            var trust = new PackageFolderTrust();
+            foreach (var entry in packageFolderEntries)
+            {
+                var (refusal, fullPath, inTree) = Classify(entry, scanRoot, trust.ConfiguredRoots);
+                if (refusal != PackageFolderRefusal.None || fullPath is null)
+                {
+                    continue;
+                }
+
+                var candidate = Path.Combine([fullPath, .. librarySegments, .. assetSegments]);
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (inTree && ResolvesOutsideTheFolder(candidate, fullPath))
+                {
+                    return null;
+                }
+
+                return CompilationReferenceSet.ReadRestoredVersion(candidate);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Best-effort: an unreadable asset has an unknown version.
+        }
+
+        return null;
+    }
+
+    /// <summary>
     ///     True when the candidate's physical location (every existing component resolved
     ///     through its links) leaves the package folder's physical location: an in-tree folder
     ///     is tree content, and a link inside it, or one on the way to it, can point anywhere.
@@ -337,7 +540,7 @@ public static class NuGetRestoreCache
     private static readonly System.Text.RegularExpressions.Regex TargetFrameworkRegex =
         new(@"^net(\d+)\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
-    private static List<string> ReadPackageFolderEntries(JsonElement root)
+    internal static List<string> ReadPackageFolderEntries(JsonElement root)
     {
         var folders = new List<string>();
         if (root.TryGetProperty("packageFolders", out var packageFolders))

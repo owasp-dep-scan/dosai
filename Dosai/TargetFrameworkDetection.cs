@@ -150,7 +150,7 @@ internal static class TargetFrameworkDetection
             return projects;
         }
 
-        var projectDirectories = SafeFileRead.EnumerateAllFilesSafe(root, "*" + projectExtension)
+        var projectDirectories = SafeFileRead.EnumerateTreeFiles(root, "*" + projectExtension)
             .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
             .Select(Path.GetDirectoryName)
             .OfType<string>()
@@ -250,7 +250,7 @@ internal static class TargetFrameworkDetection
         });
     }
 
-    private static string? NearestFileUpwards(string directory, string root, string fileName)
+    internal static string? NearestFileUpwards(string directory, string root, string fileName)
     {
         for (var current = directory; current is not null; current = Path.GetDirectoryName(current))
         {
@@ -274,11 +274,11 @@ internal static class TargetFrameworkDetection
         var detected = new List<string>();
         try
         {
-            var projectFiles = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.props"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.targets"));
+            var projectFiles = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.props"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.targets"));
             foreach (var projectFile in projectFiles.Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)))
             {
                 CollectTargetFrameworks(root, Path.GetDirectoryName(projectFile)!, projectFile, detected);
@@ -289,9 +289,16 @@ internal static class TargetFrameworkDetection
             if (detected.Count == 0)
             {
                 // A runtimeconfig only exists in build output, so unlike project files it is read
-                // from bin/obj rather than skipped there.
-                foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+                // from bin/obj rather than skipped there - but never one an npm package ships
+                // (issue #153): it would set the representative target the framework base and
+                // the preprocessor symbols follow.
+                foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
                 {
+                    if (PathSegments.IsUnderNodeModules(root, runtimeConfig))
+                    {
+                        continue;
+                    }
+
                     if (TryDetectFromRuntimeConfig(runtimeConfig, out var targetFramework))
                     {
                         detected.Add(targetFramework);

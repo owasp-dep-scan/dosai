@@ -76,13 +76,27 @@ internal static partial class PathSegments
         {
             return false;
         }
-        if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
+        var segments = relative.Split('/', '\\');
+        // Outside the root means a first segment of exactly "..": a directory such as
+        // "..cache" is an ordinary name below it.
+        if (segments[0] == ".." || Path.IsPathRooted(relative))
         {
             return false;
         }
-        var segments = relative.Split('/', '\\');
         return segments.Take(Math.Max(0, segments.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>
+    ///     True when the file sits below a directory named <c>node_modules</c> under the scan
+    ///     root: an npm package's content, which no tree reader reads as the tree's own (issue
+    ///     #153). nswag ships .NET assemblies, edge-js ships C, C++ and C# sources, and a
+    ///     <c>dotnet-nswag.deps.json</c> names package versions the tree's projects never
+    ///     restore; read as the tree's own build output they became methods, call-graph rows and
+    ///     package purls the tree never declares. Only segments below the root decide, so a scan
+    ///     root inside node_modules (<c>--path app/node_modules/nswag</c>) keeps working.
+    /// </summary>
+    public static bool IsUnderNodeModules(string root, string fullPath) => HasDirectorySegmentBelowRoot(root, fullPath, "node_modules");
+
 
     /// <summary>NuGet package id characters (the shared-framework names are ids of their reference packs).</summary>
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
