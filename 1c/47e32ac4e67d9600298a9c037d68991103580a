@@ -1,0 +1,102 @@
+Dosai/Frameworks/Providers/RazorBlazorProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 222
+  s_bf34b69e7b5008::t_30b53f4b6b16b0 354
+Dosai/Frameworks/Providers/MinimalApiProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 463,528
+Dosai/Frameworks/Providers/GrpcProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 43
+Dosai/FrameworkReferences.cs
+  s_bf34b69e7b5008::t_b7b73df8d1fc97 63-66,68
+  s_bf34b69e7b5008::t_c6515e71274201 164-206
+  s_bf34b69e7b5008::t_e6cd346aafbaec 80-82
+  s_bf34b69e7b5008::t_5c614cf279a1ea 207-216,222-226
+  s_bf34b69e7b5008::t_d4fc9185094d19 89
+Dosai/Frameworks/Providers/BackgroundJobProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 30
+Dosai/Frameworks/Providers/GraphQLODataProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 97,318
+Dosai/Frameworks/Providers/McpProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 32,99
+Dosai/Frameworks/Providers/CommunityHttpProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 30
+Dosai/Frameworks/FrameworkContext.cs
+  s_bf34b69e7b5008::t_da80d3fab422d0 132
+  s_bf34b69e7b5008::t_df0017ca2bdc87 41-50,52-54
+  s_bf34b69e7b5008::t_6d1bbb78924a7c 208,211,213-228
+  s_bf34b69e7b5008::t_31e37384162498 420,425
+  s_bf34b69e7b5008::t_e091154dbff978 366,411-419,421-424,426-432
+  s_bf34b69e7b5008::t_a064f723f6cc1b 11,14-19,22
+  s_bf34b69e7b5008::t_3862c307fd617c 237-238,244-251,259-260,262,264-267,269-292,295-296,303-310,312-330,333-334,338-365
+  s_bf34b69e7b5008::t_8073449786446b 397
+  s_bf34b69e7b5008::t_88646fa64a1185 519,528
+  s_bf34b69e7b5008::t_dc685f0e18b1a8 487
+  s_bf34b69e7b5008::t_bd684c519238d2 387-388,394,396,399,401,403-405,407
+  s_bf34b69e7b5008::t_7abaed83e5d6cf 382-386,389-393,395,398,400,402,406,408-409
+  s_bf34b69e7b5008::t_cbd863427d00f1 23,367
+Dosai/Frameworks/Providers/OrleansProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 27
+Dosai/Frameworks/SecurityAnalyzer.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 397,869
+Dosai.Tests/Issue127FrameworkBindingTests.cs
+  s_bf34b69e7b5008::t_a6a78dc7a73663 206,212-218,221,317,373,384-385,387-389
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_bf34b69e7b5008::t_f4418a442ce7e9 224,228
+  s_bf34b69e7b5008::t_a47ec644735fc2 7-16,94-122,142-146,159,167,169-176,179-184,188,197-223,225-227,229-236,238
+  s_bf34b69e7b5008::t_495f9db90d8168 240-245
+Dosai.Tests/SourceFamiliesTests.cs
+  s_bf34b69e7b5008::t_4c6099a1f2bd78 116-117,143
+  s_bf34b69e7b5008::t_5b717c2f7df6ea 1-56,58-69,71,73,75-76,78-102,104,106,108-109,111-115,118-128,130-133,135-142,144-149,151-152,154-179,181-182,184-190
+  s_bf34b69e7b5008::t_690df44a99b3cf 57,70,72,74,77,103,105,107,110,129,134,150,153,180,183
+Dosai/Frameworks/Providers/MessagingProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 54,342,469
+Dosai/Frameworks/Providers/LlmSdkProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 40
+Dosai/Frameworks/Providers/LegacyDotNetWebProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 28
+Dosai/SourceFamilies.cs
+  s_bf34b69e7b5008::t_a56f962a000b64 282-283
+  s_bf34b69e7b5008::t_e8a6fc1c3ea3d5 284-288
+  s_bf34b69e7b5008::t_e51ad99f8a7ee9 3-51,56-57,60-132,142-276,280,289-298
+  s_bf34b69e7b5008::t_bcf9d0018d3eea 133-141
+  s_bf34b69e7b5008::t_947dacb6b10f49 1-2
+  s_bf34b69e7b5008::t_44c49ae351cacb 52-55,58-59
+  s_bf34b69e7b5008::t_02c153007f70b3 277-279,281
+Dosai/Frameworks/Providers/ServerlessProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 38
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_9c3591eb7ce6e4 860-863,865-868,872,874,876-877
+  s_bf34b69e7b5008::t_0340abaa139573 3243-3245
+  s_bf34b69e7b5008::t_5c4493693ec59a 4461-4462,4464-4467,4469
+  s_bf34b69e7b5008::t_1eb017ae959f5f 732
+  s_bf34b69e7b5008::t_0e9e3bc7558c64 3325,3402
+  s_bf34b69e7b5008::t_e6a2bf20787ecf 3246-3248,3253-3254
+  s_bf34b69e7b5008::t_6240d4909bde37 3144-3147,3156,3164-3166,3168,3177,3179,3184,3193-3235
+  s_bf34b69e7b5008::t_a61fedf82b5503 3309-3313,3386-3390
+  s_bf34b69e7b5008::t_f5f1057daf336d 3514-3518,3520,3528-3531,3533
+  s_bf34b69e7b5008::t_cd97e4648656ba 3290-3308,3315,3317-3324,3326-3359,3361
+  s_bf34b69e7b5008::t_900bd0849bd2ed 3362,3434-3435,4463,4468
+  s_bf34b69e7b5008::t_1c0d604d48d8f3 3148-3155
+  s_bf34b69e7b5008::t_c4423944d4acc9 3314,3376-3385,3391-3392,3394-3401,3403-3433,3436-3440,3445,3450,3469,3471,3474,3476
+  s_bf34b69e7b5008::t_d09aa9db4fc63c 827-835
+  s_bf34b69e7b5008::t_c273cedf39037a 4605-4611,4613,4616-4619
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 39
+Dosai/Frameworks/Providers/SignalRProvider.cs
+  s_bf34b69e7b5008::t_0ea6e3e5a0d629 52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c47e32ac4e67d9600298a9c037d68991103580a",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
