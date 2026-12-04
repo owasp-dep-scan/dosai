@@ -1,0 +1,36 @@
+Dosai/TargetFrameworkDetection.cs
+  s_bf34b69e7b5008::t_1d69148734f7c8 297-301
+  s_bf34b69e7b5008::t_de73b947a0cf60 253
+  s_bf34b69e7b5008::t_0f2c6aa4691ab7 292-294
+Dosai/SafeFileRead.cs
+  s_bf34b69e7b5008::t_b76a26174e2721 1201-1218
+  s_bf34b69e7b5008::t_8f98cec4569792 636-640,647-655,658,663-688,690
+Dosai/NuGetRestoreCache.cs
+  s_bf34b69e7b5008::t_0f2c6aa4691ab7 158-163
+Dosai.Tests/Issue152TreeInventoryTests.cs
+  s_bf34b69e7b5008::t_b74571bf8d1ab5 74-75,87,95-96,98-123
+  s_bf34b69e7b5008::t_d1d2cd41353ffc 71-73,88-94,97,124-125
+  s_bf34b69e7b5008::t_88b524d84b5963 76-86
+  s_bf34b69e7b5008::t_150c66ed58c929 70
+Dosai/LanguageVersionDetection.cs
+  s_bf34b69e7b5008::t_0f2c6aa4691ab7 152-153
+  s_bf34b69e7b5008::t_a47021b61c032f 163-168,172-175,177-180,182-187,189,192,194-195,199-236,242
+Dosai/DataFlow.cs
+  s_bf34b69e7b5008::t_0f2c6aa4691ab7 1958,1960
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c17e6e2a9aed65da130eda28cb6cdc3ca95d5c4",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
