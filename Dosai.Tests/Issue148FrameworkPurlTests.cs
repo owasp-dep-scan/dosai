@@ -163,4 +163,38 @@ public static class Program
         // record never takes a package-table purl.
         Assert.Null(resolver.Resolve(assembly: boundAssembly, symbol: "Contoso.Widget.Do", boundToTreeAssembly: true));
     }
+
+    [Fact]
+    public void Resolve_FrameworkBoundRecord_KeepsTheRestoreEvidenceButNotTheNameFallback()
+    {
+        using var fixture = new TempDir();
+        // OldLib's shape (issue #81's fixture): the closure evidences the assembly itself, so a
+        // record bound to the framework's copy of that name reports the project's own version.
+        Write(System.IO.Path.Combine(fixture.Path, "OldLib"), "OldLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "OldLib", "obj"), "project.assets.json", """
+{
+  "version": 3,
+  "targets": { "net10.0": { "System.Text.Json/4.7.2": { "type": "package", "compile": { "lib/net8.0/System.Text.Json.dll": {} } } } },
+  "libraries": { "System.Text.Json/4.7.2": { "type": "package", "path": "system.text.json/4.7.2" } },
+  "project": { "restore": { "projectPath": "OldLib.csproj" } }
+}
+""");
+        // Http's shape (issue #148): the closure names the package but restore lists only _._
+        // placeholders for the target, so nothing evidences the assembly.
+        Write(System.IO.Path.Combine(fixture.Path, "Http"), "Http.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"System.Net.Http\" Version=\"4.3.0\" /></ItemGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Http", "obj"), "project.assets.json", """
+{
+  "version": 3,
+  "targets": { "net11.0": { "System.Net.Http/4.3.0": { "type": "package", "compile": { "ref/netstandard1.3/_._": {} } } } },
+  "libraries": { "System.Net.Http/4.3.0": { "type": "package", "path": "system.net.http/4.3.0" } },
+  "project": { "restore": { "projectPath": "Http/Http.csproj" } }
+}
+""");
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+
+        var oldLibLocation = System.IO.Path.Combine("OldLib", "Class1.cs");
+        Assert.Equal("pkg:nuget/System.Text.Json@4.7.2", resolver.Resolve(assembly: "System.Text.Json, Version=8.0.0.0, Culture=neutral", symbol: "System.Text.Json.JsonSerializer.Serialize(object)", location: oldLibLocation, boundToTreeAssembly: true));
+        var httpLocation = System.IO.Path.Combine("Http", "Program.cs");
+        Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(assembly: "System.Net.Http, Version=11.0.0.0, Culture=neutral", symbol: "System.Net.Http.HttpClient.get_Timeout():System.TimeSpan", location: httpLocation, boundToTreeAssembly: true));
+    }
 }

@@ -1272,8 +1272,10 @@ public static partial class Dosai
                 return null;
             }
             // A node whose assembly names something the compilation did not keep from the tree
-            // bound a framework reference (issue #148); the package tables must not answer for
-            // it. IL-built nodes name the tree file they were read from, which the set holds.
+            // bound a framework reference; the package tables answer only through the restore
+            // output's assembly evidence, never through the name fallback (issue #148). A node
+            // shared by projects that disagree on the version keeps the tree-wide answer,
+            // because the restore evidence is tree-wide too (issue #81).
             var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location, boundToTreeAssembly: BoundToTreeOutput(node.Assembly, node.Module))
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).

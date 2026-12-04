@@ -150,6 +150,15 @@ public sealed partial class PackageUrlResolver
         /// <summary>An assembly or module name: an assembly the package ships, else a package of that name.</summary>
         public bool TryGetAssembly(ReadOnlySpan<char> name, out string? purl) => _assembliesBySpan.TryGetValue(name, out purl) || _packagesBySpan.TryGetValue(name, out purl);
 
+        /// <summary>
+        ///     Whether the scope's restore output evidences an assembly of this simple name - what
+        ///     a package ships for the target, not a package that merely shares its name. A record
+        ///     bound to the framework's copy of a name the project restores keeps that project's
+        ///     answer (issue #81's union-binding contract); a record bound to a framework assembly
+        ///     the closure only names must not take the package's purl (issue #148).
+        /// </summary>
+        public bool TryGetAssemblyFromRestoreOutput(ReadOnlySpan<char> name, out string? purl) => _assembliesBySpan.TryGetValue(name, out purl);
+
         /// <summary>A qualified-name prefix: a package of that name, else an assembly a package ships under it.</summary>
         public bool TryGetPrefix(ReadOnlySpan<char> name, out string? purl)
         {
@@ -591,6 +600,14 @@ public sealed partial class PackageUrlResolver
             return purl;
         }
 
+        // A framework-bound record keeps the restore output's assembly evidence, but the
+        // package-name fallback and the qualified-name prefix match are closed to it: a package
+        // that ships no assembly of the bound name for the target must not take the call.
+        if (boundToTreeAssembly && (TryResolveRestoredAssembly(project, AssemblyCandidate(assembly), out purl) || TryResolveRestoredAssembly(project, AssemblyCandidate(module), out purl)))
+        {
+            return purl;
+        }
+
         // A qualified name - the symbol, else the type name, else the namespace - belongs to the
         // longest package (or packaged assembly) name it equals or continues with a dot:
         // Serilog.Sinks.Console.ConsoleSink is Serilog.Sinks.Console's even when Serilog is
@@ -603,7 +620,7 @@ public sealed partial class PackageUrlResolver
             return purl;
         }
 
-        // A framework-bound record skips the package tables but keeps the versionless framework
+        // A framework-bound record with no restore evidence keeps the versionless framework
         // fallback (pkg:nuget/System.* from the qualified name), which is what the resolution
         // order documents for framework APIs.
         if (firstQualifiedName is null)
@@ -613,6 +630,28 @@ public sealed partial class PackageUrlResolver
         }
 
         return firstQualifiedName is not null && TryResolveSystemPurl(firstQualifiedName, out var systemPurl) ? systemPurl : null;
+    }
+
+    /// <summary>
+    ///     The restore output's own assembly evidence for one simple name - <see cref="PackageTables.TryGetAssemblyFromRestoreOutput" />
+    ///     against the record's project first, then the whole tree under the same closure rule as
+    ///     <see cref="TryResolveAssembly" />. A _._ placeholder adds nothing here, so a package
+    ///     that provides no assembly for the target never answers.
+    /// </summary>
+    private bool TryResolveRestoredAssembly(PackageTables? project, ReadOnlySpan<char> candidate, out string? purl)
+    {
+        purl = null;
+        if (candidate.IsEmpty)
+        {
+            return false;
+        }
+
+        if (project is not null && project.TryGetAssemblyFromRestoreOutput(candidate, out purl))
+        {
+            return true;
+        }
+
+        return (project is not { HasPackageClosure: true } || project.IsDirectReference(candidate)) && _tree.TryGetAssemblyFromRestoreOutput(candidate, out purl);
     }
 
     /// <summary>
