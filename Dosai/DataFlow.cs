@@ -1954,12 +1954,12 @@ public static partial class DataFlowAnalyzer
             // such an assembly, so the compilation must not take it from here either. The
             // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
-            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(rootDirectory);
+            var outsideRoot = new SafeFileRead.OutsideRootMemo(rootDirectory);
             foreach (var assemblyPath in SafeFileRead.EnumerateTreeFiles(rootDirectory, "*.dll", diagnostics.Add).Where(IsManagedAssembly)
                          .Where(assemblyPath => !PathSegments.IsUnderNodeModules(rootDirectory, assemblyPath))
                          .Where(assemblyPath => !TreeFrameworks.IsBuiltFromSource(path, assemblyPath)))
             {
-                if (SafeFileRead.IsOutsideRootPhysically(assemblyPath, rootDirectory, physicalRoot))
+                if (outsideRoot.IsOutside(assemblyPath))
                 {
                     if (reportedOutside.Add(assemblyPath))
                     {

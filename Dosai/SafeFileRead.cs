@@ -844,6 +844,38 @@ internal static partial class SafeFileRead
     }
 
     /// <summary>
+    ///     Discovery-filter answers of <see cref="IsOutsideRootPhysically" /> for one root,
+    ///     remembered by path: one methods run asked the same assembly three times (once per
+    ///     discovery pass), and each answer resolved every path component down from the file
+    ///     system root, which on a built tree was a third of the discovery time (issue #150).
+    ///     The open itself proves the handle per read, so a link swapped after the answer was
+    ///     remembered is still refused at the read; this memo only spares the walk's own
+    ///     filtering. The confinement walk never uses it - its check decides where the walk
+    ///     may descend, so it must look at the directory as it is now.
+    /// </summary>
+    internal sealed class OutsideRootMemo(string root)
+    {
+        private readonly string? _physicalRoot = TryResolvePhysicalPath(root);
+        private readonly Dictionary<string, bool> _answers = new(PathComparer);
+        private readonly Lock _lock = new();
+
+        public bool IsOutside(string path)
+        {
+            lock (_lock)
+            {
+                if (_answers.TryGetValue(path, out var cached))
+                {
+                    return cached;
+                }
+
+                var answer = IsOutsideRootPhysically(path, root, _physicalRoot);
+                _answers[path] = answer;
+                return answer;
+            }
+        }
+    }
+
+    /// <summary>
     ///     Fully resolved form of <paramref name="path" />: every existing component is
     ///     substituted with its final link target, walking down from the path root, and
     ///     components past the first missing one are kept as written - they cannot be links yet,
@@ -1052,11 +1084,23 @@ internal static partial class SafeFileRead
 ///     <see cref="File.OpenHandle" />, so reads go through <see cref="RandomAccess" /> at the
 ///     stream's position. Every read fills across short reads and stops at the stat size.
 /// </summary>
+/// <remarks>
+///     Reads are served through one internal buffer, refilled at the stream's position: a
+///     <see cref="System.Reflection.PortableExecutable.PEReader" /> reads PE headers a field at
+///     a time and seeks back between passes, and every small read was a system call of its own,
+///     which on a built tree was most of the wall-clock regression of issue #147 (issue #150).
+///     A seek inside the buffered range moves the position only; the descriptor is positioned
+///     when the next refill or raw read needs it.
+/// </remarks>
 internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
 {
+    private const int BufferSize = 4096;
     private readonly long _length = GetLengthOrRefuse(handle);
     private long _position;
     private bool _disposed;
+    private byte[]? _buffer;
+    private long _bufferStart;
+    private int _bufferCount;
 
     public SafeFileHandle Handle => handle;
 
@@ -1108,21 +1152,7 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
     public override int Read(byte[] buffer, int offset, int count)
     {
         ValidateBuffer(buffer, offset, count);
-        var total = 0;
-        while (total < count && _position < _length)
-        {
-            // A read() can return fewer bytes than asked (a signal landing mid-transfer
-            // does that without EINTR, and busy parallel runs make it observable); callers
-            // like ZipArchive's end-of-file scan rely on full reads, so fill before returning.
-            var read = ReadAtPosition(buffer.AsSpan(offset + total, count - total));
-            if (read <= 0)
-            {
-                break;
-            }
-            _position += read;
-            total += read;
-        }
-        return total;
+        return Read(buffer.AsSpan(offset, count));
     }
 
     public override int Read(Span<byte> buffer)
@@ -1130,13 +1160,19 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         var total = 0;
         while (total < buffer.Length && _position < _length)
         {
-            var read = ReadAtPosition(buffer[total..]);
-            if (read <= 0)
+            if (!EnsureBuffered())
             {
                 break;
             }
-            _position += read;
-            total += read;
+
+            // A read() can return fewer bytes than asked (a signal landing mid-transfer
+            // does that without EINTR, and busy parallel runs make it observable); callers
+            // like ZipArchive's end-of-file scan rely on full reads, so the buffer serves
+            // what it holds and the loop keeps filling before returning.
+            var available = (int)Math.Min((long)buffer.Length - total, _bufferStart + _bufferCount - _position);
+            _buffer!.AsSpan((int)(_position - _bufferStart), available).CopyTo(buffer[total..]);
+            _position += available;
+            total += available;
         }
         return total;
     }
@@ -1163,11 +1199,39 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         {
             throw new IOException("seek before the start of the file");
         }
-        _position = OperatingSystem.IsWindows() ? target : SafeFileRead.Native.SeekDescriptor(handle, target);
+
+        // Inside the buffered range the descriptor needs no positioning; the next refill
+        // positions it when the read leaves the range.
+        _position = target;
         return _position;
     }
 
-    /// <summary>One read at the stream's position, capped at the stat size.</summary>
+    /// <summary>
+    ///     Whether the stream's position is covered by the buffer, refilling it there when it
+    ///     is not. The refill reads the descriptor at the position, which positions it (an
+    ///     explicit offset on Windows, an <c>lseek</c> before the read on Unix), so a seek that
+    ///     only moved the stream's position is safe.
+    /// </summary>
+    private bool EnsureBuffered()
+    {
+        if (_position >= _bufferStart && _position < _bufferStart + _bufferCount)
+        {
+            return true;
+        }
+
+        var remaining = _length - _position;
+        if (remaining <= 0)
+        {
+            return false;
+        }
+
+        _buffer ??= new byte[BufferSize];
+        _bufferStart = _position;
+        _bufferCount = ReadAtPosition(_buffer.AsSpan(0, (int)Math.Min(BufferSize, remaining)));
+        return _bufferCount > 0;
+    }
+
+    /// <summary>One descriptor read at the stream's position, capped at the stat size.</summary>
     private int ReadAtPosition(Span<byte> buffer)
     {
         var remaining = _length - _position;
@@ -1175,9 +1239,16 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         {
             buffer = buffer[..(int)remaining];
         }
-        return OperatingSystem.IsWindows()
-            ? RandomAccess.Read(handle, buffer, _position)
-            : SafeFileRead.Native.ReadFromDescriptor(handle, buffer);
+        if (OperatingSystem.IsWindows())
+        {
+            return RandomAccess.Read(handle, buffer, _position);
+        }
+
+        // The descriptor's own position is whatever the last refill or raw read left it at, so
+        // every descriptor read positions first; inside one buffered refill that is one lseek
+        // per 4 KiB instead of one per field.
+        SafeFileRead.Native.SeekDescriptor(handle, _position);
+        return SafeFileRead.Native.ReadFromDescriptor(handle, buffer);
     }
 
     public override void Flush() { }

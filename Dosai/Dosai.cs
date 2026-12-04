@@ -5682,7 +5682,7 @@ public static partial class Dosai
             using var discoveryPhase = DebugLog.Enabled ? DebugLog.Phase($"discovery {string.Join("/", fileExtensions)}") : null;
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
-            var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
+            var outsideRoot = new SafeFileRead.OutsideRootMemo(path);
             foreach (var inputFile in SafeFileRead.EnumerateTreeFiles(path))
             {
                 var extension = Path.GetExtension(inputFile);
@@ -5694,7 +5694,7 @@ public static partial class Dosai
                 // tree content pointing at a machine location: its types would join the
                 // compilation exactly like a package folder planted in the assets file, so it
                 // is not the tree's build output. Source files keep following links.
-                if (!sourceExtensions.Contains(extension) && SafeFileRead.IsOutsideRootPhysically(inputFile, path, physicalRoot))
+                if (!sourceExtensions.Contains(extension) && outsideRoot.IsOutside(inputFile))
                 {
                     skippedBuildOutput++;
                     continue;
