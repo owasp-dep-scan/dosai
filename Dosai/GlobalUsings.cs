@@ -379,7 +379,7 @@ internal static partial class GlobalUsings
     ///     hold top-level statements, which only an entry point can. A file inside a project's
     ///     directory is that project's source (the SDK's default compile glob).
     /// </summary>
-    private static List<(string File, string Text)> FileBasedApps(string root, List<string> projects)
+    internal static List<(string File, string Text)> FileBasedApps(string root, List<string> projects)
     {
         var projectDirectories = new HashSet<string>(projects.Select(project => Path.GetDirectoryName(project)!), SafeFileRead.PathComparer);
         var apps = new List<(string File, string Text)>();

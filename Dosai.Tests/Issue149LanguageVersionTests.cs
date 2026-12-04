@@ -168,6 +168,194 @@ namespace Repro
         Assert.Contains(slice.MethodCalls!, call => call.FileName == "Holder.cs" && call.TargetId!.Contains("FieldInfo.GetValue", StringComparison.Ordinal));
     }
 
+    private const string RecordSource = """
+namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }
+
+namespace Legacy
+{
+    public record Order(string Id, decimal Total)
+    {
+        public string Describe() => System.String.Format("{0}:{1}", Id, Total);
+    }
+
+    public static class Shop
+    {
+        public static string Run() => new Order("a", 1m).Describe();
+    }
+}
+""";
+
+    private const string Net48Project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net48</TargetFramework></PropertyGroup></Project>\n";
+
+    private static string LatestProps => "<Project><PropertyGroup><LangVersion>latest</LangVersion></PropertyGroup></Project>\n";
+
+    /// <summary>The record parsed: its members belong to the type, not to the placeholder a failed parse leaves.</summary>
+    private static void AssertRecordParsed(MethodsSlice slice)
+    {
+        Assert.Contains(slice.Methods!, method => method.ClassName == "Order" && method.Name == "Describe");
+        Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+    }
+
+    [Fact]
+    public void GetMethods_LangVersionInAFileDirectoryBuildPropsImports_IsRead()
+    {
+        using var fixture = new TempDir();
+        Write(fixture.Path, "Directory.Build.props", "<Project>\n  <Import Project=\"build/Common.props\" />\n</Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "build"), "Common.props", LatestProps);
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Legacy.csproj", Net48Project);
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Order.cs", RecordSource);
+
+        AssertRecordParsed(Depscan.Dosai.GetMethodsSlice(fixture.Path));
+    }
+
+    [Fact]
+    public void GetMethods_CommentedOutLangVersion_IsNotRead()
+    {
+        using var fixture = new TempDir();
+        var app = System.IO.Path.Combine(fixture.Path, "App");
+        Write(app, "Directory.Build.props", "<Project>\n  <PropertyGroup>\n    <!-- Older branches pinned <LangVersion>7.3</LangVersion>; the SDK default applies now. -->\n    <Nullable>enable</Nullable>\n  </PropertyGroup>\n</Project>\n");
+        Write(app, "App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(app, "Order.cs", "namespace App;\n\npublic record Order(string Id, decimal Total)\n{\n    public string Describe() => string.Format(\"{0}:{1}\", Id, Total);\n}\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(app);
+
+        Assert.Contains(slice.Methods!, method => method.ClassName == "Order" && method.Name == "Describe");
+        Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+        Assert.Equal(12, LanguageVersionDetection.ForRoot(app).Choice.Major);
+    }
+
+    [Fact]
+    public void GetMethods_LangVersionThroughAPropertyReference_IsResolved()
+    {
+        using var fixture = new TempDir();
+        Write(fixture.Path, "Directory.Build.props", "<Project><PropertyGroup><RepoLangVersion>latest</RepoLangVersion><LangVersion>$(RepoLangVersion)</LangVersion></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Legacy.csproj", Net48Project);
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Order.cs", RecordSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        AssertRecordParsed(slice);
+        Assert.DoesNotContain(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("refers to a property Dosai cannot evaluate", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_LangVersionThroughAnUnknownProperty_ParsesHighAndSaysSo()
+    {
+        using var fixture = new TempDir();
+        Write(fixture.Path, "Directory.Build.props", "<Project><PropertyGroup><LangVersion>$(FromTheEnvironment)</LangVersion></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Legacy.csproj", Net48Project);
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Order.cs", RecordSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        AssertRecordParsed(slice);
+        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("'$(FromTheEnvironment)'", StringComparison.Ordinal) && diagnostic.Contains("cannot evaluate", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_ScanOfASubdirectory_ReadsTheDirectoryBuildPropsAboveTheRoot()
+    {
+        using var fixture = new TempDir();
+        Write(fixture.Path, "Directory.Build.props", LatestProps);
+        var legacy = System.IO.Path.Combine(fixture.Path, "src", "Legacy");
+        Write(legacy, "Legacy.csproj", Net48Project);
+        Write(legacy, "Order.cs", RecordSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(legacy);
+
+        AssertRecordParsed(slice);
+        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("above the scan root", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_ConditionedLangVersion_DoesNotLowerAnotherTarget()
+    {
+        using var fixture = new TempDir();
+        var lib = System.IO.Path.Combine(fixture.Path, "Lib");
+        Write(lib, "Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>\n  </PropertyGroup>\n  <PropertyGroup Condition=\"'$(TargetFramework)' == 'netstandard2.0'\">\n    <LangVersion>8.0</LangVersion>\n  </PropertyGroup>\n</Project>\n");
+        Write(lib, "Modern.cs", "#if NET8_0_OR_GREATER\nnamespace Lib.Modern;\n\npublic readonly record struct Point(int X, int Y)\n{\n    public int Length() => System.Math.Max(X, Y);\n}\n\npublic static class Geometry\n{\n    public static int Run() => new Point(1, 2).Length();\n}\n#endif\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(lib);
+
+        Assert.Contains(slice.Methods!, method => method.ClassName == "Point" && method.Name == "Length");
+        Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+        Assert.Equal(12, LanguageVersionDetection.ForRoot(lib).Choice.Major);
+        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("under a condition", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_LatestOnNet11_IsCSharp15()
+    {
+        using var fixture = new TempDir();
+        var app = System.IO.Path.Combine(fixture.Path, "App");
+        Write(app, "App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><LangVersion>latest</LangVersion></PropertyGroup></Project>\n");
+        Write(app, "Pets.cs", "namespace App;\n\npublic record Cat(string Name);\npublic record Dog(string Name);\npublic union Pet(Cat, Dog);\n\npublic static class Vet\n{\n    public static string Name(Pet pet) => pet switch\n    {\n        Cat c => c.Name.ToUpperInvariant(),\n        Dog d => d.Name.ToLowerInvariant(),\n    };\n}\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(app);
+
+        Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+        Assert.True(LanguageVersionDetection.ForRoot(app).Choice.IsPreview);
+    }
+
+    [Fact]
+    public void GetMethods_FileBasedAppBesideAnOlderProject_ParsesAtTheSdksVersion()
+    {
+        using var fixture = new TempDir();
+        var legacy = System.IO.Path.Combine(fixture.Path, "Legacy");
+        Write(legacy, "Legacy.csproj", Net48Project);
+        Write(legacy, "Shop.cs", "namespace Legacy\n{\n    public static class Shop\n    {\n        public static string Run() => System.String.Concat(\"a\", \"b\");\n    }\n}\n");
+        Write(System.IO.Path.Combine(fixture.Path, "tools"), "report.cs", "#!/usr/bin/env dotnet\n#:package Newtonsoft.Json@13.0.3\nvar order = new Order(\"a\", 1m);\nSystem.Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(order.Describe()));\n\nrecord Order(string Id, decimal Total)\n{\n    public string Describe() => string.Format(\"{0}:{1}\", Id, Total);\n}\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Contains(slice.Methods!, method => method.ClassName == "Order" && method.Name == "Describe");
+        Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+        Assert.True(LanguageVersionDetection.ForRoot(fixture.Path).Choice.IsPreview);
+    }
+
+    [Fact]
+    public void GetMethods_ProjectsAtTheSameVersion_GiveNoDisagreementNote()
+    {
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "AWin"), "AWin.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "BCore"), "BCore.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "BCore"), "B.cs", "namespace B { public class C { public int M() => 1; } }\n");
+
+        var notes = LanguageVersionDetection.ForRoot(fixture.Path).Notes;
+
+        Assert.DoesNotContain(notes, note => note.Contains("different C# versions", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_MixedVersions_NoteExplainsTheRoslynLimit()
+    {
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "A.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "B"), "B.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+
+        var notes = LanguageVersionDetection.ForRoot(fixture.Path).Notes;
+
+        Assert.Contains(notes, note => note.Contains("Roslyn rejects a compilation whose syntax trees carry different language versions", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Roslyn_RejectsATreeAtAnotherLanguageVersionInOneCompilation()
+    {
+        // The fact the parse-at-the-highest decision stands on: a project's own version cannot
+        // be given to its files beside another project's in one compilation.
+        var low = CSharpSyntaxTree.ParseText("class A {}", new CSharpParseOptions(LanguageVersion.CSharp12));
+        var high = CSharpSyntaxTree.ParseText("class B {}", new CSharpParseOptions(LanguageVersion.CSharp14));
+        Assert.Throws<ArgumentException>(() => CSharpCompilation.Create("mixed", [low, high]));
+    }
+
+    [Fact]
+    public void ParseExplicit_LatestNeverFallsBelowTheTargetsDefault()
+    {
+        AssertPreview(LanguageVersionDetection.ParseExplicit("latest", LanguageVersionDetection.ForTargetFramework("net11.0"))!.Value);
+        AssertPreview(LanguageVersionDetection.ParseExplicit("default", LanguageVersionDetection.ForTargetFramework("net11.0"))!.Value);
+        AssertChoice(LanguageVersionDetection.ParseExplicit("latestMajor", LanguageVersionDetection.ForTargetFramework("net8.0"))!.Value, LanguageVersionDetection.LatestNamedMajor, 0);
+    }
+
     [Fact]
     public void ForTargetFramework_MapsTheSdkDefaults()
     {

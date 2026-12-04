@@ -17,14 +17,24 @@ namespace Depscan;
 /// <remarks>
 ///     <para>
 ///         One Roslyn compilation cannot hold two language versions (<c>CSharpCompilation.Create</c>
-///         throws <c>ArgumentException: Inconsistent language versions</c>), and Dosai builds one
-///         compilation per tree (the issue #65 memory contract). A tree of projects building at
+///         throws <c>ArgumentException: Inconsistent language versions</c>), and every source
+///         compilation of a tree takes the trees of many projects. A tree of projects building at
 ///         different versions therefore parses at one representative: the highest any project
 ///         builds with. The highest keeps every file parseable - a lower representative makes a
 ///         newer project's files fail to parse and silently drop from every result - at the cost
 ///         of the known semantic risk of a higher one: a construct that binds differently under a
 ///         newer version binds the newer way (issue #149). Projects whose own version differs
-///         surface in a diagnostic.
+///         surface in a diagnostic. Re-parsing only the files that fail at the chosen version
+///         (at Preview) is not possible for the same reason: one such file in a compilation of
+///         trees at another version makes the whole compilation throw.
+///     </para>
+///     <para>
+///         <c>LangVersion</c> is read the way MSBuild evaluates it: through
+///         <see cref="MsBuildImports" /> (imports followed, comments ignored), from the nearest
+///         <c>Directory.Build.props</c> and <c>.targets</c> (above the scan root too, since a
+///         scan of one project directory builds with the repository's files), the project and
+///         what it imports. A value that depends on a condition, a property Dosai cannot
+///         evaluate or an unreadable file errs toward the higher version and says so.
 ///     </para>
 ///     <para>
 ///         A target whose default the referenced compiler cannot name parses at
@@ -112,7 +122,26 @@ internal static partial class LanguageVersionDetection
             }
         }
 
-        var computed = ComputeForRoot(root);
+        // Finding a file-based app parses candidate files, and that parse asks for this root's
+        // version: the nested question gets the widest grammar, which is also the right one for
+        // asking whether a file holds top-level statements, and is never cached.
+        if (Resolving is { } resolving && resolving.Contains(root))
+        {
+            return (PreviewChoice, []);
+        }
+
+        var inProgress = Resolving ??= new HashSet<string>(SafeFileRead.PathComparer);
+        inProgress.Add(root);
+        (LanguageVersionChoice, List<string>) computed;
+        try
+        {
+            computed = ComputeForRoot(root);
+        }
+        finally
+        {
+            inProgress.Remove(root);
+        }
+
         lock (RootLock)
         {
             ChoiceByRoot[root] = computed;
@@ -120,54 +149,125 @@ internal static partial class LanguageVersionDetection
         }
     }
 
+    [ThreadStatic]
+    private static HashSet<string>? Resolving;
+
     private static (LanguageVersionChoice, List<string>) ComputeForRoot(string root)
     {
-        var notes = new List<string>();
+        var notes = new SortedSet<string>(StringComparer.Ordinal);
         var best = default(LanguageVersionChoice);
         var bestSet = false;
         var distinct = new Dictionary<string, LanguageVersionChoice>(StringComparer.Ordinal);
         foreach (var project in TargetFrameworkDetection.ProjectsUnder(root, ".csproj"))
         {
-            var choice = ForProject(root, project);
+            var choice = ForProject(root, project, notes);
             if (choice is null)
             {
                 continue;
             }
 
             distinct[$"{project.ProjectFile}: {choice.Value.DisplayName}"] = choice.Value;
-            if (!bestSet || choice.Value.CompareTo(best) > 0)
-            {
-                best = choice.Value;
-                bestSet = true;
-            }
+            Consider(choice.Value);
         }
 
         if (!bestSet)
         {
-            return (PreviewChoice, notes);
+            return (PreviewChoice, [.. notes]);
         }
 
-        if (distinct.Count > 1)
+        // A file-based app builds with the SDK's own target and language version (its virtual
+        // project, unless `#:property` says otherwise), whatever the projects beside it build
+        // with. A tree already at Preview needs no scan for them.
+        if (!best.IsPreview)
+        {
+            foreach (var (file, version) in FileBasedAppVersions(root))
+            {
+                distinct[$"{Path.GetRelativePath(root, file)}: {version.DisplayName}"] = version;
+                Consider(version);
+            }
+        }
+
+        var versions = distinct.Values.Distinct().ToList();
+        if (versions.Count > 1)
         {
             var entries = distinct.Keys.Order(StringComparer.Ordinal).ToList();
             var detail = string.Join(", ", entries.Take(5)) + (entries.Count > 5 ? ", ..." : string.Empty);
             notes.Add(string.Create(CultureInfo.InvariantCulture,
-                $"Projects under the tree build at different C# versions ({detail}); every C# file parses at {best.DisplayName}, the highest any project builds with, because one compilation holds one language version. Constructs that bind differently under a higher version bind the higher way."));
+                $"Projects under the tree build at different C# versions ({detail}); every C# file parses at {best.DisplayName}, the highest any project builds with, because Roslyn rejects a compilation whose syntax trees carry different language versions. Constructs that bind differently under a higher version bind the higher way."));
         }
 
-        return (best, notes);
+        return (best, [.. notes]);
+
+        void Consider(LanguageVersionChoice choice)
+        {
+            if (!bestSet || choice.CompareTo(best) > 0)
+            {
+                best = choice;
+                bestSet = true;
+            }
+        }
     }
 
     /// <summary>
-    ///     One project's effective version: the last <c>&lt;LangVersion&gt;</c> literal read from
-    ///     its nearest <c>Directory.Build.props</c>, every project file of the directory (each
-    ///     with everything it imports) and its nearest <c>Directory.Build.targets</c> (MSBuild
-    ///     evaluation order; a value holding an MSBuild property reference is skipped, since only
-    ///     a build evaluates it), else the default of the project's representative target. Two
-    ///     project files in one directory disagreeing on the version keep the highest, like a
-    ///     tree of disagreeing directories does.
+    ///     The file-based apps of the tree (C# files outside every project's directory that open
+    ///     with <c>#!</c> or <c>#:</c> directives or hold top-level statements) with the version
+    ///     each builds at: the SDK's own target framework (<c>net11.0</c> and so C# 15, parsed at
+    ///     Preview) unless <c>#:property TargetFramework</c> or <c>#:property LangVersion</c>
+    ///     says otherwise.
     /// </summary>
-    private static LanguageVersionChoice? ForProject(string root, ProjectTargets project)
+    private static List<(string File, LanguageVersionChoice Version)> FileBasedAppVersions(string root)
+    {
+        var apps = new List<(string, LanguageVersionChoice)>();
+        try
+        {
+            var projects = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Where(file => !PathSegments.IsUnderNodeModules(root, file) && !MsBuildImports.IsUnderBuildDirectory(root, file))
+                .Order(SafeFileRead.PathComparer)
+                .ToList();
+            foreach (var (file, text) in GlobalUsings.FileBasedApps(root, projects))
+            {
+                var head = GlobalUsings.FileBasedAppHead(text);
+                string? targetFramework = null;
+                string? langVersion = null;
+                foreach (var (name, value) in head.Properties)
+                {
+                    if (name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetFramework = value;
+                    }
+                    else if (name.Equals("LangVersion", StringComparison.OrdinalIgnoreCase))
+                    {
+                        langVersion = value;
+                    }
+                }
+
+                var floor = targetFramework is { Length: > 0 } && !targetFramework.Contains("$(", StringComparison.Ordinal)
+                    ? ForTargetFramework(targetFramework)
+                    : PreviewChoice;
+                var version = langVersion is { Length: > 0 } && !langVersion.Contains("$(", StringComparison.Ordinal)
+                    ? ParseExplicit(langVersion, floor) ?? floor
+                    : langVersion is { Length: > 0 } ? Max(floor, Named(LatestNamedMajor, 0)) : floor;
+                apps.Add((file, version));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Best effort: a tree that cannot be listed has no file-based apps to rank.
+        }
+
+        return apps;
+    }
+
+    private static LanguageVersionChoice Max(LanguageVersionChoice left, LanguageVersionChoice right) => left.CompareTo(right) >= 0 ? left : right;
+
+    /// <summary>
+    ///     One project's effective version: the value of <c>LangVersion</c> across the evaluation
+    ///     order (nearest <c>Directory.Build.props</c>, every project file of the directory with
+    ///     everything it imports, nearest <c>Directory.Build.targets</c>), else the default of
+    ///     the project's representative target. Two project files in one directory disagreeing
+    ///     on the version keep the highest, like a tree of disagreeing directories does.
+    /// </summary>
+    private static LanguageVersionChoice? ForProject(string root, ProjectTargets project, SortedSet<string> notes)
     {
         var projectDirectory = project.ProjectFile is { Length: > 0 } projectFile
             ? Path.GetDirectoryName(Path.GetFullPath(Path.Combine(root, projectFile)))
@@ -183,7 +283,7 @@ internal static partial class LanguageVersionDetection
         var bestSet = false;
         foreach (var candidate in ProjectFilesOfDirectory(root, projectDirectory))
         {
-            var choice = ForProjectFile(root, projectDirectory, candidate, project.TargetFrameworks);
+            var choice = ForProjectFile(root, projectDirectory, candidate, project.TargetFrameworks, notes);
             if (choice is null)
             {
                 continue;
@@ -215,54 +315,270 @@ internal static partial class LanguageVersionDetection
         }
     }
 
-    /// <summary>One project file's effective version: its explicit <c>LangVersion</c> in evaluation order, else the target default.</summary>
-    private static LanguageVersionChoice? ForProjectFile(string root, string projectDirectory, string projectFile, IReadOnlyList<string> targetFrameworks)
+    /// <summary>
+    ///     One project file's effective version. Every <c>LangVersion</c> definition is read in
+    ///     evaluation order from the segments <see cref="MsBuildImports" /> expands (imports
+    ///     followed, comments ignored): an unconditioned definition replaces what came before, a
+    ///     definition under a <c>Condition</c> (its own or its property group's, or a conditioned
+    ///     import's) may or may not apply and is kept beside what came before, and a value
+    ///     built from a property reference is resolved against the properties defined so far.
+    ///     What cannot be settled without a build (a condition, a reference to an environment
+    ///     variable or an unreadable file) errs toward the higher version, with a diagnostic: a
+    ///     parse below the project's own version drops files, a parse above it only changes how
+    ///     a few constructs bind.
+    /// </summary>
+    private static LanguageVersionChoice? ForProjectFile(string root, string projectDirectory, string projectFile, IReadOnlyList<string> targetFrameworks, SortedSet<string> notes)
     {
-        string? explicitValue = null;
-        if (TargetFrameworkDetection.NearestFileUpwards(projectDirectory, root, "Directory.Build.props") is { } propsFile && SafeFileRead.TryReadAllText(propsFile, out var propsContent))
+        var haveFloor = FrameworkPreprocessorDefines.TrySelectRepresentative(targetFrameworks, out var representative);
+        var floor = haveFloor ? ForTargetFramework(representative) : default;
+
+        var segments = new List<MsBuildImports.MsBuildFileSegment>();
+        var unreadable = new List<string>();
+        AddBuildFile("Directory.Build.props");
+        segments.AddRange(MsBuildImports.Expand(root, projectDirectory, projectFile));
+        AddBuildFile("Directory.Build.targets");
+
+        var known = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var possible = new HashSet<LanguageVersionChoice>();
+        var baseOpen = true;
+        var unresolved = new SortedSet<string>(StringComparer.Ordinal);
+        var conditionedValues = new SortedSet<string>(StringComparer.Ordinal);
+        var unknownHigh = unreadable.Count > 0;
+        foreach (var segment in segments)
         {
-            explicitValue = LastLiteral(propsContent) ?? explicitValue;
+            foreach (var (name, value, ownCondition) in PropertyDefinitions(segment.Content))
+            {
+                var conditioned = ownCondition || segment.Conditioned;
+                var resolved = Substitute(value, known);
+                if (!name.Equals("LangVersion", StringComparison.OrdinalIgnoreCase))
+                {
+                    known[name] = conditioned ? null : resolved;
+                    continue;
+                }
+
+                LanguageVersionChoice? effective = null;
+                var isUnknown = false;
+                if (resolved is null)
+                {
+                    isUnknown = true;
+                    unresolved.Add(value);
+                }
+                else
+                {
+                    effective = ParseExplicit(resolved, haveFloor ? floor : null);
+                    if (effective is null)
+                    {
+                        // A value the SDK itself rejects: ignored, as before.
+                        continue;
+                    }
+                }
+
+                if (conditioned)
+                {
+                    conditionedValues.Add(resolved ?? value);
+                }
+                else
+                {
+                    possible.Clear();
+                    baseOpen = false;
+                    unknownHigh = false;
+                }
+
+                if (isUnknown)
+                {
+                    unknownHigh = true;
+                }
+                else
+                {
+                    possible.Add(effective!.Value);
+                }
+            }
         }
 
-        foreach (var segment in MsBuildImports.Expand(root, projectDirectory, projectFile))
+        if (baseOpen && haveFloor)
         {
-            explicitValue = LastLiteral(segment.Content) ?? explicitValue;
+            possible.Add(floor);
         }
 
-        if (TargetFrameworkDetection.NearestFileUpwards(projectDirectory, root, "Directory.Build.targets") is { } targetsFile && SafeFileRead.TryReadAllText(targetsFile, out var targetsContent))
+        if (unknownHigh)
         {
-            explicitValue = LastLiteral(targetsContent) ?? explicitValue;
+            possible.Add(haveFloor ? Max(floor, Named(LatestNamedMajor, 0)) : Named(LatestNamedMajor, 0));
         }
 
-        if (explicitValue is not null && ParseExplicit(explicitValue) is { } parsed)
+        var projectName = Path.GetRelativePath(root, projectFile);
+        foreach (var file in unreadable)
         {
-            return parsed;
+            notes.Add($"{file} exists but could not be read, so a LangVersion it sets is unknown; {projectName} parses at the higher of its target default and {Named(LatestNamedMajor, 0).DisplayName}.");
         }
 
-        return FrameworkPreprocessorDefines.TrySelectRepresentative(targetFrameworks, out var representative)
-            ? ForTargetFramework(representative)
-            : null;
+        foreach (var value in unresolved)
+        {
+            notes.Add($"LangVersion '{value}' in the build of {projectName} refers to a property Dosai cannot evaluate; the project parses at the higher of its target default and {Named(LatestNamedMajor, 0).DisplayName}.");
+        }
+
+        if (possible.Count == 0)
+        {
+            return null;
+        }
+
+        var result = possible.Aggregate(Max);
+        if (conditionedValues.Count > 0 && possible.Count > 1)
+        {
+            notes.Add($"LangVersion {string.Join(", ", conditionedValues.Select(value => $"'{value}'"))} in the build of {projectName} sits under a condition Dosai does not evaluate; the project parses at {result.DisplayName}, the highest it can build with.");
+        }
+
+        return result;
+
+        void AddBuildFile(string fileName)
+        {
+            if (MsBuildImports.NearestBuildFile(root, projectDirectory, fileName) is { } inside)
+            {
+                segments.AddRange(MsBuildImports.Expand(root, projectDirectory, inside));
+                return;
+            }
+
+            // MSBuild keeps looking above the directory that holds the project, and so does a
+            // scan of a subdirectory: the file that applies may sit above the scan root. Its own
+            // imports are followed inside the directory it lives in.
+            for (var directory = Path.GetDirectoryName(root); directory is not null; directory = Path.GetDirectoryName(directory))
+            {
+                var candidate = Path.Combine(directory, fileName);
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (!SafeFileRead.TryReadAllText(candidate, out _))
+                {
+                    unreadable.Add(Path.GetRelativePath(root, candidate));
+                    return;
+                }
+
+                notes.Add($"{Path.GetRelativePath(root, candidate)} above the scan root was read for the C# language version, as a build of {Path.GetRelativePath(root, projectFile)} imports it.");
+                segments.AddRange(MsBuildImports.Expand(directory, projectDirectory, candidate));
+                return;
+            }
+        }
     }
 
-    /// <summary>The last <c>&lt;LangVersion&gt;</c> element value in one MSBuild file's text, when it is a literal.</summary>
-    private static string? LastLiteral(string content)
+    /// <summary>
+    ///     The property definitions of one MSBuild file's text, in order: name, raw value and
+    ///     whether the definition sits under a <c>Condition</c> (its own or its group's).
+    ///     Definitions outside a <c>PropertyGroup</c> are not properties.
+    /// </summary>
+    private static IEnumerable<(string Name, string Value, bool Conditioned)> PropertyDefinitions(string content)
     {
-        var last = string.Empty;
-        foreach (System.Text.RegularExpressions.Match match in LangVersionRegex().Matches(content))
+        var position = 0;
+        while (true)
         {
-            last = match.Groups["value"].Value.Trim();
+            var open = content.IndexOf("<PropertyGroup", position, StringComparison.OrdinalIgnoreCase);
+            if (open < 0)
+            {
+                yield break;
+            }
+
+            var afterName = open + "<PropertyGroup".Length;
+            if (afterName >= content.Length || !(char.IsWhiteSpace(content[afterName]) || content[afterName] is '>' or '/'))
+            {
+                position = afterName;
+                continue;
+            }
+
+            var tagEnd = TagEnd(content, afterName);
+            if (tagEnd < 0)
+            {
+                yield break;
+            }
+
+            var attributes = content.AsSpan(afterName, tagEnd - afterName);
+            position = tagEnd + 1;
+            if (attributes.TrimEnd().EndsWith("/", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var close = content.IndexOf("</PropertyGroup", position, StringComparison.OrdinalIgnoreCase);
+            var body = close < 0 ? content[position..] : content[position..close];
+            var groupConditioned = attributes.IndexOf("Condition", StringComparison.OrdinalIgnoreCase) >= 0;
+            foreach (System.Text.RegularExpressions.Match match in PropertyElementRegex().Matches(body))
+            {
+                var name = match.Groups["name"].Value;
+                if (!name.Equals(match.Groups["close"].Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                yield return (name, match.Groups["value"].Value.Trim(), groupConditioned || match.Groups["attrs"].Value.Contains("Condition", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (close < 0)
+            {
+                yield break;
+            }
+
+            position = close;
+        }
+    }
+
+    /// <summary>The index of the <c>&gt;</c> that ends the tag whose attributes start at <paramref name="from" />, skipping quoted values.</summary>
+    private static int TagEnd(string content, int from)
+    {
+        char quote = '\0';
+        for (var index = from; index < content.Length; index++)
+        {
+            var current = content[index];
+            if (quote != '\0')
+            {
+                quote = current == quote ? '\0' : quote;
+            }
+            else if (current is '"' or '\'')
+            {
+                quote = current;
+            }
+            else if (current == '>')
+            {
+                return index;
+            }
         }
 
-        return last.Length > 0 && !last.Contains('$') ? last : null;
+        return -1;
+    }
+
+    /// <summary>
+    ///     A value with its <c>$(Name)</c> references replaced by the properties defined so far;
+    ///     null when one names a property that is unset, conditioned or not a plain property
+    ///     (an environment variable, a property function), since only a build evaluates those.
+    /// </summary>
+    private static string? Substitute(string value, Dictionary<string, string?> known)
+    {
+        if (!value.Contains("$(", StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        var failed = false;
+        var result = PropertyReferenceRegex().Replace(value, match =>
+        {
+            if (known.TryGetValue(match.Groups["name"].Value, out var resolved) && resolved is not null)
+            {
+                return resolved;
+            }
+
+            failed = true;
+            return string.Empty;
+        });
+        return failed || result.Contains("$(", StringComparison.Ordinal) ? null : result;
     }
 
     /// <summary>
     ///     A <c>LangVersion</c> value as the SDK accepts it: <c>preview</c>, <c>latest</c>,
     ///     <c>latestMajor</c>/<c>default</c>, a number (<c>12</c>, <c>7.3</c>) or
-    ///     <c>ISO-1</c>/<c>ISO-2</c>. A version the referenced compiler cannot name (15 and above)
+    ///     <c>ISO-1</c>/<c>ISO-2</c>. <c>latest</c>, <c>latestMajor</c> and <c>default</c> never
+    ///     fall below <paramref name="targetDefault" />, the default of the project's target.
+    ///     A version the referenced compiler cannot name (15 and above)
     ///     parses at Preview, which is the only way to accept its grammar.
     /// </summary>
-    internal static LanguageVersionChoice? ParseExplicit(string? value)
+    internal static LanguageVersionChoice? ParseExplicit(string? value, LanguageVersionChoice? targetDefault = null)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -279,7 +595,10 @@ internal static partial class LanguageVersionDetection
             || trimmed.Equals("latestmajor", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("default", StringComparison.OrdinalIgnoreCase))
         {
-            return Named(LatestNamedMajor, 0);
+            // The named ceiling, never below what the target itself builds with: a net11.0
+            // project's `latest` is C# 15, which only Preview can parse.
+            var ceiling = Named(LatestNamedMajor, 0);
+            return targetDefault is { } floor ? Max(ceiling, floor) : ceiling;
         }
 
         if (trimmed.Equals("iso-1", StringComparison.OrdinalIgnoreCase))
@@ -393,8 +712,12 @@ internal static partial class LanguageVersionDetection
     };
 
 
-    // LangVersion values never contain markup, so one element scan is enough; the angle brackets
-    // are required, which keeps the match off a longer element name that merely contains the word.
-    [System.Text.RegularExpressions.GeneratedRegex(@"<\s*LangVersion\s*>(?<value>[^<]*)<", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking)]
-    private static partial System.Text.RegularExpressions.Regex LangVersionRegex();
+    // A property element inside a PropertyGroup: its value never holds markup, so one flat
+    // element scan is enough. The closing name is compared by the caller because the
+    // non-backtracking engine has no back-references.
+    [System.Text.RegularExpressions.GeneratedRegex(@"<(?<name>[A-Za-z_][A-Za-z0-9_.\-]*)(?<attrs>(?:\s[^>]*)?)>(?<value>[^<]*)</(?<close>[A-Za-z_][A-Za-z0-9_.\-]*)\s*>", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking)]
+    private static partial System.Text.RegularExpressions.Regex PropertyElementRegex();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\$\((?<name>[A-Za-z_][A-Za-z0-9_.\-]*)\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking)]
+    private static partial System.Text.RegularExpressions.Regex PropertyReferenceRegex();
 }
