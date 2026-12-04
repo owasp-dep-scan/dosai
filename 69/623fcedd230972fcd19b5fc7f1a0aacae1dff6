@@ -1,0 +1,41 @@
+AGENTS.md
+  s_a08a80753acc74::t_4c7ea7c06703dd 42-52
+Dosai.Tests/Issue149LanguageVersionTests.cs
+  s_a08a80753acc74::t_5cf5e5ec02b77c 14-15,149-155,157-158,162,165-259,263-362,495,507-509,540-541
+Dosai.Tests/SourceFamiliesTests.cs
+  s_a08a80753acc74::t_da064d0c55c167 54,66-113
+Dosai/CSharpSourceParser.cs
+  s_a08a80753acc74::t_6593b2a0377720 401-403,447-449,452-468
+Dosai/CryptoAnalysis.cs
+  s_a08a80753acc74::t_aa5372151c3b28 603,606
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_4c30894d8cc7b4 507,510
+Dosai/DispatchResolver.cs
+  s_a08a80753acc74::t_a4e11977b9e10b 23,35-42,239,241-246
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_6f6ba5f0d26832 3370-3373,3376,3481,3483-3492
+Dosai/Frameworks/FrameworkContext.cs
+  s_a08a80753acc74::t_ccf4ace8536666 275-276,279-281,287,291-299,303-306,451-483,488,490
+Dosai/LanguageVersionDetection.cs
+  s_a08a80753acc74::t_989128f701135d 20-31,86-100,107,112-116,120-173,176,186,189,192,203,208,220,228,234,244-253,258,263-265,267-268,271,276,279,513-517,520-524
+Dosai/SourceFamilies.cs
+  s_a08a80753acc74::t_4b8ed4da38b0a8 2-3,35-46,71-80,101,111,116,175-178,224-229,256,264-267,276,279,281-282,284,286-288,291-296,302,304-332,336,341-346,353-358,361-377,406-489,498-501,503-510,513-515,519-529
+docs/compiler-engineering.md
+  s_a08a80753acc74::t_288d43459ba94e 293-295,298-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69623fcedd230972fcd19b5fc7f1a0aacae1dff6",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "unknown"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
