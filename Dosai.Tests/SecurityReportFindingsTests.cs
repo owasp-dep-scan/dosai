@@ -354,7 +354,7 @@ End Class
         return dotnet;
     }
 
-    [Fact]
+    [SkippableFact]
     public void ResolveDotnet_ScanRootGivenThroughALinkAlias_StillSkipsThePlantedDotnet()
     {
         Skip.If(OperatingSystem.IsWindows(), "Creating links needs elevation on Windows.");
