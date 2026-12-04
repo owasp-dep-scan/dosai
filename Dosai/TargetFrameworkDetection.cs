@@ -250,7 +250,7 @@ internal static class TargetFrameworkDetection
         });
     }
 
-    private static string? NearestFileUpwards(string directory, string root, string fileName)
+    internal static string? NearestFileUpwards(string directory, string root, string fileName)
     {
         for (var current = directory; current is not null; current = Path.GetDirectoryName(current))
         {
@@ -289,9 +289,16 @@ internal static class TargetFrameworkDetection
             if (detected.Count == 0)
             {
                 // A runtimeconfig only exists in build output, so unlike project files it is read
-                // from bin/obj rather than skipped there.
+                // from bin/obj rather than skipped there - but never one an npm package ships
+                // (issue #153): it would set the representative target the framework base and
+                // the preprocessor symbols follow.
                 foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
                 {
+                    if (PathSegments.IsUnderNodeModules(root, runtimeConfig))
+                    {
+                        continue;
+                    }
+
                     if (TryDetectFromRuntimeConfig(runtimeConfig, out var targetFramework))
                     {
                         detected.Add(targetFramework);

@@ -68,6 +68,62 @@ public class Issue152TreeInventoryTests : IDisposable
     }
 
     [Fact]
+    public void EnumerateTreeFiles_ReplaysTheWalksMessagesToLaterCallers()
+    {
+        SafeFileRead.ResetInventory();
+        using var outside = new Issue150StreamAndDiscoveryTestsOutsideDir();
+        var linked = System.IO.Path.Combine(_root, "Escape");
+        try
+        {
+            File.CreateSymbolicLink(linked, outside.Path);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        {
+            // Creating links needs privileges on some Windows hosts; the replay is covered
+            // where links exist.
+            return;
+        }
+
+        using var confinement = SafeFileRead.ConfineTo(_root);
+
+        var firstReports = new List<string>();
+        _ = SafeFileRead.EnumerateTreeFiles(_root, "*.*", firstReports.Add).ToList();
+        var secondReports = new List<string>();
+        _ = SafeFileRead.EnumerateTreeFiles(_root, "*.*", secondReports.Add).ToList();
+
+        // The second caller of the pair reads the frozen list, and its diagnostics channel
+        // still hears what its own walk would have reported: the confined-out link skip.
+        Assert.Contains(firstReports, message => message.Contains("Escape", StringComparison.Ordinal));
+        Assert.Equal(firstReports, secondReports);
+    }
+
+    private sealed class Issue150StreamAndDiscoveryTestsOutsideDir : IDisposable
+    {
+        public Issue150StreamAndDiscoveryTestsOutsideDir()
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue152-outside-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+            File.WriteAllText(System.IO.Path.Combine(Path, "outside.txt"), string.Empty);
+        }
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    [Fact]
     public void EnumerateTreeFiles_MatchesTheRealWalkForEveryPatternShape()
     {
         SafeFileRead.ResetInventory();

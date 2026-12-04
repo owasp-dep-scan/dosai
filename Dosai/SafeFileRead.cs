@@ -633,23 +633,61 @@ internal static partial class SafeFileRead
         {
             if (InventoryByRootAndPattern.TryGetValue(key, out var cached))
             {
+                // The later caller's diagnostics channel sees what its own walk would have
+                // reported: the messages the walk produced are replayed to it, so a slice
+                // that names its unreadable directories keeps naming them (review of issue
+                // #152).
+                cached.Replay(reportDiagnostic);
                 return cached;
             }
         }
 
         // Computed outside the lock, so two commands (or two worker threads) do not serialize
         // their walks behind one another; a rare duplicate walk inserts the winner and both
-        // callers see the same answer.
-        var walked = EnumerateAllFilesSafe(root, searchPattern, reportDiagnostic).ToList();
+        // callers see the same answer. The messages the walk reports are remembered beside the
+        // list, for the replays above.
+        var reported = new List<string>();
+        var walked = EnumerateAllFilesSafe(root, searchPattern, message =>
+        {
+            reported.Add(message);
+            reportDiagnostic?.Invoke(message);
+        }).ToList();
+        var remembered = new RememberedWalk(walked, reported);
         lock (InventoryLock)
         {
-            InventoryByRootAndPattern.TryAdd(key, walked);
+            InventoryByRootAndPattern.TryAdd(key, remembered);
             return InventoryByRootAndPattern[key];
         }
     }
 
+    /// <summary>The frozen list of one walk, with the messages it reported, replayed to every later caller of the same (root, pattern) pair.</summary>
+    private sealed class RememberedWalk(List<string> files, List<string> reported) : IReadOnlyList<string>
+    {
+        private readonly List<string> _files = files;
+        private readonly List<string> _reported = reported;
+
+        public int Count => _files.Count;
+        public string this[int index] => _files[index];
+
+        public IEnumerator<string> GetEnumerator() => _files.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        internal void Replay(Action<string>? reportDiagnostic)
+        {
+            if (reportDiagnostic is null)
+            {
+                return;
+            }
+
+            foreach (var message in _reported)
+            {
+                reportDiagnostic(message);
+            }
+        }
+    }
+
     private static readonly Lock InventoryLock = new();
-    private static readonly Dictionary<(string Root, string Pattern), IReadOnlyList<string>> InventoryByRootAndPattern = new(new InventoryKeyEqualityComparer());
+    private static readonly Dictionary<(string Root, string Pattern), RememberedWalk> InventoryByRootAndPattern = new(new InventoryKeyEqualityComparer());
 
     /// <summary>Forgets every remembered walk. The MCP server calls it per tool call; a long-lived process must see a tree its user has since changed.</summary>
     internal static void ResetInventory()
@@ -1160,6 +1198,24 @@ internal sealed class SafeFileStream(SafeFileHandle handle) : Stream
         var total = 0;
         while (total < buffer.Length && _position < _length)
         {
+            // A request at least as large as the buffer reads straight from the descriptor:
+            // buffering it first would copy through a 4 KiB window and pay one system call per
+            // window for the multi-megabyte metadata reads (review of issue #150). The buffered
+            // range is gone either way, because the descriptor moved past it.
+            if (buffer.Length - total >= BufferSize)
+            {
+                _bufferCount = 0;
+                var read = ReadAtPosition(buffer[total..]);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                _position += read;
+                total += read;
+                continue;
+            }
+
             if (!EnsureBuffered())
             {
                 break;

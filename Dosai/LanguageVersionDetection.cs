@@ -149,7 +149,8 @@ internal static partial class LanguageVersionDetection
 
         if (distinct.Count > 1)
         {
-            var detail = string.Join(", ", distinct.Keys.Order(StringComparer.Ordinal).Take(5));
+            var entries = distinct.Keys.Order(StringComparer.Ordinal).ToList();
+            var detail = string.Join(", ", entries.Take(5)) + (entries.Count > 5 ? ", ..." : string.Empty);
             notes.Add(string.Create(CultureInfo.InvariantCulture,
                 $"Projects under the tree build at different C# versions ({detail}); every C# file parses at {best.DisplayName}, the highest any project builds with, because one compilation holds one language version. Constructs that bind differently under a higher version bind the higher way."));
         }
@@ -159,31 +160,78 @@ internal static partial class LanguageVersionDetection
 
     /// <summary>
     ///     One project's effective version: the last <c>&lt;LangVersion&gt;</c> literal read from
-    ///     its nearest <c>Directory.Build.props</c>, its own file and everything it imports, then
-    ///     its nearest <c>Directory.Build.targets</c> (MSBuild evaluation order; a value holding an
-    ///     MSBuild property reference is skipped, since only a build evaluates it), else the
-    ///     default of the project's representative target.
+    ///     its nearest <c>Directory.Build.props</c>, every project file of the directory (each
+    ///     with everything it imports) and its nearest <c>Directory.Build.targets</c> (MSBuild
+    ///     evaluation order; a value holding an MSBuild property reference is skipped, since only
+    ///     a build evaluates it), else the default of the project's representative target. Two
+    ///     project files in one directory disagreeing on the version keep the highest, like a
+    ///     tree of disagreeing directories does.
     /// </summary>
     private static LanguageVersionChoice? ForProject(string root, ProjectTargets project)
     {
-        string? explicitValue = null;
-        if (project.ProjectFile is { Length: > 0 } projectFile
-            && Path.GetDirectoryName(Path.GetFullPath(Path.Combine(root, projectFile))) is { } projectDirectory)
+        var projectDirectory = project.ProjectFile is { Length: > 0 } projectFile
+            ? Path.GetDirectoryName(Path.GetFullPath(Path.Combine(root, projectFile)))
+            : null;
+        if (projectDirectory is null)
         {
-            if (NearestFileUpwards(projectDirectory, root, "Directory.Build.props") is { } propsFile && SafeFileRead.TryReadAllText(propsFile, out var propsContent))
+            return FrameworkPreprocessorDefines.TrySelectRepresentative(project.TargetFrameworks, out var representative)
+                ? ForTargetFramework(representative)
+                : null;
+        }
+
+        var best = default(LanguageVersionChoice);
+        var bestSet = false;
+        foreach (var candidate in ProjectFilesOfDirectory(root, projectDirectory))
+        {
+            var choice = ForProjectFile(root, projectDirectory, candidate, project.TargetFrameworks);
+            if (choice is null)
             {
-                explicitValue = LastLiteral(propsContent) ?? explicitValue;
+                continue;
             }
 
-            foreach (var segment in MsBuildImports.Expand(root, projectDirectory, Path.GetFullPath(Path.Combine(root, projectFile))))
+            if (!bestSet || choice.Value.CompareTo(best) > 0)
             {
-                explicitValue = LastLiteral(segment.Content) ?? explicitValue;
+                best = choice.Value;
+                bestSet = true;
             }
+        }
 
-            if (NearestFileUpwards(projectDirectory, root, "Directory.Build.targets") is { } targetsFile && SafeFileRead.TryReadAllText(targetsFile, out var targetsContent))
-            {
-                explicitValue = LastLiteral(targetsContent) ?? explicitValue;
-            }
+        return bestSet ? best : null;
+    }
+
+    /// <summary>Every project file of the directory, in the discovery order the target detection uses.</summary>
+    private static List<string> ProjectFilesOfDirectory(string root, string projectDirectory)
+    {
+        try
+        {
+            return SafeFileRead.EnumerateTopLevelFilesSafe(projectDirectory, "*.csproj")
+                .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file) && !PathExclusions.IsExcluded(file, isDirectory: false))
+                .Order(StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>One project file's effective version: its explicit <c>LangVersion</c> in evaluation order, else the target default.</summary>
+    private static LanguageVersionChoice? ForProjectFile(string root, string projectDirectory, string projectFile, IReadOnlyList<string> targetFrameworks)
+    {
+        string? explicitValue = null;
+        if (TargetFrameworkDetection.NearestFileUpwards(projectDirectory, root, "Directory.Build.props") is { } propsFile && SafeFileRead.TryReadAllText(propsFile, out var propsContent))
+        {
+            explicitValue = LastLiteral(propsContent) ?? explicitValue;
+        }
+
+        foreach (var segment in MsBuildImports.Expand(root, projectDirectory, projectFile))
+        {
+            explicitValue = LastLiteral(segment.Content) ?? explicitValue;
+        }
+
+        if (TargetFrameworkDetection.NearestFileUpwards(projectDirectory, root, "Directory.Build.targets") is { } targetsFile && SafeFileRead.TryReadAllText(targetsFile, out var targetsContent))
+        {
+            explicitValue = LastLiteral(targetsContent) ?? explicitValue;
         }
 
         if (explicitValue is not null && ParseExplicit(explicitValue) is { } parsed)
@@ -191,7 +239,7 @@ internal static partial class LanguageVersionDetection
             return parsed;
         }
 
-        return FrameworkPreprocessorDefines.TrySelectRepresentative(project.TargetFrameworks, out var representative)
+        return FrameworkPreprocessorDefines.TrySelectRepresentative(targetFrameworks, out var representative)
             ? ForTargetFramework(representative)
             : null;
     }
@@ -344,24 +392,6 @@ internal static partial class LanguageVersionDetection
         _ => LanguageVersion.CSharp1
     };
 
-    private static string? NearestFileUpwards(string directory, string root, string fileName)
-    {
-        for (var current = directory; current is not null; current = Path.GetDirectoryName(current))
-        {
-            var candidate = Path.Combine(current, fileName);
-            if (File.Exists(candidate) && !PathExclusions.IsExcluded(candidate, isDirectory: false))
-            {
-                return candidate;
-            }
-
-            if (string.Equals(current, root, SafeFileRead.PathComparison))
-            {
-                break;
-            }
-        }
-
-        return null;
-    }
 
     // LangVersion values never contain markup, so one element scan is enough; the angle brackets
     // are required, which keeps the match off a longer element name that merely contains the word.

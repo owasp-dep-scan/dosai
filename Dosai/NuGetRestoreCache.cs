@@ -155,7 +155,12 @@ public static class NuGetRestoreCache
         {
             foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
             {
-                if (assetsFiles >= MaxAssetsFiles || PathSegments.IsUnderNodeModules(root, assetsFile))
+                if (assetsFiles >= MaxAssetsFiles)
+                {
+                    break;
+                }
+
+                if (PathSegments.IsUnderNodeModules(root, assetsFile))
                 {
                     // An npm package's restore output is not the tree's (issue #153).
                     continue;
