@@ -106,21 +106,38 @@ reference-pack family (issue #146). The files are partitioned by the family of t
 file's nearest project builds (`SourceFamilies`), so a net48 project beside a net8.0 one gets
 its own compilation against the .NET Framework reference assemblies while the net8.0 files
 bind the modern packs, and each family's moniker is its own most modern target (the same
-ranking that picks the tree-wide representative). netstandard files are the one bridge between
-families, because a net48 project and a net8.0 project can both reference one netstandard2.0
-library: they analyze with the most modern family present (they already bound its base when
-the tree compiled as one) and their trees also compile into every other family's compilation,
-without being analyzed there, so calls into them bind. A modern project cannot reference a
-net4x one, so no other cross-family bridging exists; netstandard files beside net4x projects
-with no modern family compile with the net4x family, whose base covers the netstandard surface.
-Files whose target classifies to no family (netcoreapp, an unreadable or property-referenced
-target) follow the scan root's representative, exactly as the single compilation resolved them.
-The tree's build-output and restore-cache offers are replayed into every family's reference
-set, so the per-name unification picks the same copies it picked when the tree compiled as one.
+ranking that picks the tree-wide representative). netstandard files are their own family and
+analyze against the netstandard reference assemblies, the base their own build binds (issue
+#154), not the modern pack of an app beside them. A library several families can reference is
+bridged: its trees also compile into the other families' compilations, without being analyzed
+there, so calls into them bind. Which families those are comes from the targets its project
+declares, not from its representative alone: a netstandard project bridges into every other
+family, and a project that declares `net48;net8.0` (representative net8.0, so analyzed with the
+modern packs) also compiles into the net48 family that a net48 project referencing it needs. A
+modern-only or net4x-only project is never bridged, since a modern project cannot reference a
+net4x one. Files whose target classifies to no family (netcoreapp, an unreadable or
+property-referenced target) follow the scan root's representative, exactly as the single
+compilation resolved them. A family compiles against the build output and the
+`project.assets.json` package assemblies of its own projects only (`NuGetRestoreCache.
+GetReferenceOffersByProject`, `PartitionPlan.Offers`/`OffersProject`), plus any assembly that
+sits under no project: the net8.0 build of a package that a modern project restores must not
+stand in for the netstandard2.0 build of a library, and two families on two versions of a
+package each keep theirs. The binding-union note is written per family for that family's
+projects and reported once. Every family's compilation carries the same assembly name
+(`Dosai.SourceAnalysis.CSharp`, and the equivalent for data flow and crypto), so the assembly
+and module on a record do not depend on which family analyzed or bridged the file. Call sites
+in a bridged file also look for implementers in the families it is bridged into
+(`SourceIndex.LookupAcross`: the target and receiver are carried into each sibling index by
+source declaration, as the trees are shared, or by metadata name), so a netstandard interface
+implemented in a net48 and a net8.0 project reaches both. On a mixed tree a call that fails
+overload resolution against methods that exist (a bridged signature needing a package no
+restore output supplies) is kept as a `SourceUnresolved` site rather than dropped, and the
+family note says to restore. Framework providers see every family's compilation, and a tree's
+semantic model comes from the family that analyzes it (`SourceCompilations.CSharpHomeByPath`).
 A tree whose files all classify to one family keeps exactly the single compilation it always
 had, with the root-wide reference set and the same tree order, so its output is byte-identical
 to what one compilation produced. A mixed tree's diagnostics name the families, where the
-netstandard files compile, and `Metadata.ProjectGuardTargetFrameworks` still lists every
+bridged files compile, and `Metadata.ProjectGuardTargetFrameworks` still lists every
 project's target.
 
 The tree's own assemblies (build output under the scan root) and the restore output's package

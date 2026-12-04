@@ -98,7 +98,7 @@ public class SourceFamiliesTests : IDisposable
     }
 
     [Fact]
-    public void NetStandardFilesAnalyzeWithTheModernFamilyAndBridgeIntoNet4x()
+    public void NetStandardFilesAnalyzeInTheirOwnFamilyAndBridgeIntoTheOthers()
     {
         Write("bridge", "bridge.csproj", Csproj("netstandard2.0"));
         var bridgeFile = Write("bridge", "V.cs", "class V { }");
@@ -112,36 +112,108 @@ public class SourceFamiliesTests : IDisposable
         Assert.False(partition.IsSingleFamily);
         var modernFamily = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.ModernNet);
         var net4xFamily = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
-        // The bridge file is an analysis member of the modern family only, and compiles into
-        // the net4x compilation for call binding; both lists keep the input file order.
-        Assert.Equal([bridgeFile, modernFile], modernFamily.CSharpFiles);
+        var netStandardFamily = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetStandard);
+        // Issue #154: the library analyzes against the netstandard reference assemblies, the
+        // base its own build binds, and compiles into the other two families for call binding.
+        Assert.Equal([modernFile], modernFamily.CSharpFiles);
         Assert.Equal([legacyFile], net4xFamily.CSharpFiles);
+        Assert.Equal([bridgeFile], netStandardFamily.CSharpFiles);
+        Assert.Equal([bridgeFile], modernFamily.BridgeCSharpFiles);
         Assert.Equal([bridgeFile], net4xFamily.BridgeCSharpFiles);
-        Assert.Equal(modernFamily, partition.HomeByFile[bridgeFile]);
+        Assert.Empty(netStandardFamily.BridgeCSharpFiles);
+        Assert.Equal(netStandardFamily, partition.HomeByFile[bridgeFile]);
         Assert.Contains(partition.Diagnostics, diagnostic =>
-            diagnostic.Contains("Netstandard files analyze with 'net8.0'", StringComparison.Ordinal)
-            && diagnostic.Contains("compile into 'net48'", StringComparison.Ordinal));
+            diagnostic.Contains("also compile into", StringComparison.Ordinal)
+            && diagnostic.Contains("'net48' (1 file(s))", StringComparison.Ordinal)
+            && diagnostic.Contains("restore", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void NetStandardBesideOnlyNet4xCompilesWithTheNet4xFamily()
+    public void NetStandardBesideOnlyNet4xKeepsTheNetStandardFamilyAndBridgesIntoNet4x()
     {
         Write("bridge", "bridge.csproj", Csproj("netstandard2.0"));
         var bridgeFile = Write("bridge", "V.cs", "class V { }");
-        var legacy = Write("legacy", "legacy.csproj", Csproj("net48"));
+        Write("legacy", "legacy.csproj", Csproj("net48"));
         var legacyFile = Write("legacy", "L.cs", "class L { }");
 
         var partition = Partition(bridgeFile, legacyFile);
 
-        // The tree's representative is netstandard2.0 (it outranks net48), but the netstandard
-        // files compile with the net4x family rather than binding the netstandard pack beside a
-        // net48 majority: the note says so, and nothing bridges.
         Assert.False(partition.IsSingleFamily);
-        var family = Assert.Single(partition.Families);
-        Assert.Equal(SourceFamilies.FamilyKind.NetFramework, family.Kind);
-        Assert.Equal("net48", family.Moniker);
-        Assert.Equal([bridgeFile, legacyFile], family.CSharpFiles);
-        Assert.Empty(family.BridgeCSharpFiles);
+        var net4x = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
+        var netStandard = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetStandard);
+        Assert.Equal([legacyFile], net4x.CSharpFiles);
+        Assert.Equal([bridgeFile], net4x.BridgeCSharpFiles);
+        Assert.Equal([bridgeFile], netStandard.CSharpFiles);
+    }
+
+    [Fact]
+    public void AMultiTargetLibraryBridgesIntoEveryFamilyItsProjectDeclares()
+    {
+        // Issue #146 review (D1): Lib targets net48 and net8.0, so its representative is net8.0
+        // and the net48 project that references it needs its trees in the net48 compilation.
+        Write("lib", "lib.csproj", Csproj("net48;net8.0").Replace("<TargetFramework>net48;net8.0</TargetFramework>", "<TargetFrameworks>net48;net8.0</TargetFrameworks>", StringComparison.Ordinal));
+        var libFile = Write("lib", "Box.cs", "class Box { }");
+        Write("legacy", "legacy.csproj", Csproj("net48"));
+        var legacyFile = Write("legacy", "P.cs", "class P { }");
+        Write("modern", "modern.csproj", Csproj("net8.0"));
+        var modernFile = Write("modern", "M.cs", "class M { }");
+
+        var partition = Partition(libFile, legacyFile, modernFile);
+
+        var modern = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.ModernNet);
+        var net4x = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
+        Assert.Equal([libFile, modernFile], modern.CSharpFiles);
+        Assert.Empty(modern.BridgeCSharpFiles);
+        Assert.Equal([legacyFile], net4x.CSharpFiles);
+        Assert.Equal([libFile], net4x.BridgeCSharpFiles);
+    }
+
+    [Fact]
+    public void AMultiTargetLibraryWithNetStandardBridgesIntoNet4xAndTheNetStandardFamily()
+    {
+        Write("lib", "lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks></PropertyGroup></Project>\n");
+        var libFile = Write("lib", "Box.cs", "class Box { }");
+        Write("legacy", "legacy.csproj", Csproj("net48"));
+        var legacyFile = Write("legacy", "P.cs", "class P { }");
+
+        var partition = Partition(libFile, legacyFile);
+
+        Assert.Contains(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.ModernNet && family.CSharpFiles.SequenceEqual([libFile]));
+        Assert.Contains(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.NetFramework && family.BridgeCSharpFiles.SequenceEqual([libFile]));
+    }
+
+    [Fact]
+    public void AModernOnlyProjectIsNeverBridged()
+    {
+        Write("modern", "modern.csproj", Csproj("net8.0"));
+        var modernFile = Write("modern", "M.cs", "class M { }");
+        Write("legacy", "legacy.csproj", Csproj("net48"));
+        var legacyFile = Write("legacy", "L.cs", "class L { }");
+
+        var partition = Partition(modernFile, legacyFile);
+
+        Assert.All(partition.Families, family => Assert.Empty(family.BridgeCSharpFiles));
+    }
+
+    [Fact]
+    public void ProjectOutputAndRestoreAssetsBelongToTheFamilyOfTheirProject()
+    {
+        // Issue #146 review (D12): a family compiles against its own projects' assemblies only.
+        Write("modern", "modern.csproj", Csproj("net8.0"));
+        var modernFile = Write("modern", "M.cs", "class M { }");
+        Write("legacy", "legacy.csproj", Csproj("net48"));
+        var legacyFile = Write("legacy", "L.cs", "class L { }");
+
+        var partition = Partition(modernFile, legacyFile);
+
+        var modern = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.ModernNet);
+        var net4x = partition.Families.Single(family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
+        var legacyOutput = System.IO.Path.Combine(_root, "legacy", "bin", "Debug", "net48", "Newtonsoft.Json.dll");
+        Assert.True(partition.Offers(net4x, legacyOutput));
+        Assert.False(partition.Offers(modern, legacyOutput));
+        Assert.True(partition.Offers(modern, System.IO.Path.Combine(_root, "lib", "Shared.dll")));
+        Assert.True(partition.OffersProject(modern, System.IO.Path.Combine(_root, "modern")));
+        Assert.False(partition.OffersProject(modern, System.IO.Path.Combine(_root, "legacy")));
     }
 
     [Fact]

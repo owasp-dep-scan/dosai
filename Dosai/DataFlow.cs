@@ -526,7 +526,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var compilation = CSharpCompilation.Create(
-                    $"Dosai.DataFlow.CSharp.{plan.Moniker}",
+                    "Dosai.DataFlow.CSharp",
                     syntaxTrees: trees,
                     references: references,
                     options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -584,7 +584,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var compilation = VisualBasicCompilation.Create(
-                    $"Dosai.DataFlow.VisualBasic.{plan.Moniker}",
+                    "Dosai.DataFlow.VisualBasic",
                     syntaxTrees: trees,
                     references: references,
                     options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
@@ -604,7 +604,8 @@ public static partial class DataFlowAnalyzer
             CSharp = csharpCompilations.FirstOrDefault(),
             CSharpAll = csharpCompilations,
             VisualBasic = vbCompilations.FirstOrDefault(),
-            VisualBasicAll = vbCompilations
+            VisualBasicAll = vbCompilations,
+            CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
         };
 
         // Framework providers reuse these compilations; building them again would double the parse cost.
@@ -2175,9 +2176,8 @@ public static partial class DataFlowAnalyzer
             return [(new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []), references.References())];
         }
 
-        // The offers and their diagnostics are computed once; every family's set replays them.
+        // The offers and their diagnostics are computed once; each family's set replays its own projects'.
         var buildOutputsOnce = CollectBuildOutputs();
-        var restoreCacheOnce = NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)).ToList();
         foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path))
         {
             AddDiagnostic(diagnostic);
@@ -2190,17 +2190,21 @@ public static partial class DataFlowAnalyzer
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
             var references = new CompilationReferenceSet(familyBase.References);
-            foreach (var offer in buildOutputsOnce)
+            // A family compiles against the output and restore assets of its own projects only.
+            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
 
-            foreach (var offer in restoreCacheOnce)
+            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(plan, project.ProjectDirectory)))
             {
-                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                foreach (var offer in paths.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+                {
+                    references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                }
             }
 
-            foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
+            foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings(), directory => partition.OffersProject(plan, directory))).OfType<string>())
             {
                 AddDiagnostic(diagnostic);
             }

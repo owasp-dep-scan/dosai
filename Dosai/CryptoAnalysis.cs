@@ -621,7 +621,7 @@ public static partial class CryptoAnalyzer
                     continue;
                 }
 
-                var compilation = CSharpCompilation.Create($"Dosai.Crypto.CSharp.{plan.Moniker}", trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                var compilation = CSharpCompilation.Create("Dosai.Crypto.CSharp", trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
                 csharpCompilations.Add(compilation);
                 foreach (var file in plan.CSharpFiles)
                 {
@@ -671,7 +671,7 @@ public static partial class CryptoAnalyzer
                     continue;
                 }
 
-                var compilation = VisualBasicCompilation.Create($"Dosai.Crypto.VisualBasic.{plan.Moniker}", trees, references, new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+                var compilation = VisualBasicCompilation.Create("Dosai.Crypto.VisualBasic", trees, references, new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
                 vbCompilations.Add(compilation);
                 foreach (var file in plan.VbFiles)
                 {
@@ -1935,7 +1935,6 @@ public static partial class CryptoAnalyzer
         }
 
         var buildOutputsOnce = CollectBuildOutputs();
-        var restoreCacheOnce = NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)).ToList();
         foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path))
         {
             AddDiagnostic(diagnostic);
@@ -1948,14 +1947,18 @@ public static partial class CryptoAnalyzer
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
             var references = new CompilationReferenceSet(familyBase.References);
-            foreach (var offer in buildOutputsOnce)
+            // A family compiles against the output and restore assets of its own projects only.
+            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
 
-            foreach (var offer in restoreCacheOnce)
+            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(plan, project.ProjectDirectory)))
             {
-                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                foreach (var offer in paths.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+                {
+                    references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+                }
             }
 
             foreach (var diagnostic in references.Diagnostics())

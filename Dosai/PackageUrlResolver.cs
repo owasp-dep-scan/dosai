@@ -326,9 +326,16 @@ public sealed partial class PackageUrlResolver
     ///     reports 9.0.10. Per-project reference sets would remove the mismatch; this names it.
     /// </summary>
     /// <param name="treeBindings">The tree's copies the compilation kept (<see cref="CompilationReferenceSet.TreeBindings" />).</param>
-    public string? UnionBindingDiagnostic(IEnumerable<(string Name, string Path)> treeBindings)
+    /// <param name="includesProjectDirectory">
+    ///     Limits the projects the note compares to those it accepts (by project directory): a
+    ///     mixed tree compiles one set per family, and a set answers for its own projects only.
+    /// </param>
+    public string? UnionBindingDiagnostic(IEnumerable<(string Name, string Path)> treeBindings, Func<string, bool>? includesProjectDirectory = null)
     {
-        if (_projectTables.Count < 2)
+        var projectTables = includesProjectDirectory is null
+            ? _projectTables.Values.ToList()
+            : _projectTables.Where(entry => includesProjectDirectory(entry.Key)).Select(entry => entry.Value).ToList();
+        if (projectTables.Count < 2)
         {
             return null;
         }
@@ -343,7 +350,7 @@ public sealed partial class PackageUrlResolver
                 continue;
             }
 
-            var projects = _projectTables.Values
+            var projects = projectTables
                 .Select(tables => (tables.Label, Own: tables.TryGetAssembly(name, out var own) ? own : null))
                 .Where(project => project.Own is not null && !string.Equals(project.Own, bound.Purl, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(project => project.Label, StringComparer.Ordinal)
