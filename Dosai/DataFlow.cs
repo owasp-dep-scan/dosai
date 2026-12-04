@@ -739,7 +739,7 @@ public static partial class DataFlowAnalyzer
             }
 
             AnalyzeLanguageFrontendDataFlows(path, sourcesToInspect, patterns, result);
-            result.Statistics.FilesAnalyzed += AnalyzeAssemblyDataFlows(path, patterns, result, includeBuildArtifacts: sourcesToInspect.Count == 0);
+            result.Statistics.FilesAnalyzed += AnalyzeAssemblyDataFlows(path, patterns, result, includeBuildArtifacts: sourcesToInspect.Count == 0, purlResolver);
         }
 
         result.Nodes = result.Nodes.OrderBy(n => n.FileName, StringComparer.Ordinal).ThenBy(n => n.LineNumber).ThenBy(n => n.ColumnNumber).ThenBy(n => n.Id, StringComparer.Ordinal).ToList();
@@ -2167,6 +2167,7 @@ public static partial class DataFlowAnalyzer
                 AddDiagnostic(diagnostic);
             }
 
+            purlResolver.RegisterTreeBindings(references.TreeBindings());
             foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
             {
                 AddDiagnostic(diagnostic);
@@ -2200,6 +2201,7 @@ public static partial class DataFlowAnalyzer
                 references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
             }
 
+            purlResolver.RegisterTreeBindings(references.TreeBindings());
             foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
             {
                 AddDiagnostic(diagnostic);
@@ -6080,6 +6082,44 @@ public static partial class DataFlowAnalyzer
             });
         }
 
+        // A node names a callee its syntax binds. When that callee comes from metadata whose
+        // assembly the compilations did not keep from the tree's build or restore output, it
+        // bound the framework's copy, and no package the tree merely names may be credited with
+        // it (issue #148): the decision the methods command makes for its call records. The
+        // node's own method is the enclosing one, so the callee is read from the syntax, and
+        // only when it is the symbol the node names.
+        private string? ResolvePurl(SyntaxNode syntax, SemanticModel model, IMethodSymbol? method, string? symbol, string? typeName, string sourceFilePath)
+        {
+            if (symbol is not null && FrameworkBoundCallee(syntax, model, symbol) is { } callee)
+            {
+                return purlResolver.Resolve(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
+            }
+
+            return purlResolver.Resolve(method?.ContainingAssembly?.ToDisplayString(), method?.ContainingModule?.ToDisplayString(), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
+        }
+
+        private ISymbol? FrameworkBoundCallee(SyntaxNode syntax, SemanticModel model, string symbol)
+        {
+            ISymbol? callee;
+            try
+            {
+                callee = model.GetSymbolInfo(syntax).Symbol;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                return null;
+            }
+
+            if (callee is not { Kind: SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event, ContainingType: { } containingType }
+                || !callee.Locations.Any(location => location.IsInMetadata)
+                || !purlResolver.IsFrameworkBound(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString()))
+            {
+                return null;
+            }
+
+            return symbol.StartsWith(containingType.ToDisplayString(), StringComparison.Ordinal) ? callee : null;
+        }
+
         public DataFlowNode AddNode(string kind, string name, IOperation operation, SemanticModel model, string basePath, string sourceFilePath, IMethodSymbol? method, bool isSource, bool isSink, IReadOnlyCollection<DataFlowPattern> matchedPatterns, string? category, string? symbol = null, string? typeName = null, string? code = null)
             => AddNode(kind, name, operation.Syntax, model, basePath, sourceFilePath, method, isSource, isSink, matchedPatterns, category, symbol, typeName, code);
 
@@ -6094,7 +6134,7 @@ public static partial class DataFlowAnalyzer
                 Symbol = symbol,
                 Type = typeName,
                 Purl = matchedPatterns.Select(pattern => pattern.Purl).FirstOrDefault(purl => !string.IsNullOrWhiteSpace(purl)) ??
-                       purlResolver.Resolve(method?.ContainingAssembly?.ToDisplayString(), method?.ContainingModule?.ToDisplayString(), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath),
+                       ResolvePurl(syntax, model, method, symbol, typeName, sourceFilePath),
                 Code = TrimCode(code ?? syntax.ToString()),
                 Path = SourceDocumentPaths.RelativePath(basePath, sourceFilePath),
                 FileName = Path.GetFileName(sourceFilePath),
