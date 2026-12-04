@@ -420,10 +420,27 @@ public static partial class DataFlowAnalyzer
         result.Statistics.FilesAnalyzed = sourcesToInspect.Count;
         DebugLog.Count("source files discovered", sourcesToInspect.Count);
 
-        var references = GetMetadataReferences(path, result.Diagnostics, purlResolver);
-        DebugLog.Count("roslyn metadata references", references.Count);
+        // The per-family partition (issue #146): a mixed tree compiles one compilation per
+        // reference-pack family, so each family's files bind their own base. A single-family
+        // tree builds the one compilation it always did.
+        var familyPartition = SourceFamilies.PartitionSources(path, sourcesToInspect
+            .Where(source =>
+            {
+                var extension = Path.GetExtension(source);
+                return extension.Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase)
+                    || extension.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase);
+            })
+            .ToArray());
+        foreach (var familyDiagnostic in familyPartition.Diagnostics.Where(familyDiagnostic => !result.Diagnostics.Contains(familyDiagnostic, StringComparer.Ordinal)))
+        {
+            result.Diagnostics.Add(familyDiagnostic);
+        }
+
+        var familyReferences = GetFamilyMetadataReferences(path, result.Diagnostics, purlResolver, familyPartition);
+        DebugLog.Count("roslyn metadata references", familyReferences.Sum(family => family.References.Count));
         List<CSharpSyntaxTree> csharpTrees;
         List<VisualBasicSyntaxTree> vbTrees;
+        CSharpSyntaxTree? implicitUsingsTree;
         using (DebugLog.Phase("dataflows.parse"))
         {
             csharpTrees = sourcesToInspect
@@ -444,10 +461,7 @@ public static partial class DataFlowAnalyzer
                 result.Diagnostics.Add(usingsDiagnostic);
             }
 
-            if (globalUsings.Tree is { } implicitUsingsTree)
-            {
-                csharpTrees.Insert(0, implicitUsingsTree);
-            }
+            implicitUsingsTree = globalUsings.Tree;
             vbTrees = sourcesToInspect
                 .Where(source => Path.GetExtension(source).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
                 .Select(source => SafeFileRead.TryReadAllText(source, out var content)
@@ -459,22 +473,145 @@ public static partial class DataFlowAnalyzer
         DebugLog.Count("csharp syntax trees", csharpTrees.Count);
         DebugLog.Count("visualbasic syntax trees", vbTrees.Count);
 
-        var csharpCompilation = CSharpCompilation.Create(
-            "Dosai.DataFlow.CSharp",
-            syntaxTrees: csharpTrees,
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var vbCompilation = VisualBasicCompilation.Create(
-            "Dosai.DataFlow.VisualBasic",
-            syntaxTrees: vbTrees,
-            references: references,
-            options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        List<CSharpCompilation> csharpCompilations;
+        Dictionary<string, CSharpCompilation> csharpHomeByPath;
+        if (familyPartition.IsSingleFamily)
+        {
+            if (implicitUsingsTree is not null)
+            {
+                csharpTrees.Insert(0, implicitUsingsTree);
+            }
+
+            var csharpCompilation = CSharpCompilation.Create(
+                "Dosai.DataFlow.CSharp",
+                syntaxTrees: csharpTrees,
+                references: familyReferences[0].References,
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            csharpCompilations = [csharpCompilation];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
+            foreach (var tree in csharpTrees)
+            {
+                csharpHomeByPath.TryAdd(tree.FilePath, csharpCompilation);
+            }
+        }
+        else
+        {
+            var keptByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in csharpTrees)
+            {
+                keptByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            csharpCompilations = [];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
+            foreach (var (plan, references) in familyReferences)
+            {
+                var trees = new List<CSharpSyntaxTree>();
+                if (implicitUsingsTree is not null)
+                {
+                    trees.Add(implicitUsingsTree);
+                }
+
+                foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
+                {
+                    if (keptByPath.TryGetValue(file, out var tree))
+                    {
+                        trees.Add(tree);
+                    }
+                }
+
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = CSharpCompilation.Create(
+                    $"Dosai.DataFlow.CSharp.{plan.Moniker}",
+                    syntaxTrees: trees,
+                    references: references,
+                    options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                csharpCompilations.Add(compilation);
+                foreach (var file in plan.CSharpFiles)
+                {
+                    if (keptByPath.ContainsKey(file))
+                    {
+                        csharpHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
+
+        List<VisualBasicCompilation> vbCompilations;
+        Dictionary<string, VisualBasicCompilation> vbHomeByPath;
+        if (familyPartition.IsSingleFamily)
+        {
+            var vbCompilation = VisualBasicCompilation.Create(
+                "Dosai.DataFlow.VisualBasic",
+                syntaxTrees: vbTrees,
+                references: familyReferences[0].References,
+                options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            vbCompilations = [vbCompilation];
+            vbHomeByPath = new Dictionary<string, VisualBasicCompilation>(StringComparer.Ordinal);
+            foreach (var tree in vbTrees)
+            {
+                vbHomeByPath.TryAdd(tree.FilePath, vbCompilation);
+            }
+        }
+        else
+        {
+            var vbByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in vbTrees)
+            {
+                vbByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            vbCompilations = [];
+            vbHomeByPath = new Dictionary<string, VisualBasicCompilation>(StringComparer.Ordinal);
+            foreach (var (plan, references) in familyReferences)
+            {
+                var trees = new List<VisualBasicSyntaxTree>();
+                foreach (var file in plan.VbFiles.Concat(plan.BridgeVbFiles))
+                {
+                    if (vbByPath.TryGetValue(file, out var tree))
+                    {
+                        trees.Add(tree);
+                    }
+                }
+
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = VisualBasicCompilation.Create(
+                    $"Dosai.DataFlow.VisualBasic.{plan.Moniker}",
+                    syntaxTrees: trees,
+                    references: references,
+                    options: new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+                vbCompilations.Add(compilation);
+                foreach (var file in plan.VbFiles)
+                {
+                    if (vbByPath.ContainsKey(file))
+                    {
+                        vbHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
+
+        var sourceCompilations = new Frameworks.SourceCompilations
+        {
+            CSharp = csharpCompilations.FirstOrDefault(),
+            CSharpAll = csharpCompilations,
+            VisualBasic = vbCompilations.FirstOrDefault(),
+            VisualBasicAll = vbCompilations
+        };
 
         // Framework providers reuse these compilations; building them again would double the parse cost.
         Frameworks.FrameworkAnalysisResult frameworkResult;
         using (DebugLog.Phase("dataflows.framework-analysis"))
         {
-            var frameworkContext = Frameworks.FrameworkContext.FromCompilations(path, csharpCompilation, vbCompilation, purlResolver);
+            var frameworkContext = Frameworks.FrameworkContext.FromCompilations(path, sourceCompilations, purlResolver);
             frameworkResult = Frameworks.FrameworkRegistry.Analyze(frameworkContext);
         }
         DebugLog.Count("framework api endpoints", frameworkResult.ApiEndpoints.Count);
@@ -497,14 +634,24 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var tree in csharpTrees)
             {
-                var model = csharpCompilation.GetSemanticModel(tree);
+                if (!csharpHomeByPath.TryGetValue(tree.FilePath, out var home))
+                {
+                    continue;
+                }
+
+                var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 CollectCompilationUnitSummaries(model, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts, memberInitializerRoots);
             }
 
             foreach (var tree in vbTrees)
             {
-                var model = vbCompilation.GetSemanticModel(tree);
+                if (!vbHomeByPath.TryGetValue(tree.FilePath, out var home))
+                {
+                    continue;
+                }
+
+                var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 CollectCompilationUnitSummaries(model, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts);
             }
@@ -567,7 +714,12 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var tree in csharpTrees)
             {
-                var model = csharpCompilation.GetSemanticModel(tree);
+                if (!csharpHomeByPath.TryGetValue(tree.FilePath, out var home))
+                {
+                    continue;
+                }
+
+                var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 AnalyzeCompilationUnit(model, root, graph, patterns, summaries, path, tree.FilePath, frameworkSeeds, memberFacts);
                 if (OperationDepthGuard.Describe(tree) is { } depthDiagnostic) graph.RecordDiagnostic(depthDiagnostic);
@@ -575,7 +727,12 @@ public static partial class DataFlowAnalyzer
 
             foreach (var tree in vbTrees)
             {
-                var model = vbCompilation.GetSemanticModel(tree);
+                if (!vbHomeByPath.TryGetValue(tree.FilePath, out var home))
+                {
+                    continue;
+                }
+
+                var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 AnalyzeCompilationUnit(model, root, graph, patterns, summaries, path, tree.FilePath, frameworkSeeds, memberFacts);
                 if (OperationDepthGuard.Describe(tree) is { } depthDiagnostic) graph.RecordDiagnostic(depthDiagnostic);
@@ -622,7 +779,10 @@ public static partial class DataFlowAnalyzer
         result.WeaknessCandidates = TransparencyBuilder.BuildWeaknessCandidates(result, result.EntryPoints);
         // Statically-detected catastrophic regex literals join the weakness queue as
         // CWE-1333 candidates so suppressions, diff, and downstream consumers see them.
-        result.WeaknessCandidates.AddRange(ReDoSAnalyzer.Detect(csharpCompilation, result.Diagnostics));
+        foreach (var compilation in csharpCompilations)
+        {
+            result.WeaknessCandidates.AddRange(ReDoSAnalyzer.Detect(compilation, csharpHomeByPath, result.Diagnostics));
+        }
         // Union switches that compile cleanly but throw on an empty union or skip a case.
         result.WeaknessCandidates.AddRange(graph.UnionSwitchWeaknesses());
         TransparencyBuilder.ApplySeverity(result);
@@ -1910,7 +2070,15 @@ public static partial class DataFlowAnalyzer
         };
     }
 
-    private static List<PortableExecutableReference> GetMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver)
+    /// <summary>
+    ///     One reference list per family of the tree's <see cref="SourceFamilies" /> partition
+    ///     (issue #146): each family's framework references with the tree's build-output and
+    ///     restore-cache offers replayed into it, so the per-name unification (one reference per
+    ///     assembly name, highest version first, issue #81) picks the same copy per family it
+    ///     picked when the tree compiled as one. A single-family tree keeps exactly the set and
+    ///     diagnostics order <see cref="GetMetadataReferences" /> produced.
+    /// </summary>
+    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition)
     {
         PortableExecutableReference? CreateReference(string referencePath)
         {
@@ -1930,29 +2098,23 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        // One reference per assembly name, highest version first (issue #81; see
-        // CompilationReferenceSet and Dosai.GetSourceMethods).
-        var frameworkReferences = FrameworkReferences.ForTree(path);
-        var references = new CompilationReferenceSet(frameworkReferences.References);
-
-        DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
-
-        if (frameworkReferences.Diagnostic is { } frameworkDiagnostic)
+        // The reference sweep is best-effort: an input file can live anywhere, including
+        // shared temp directories whose trees contain paths beyond the OS limit or
+        // unreadable subtrees. Unreadable subtrees are skipped and reported; the scan
+        // continues with the readable remainder.
+        // Never beside the source they were built from (see Dosai.GetSourceMethods), and
+        // never one reached through a link out of the scan root: the source pass refuses
+        // such an assembly, so the compilation must not take it from here either. The
+        // refusal names the tree's own path once per distinct file.
+        List<string> CollectBuildOutputs()
         {
-            diagnostics.Add(frameworkDiagnostic);
-        }
+            var buildOutputs = new List<string>();
+            var rootDirectory = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+            {
+                return buildOutputs;
+            }
 
-        var rootDirectory = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(rootDirectory) && Directory.Exists(rootDirectory))
-        {
-            // The reference sweep is best-effort: an input file can live anywhere, including
-            // shared temp directories whose trees contain paths beyond the OS limit or
-            // unreadable subtrees. Unreadable subtrees are skipped and reported; the scan
-            // continues with the readable remainder.
-            // Never beside the source they were built from (see Dosai.GetSourceMethods), and
-            // never one reached through a link out of the scan root: the source pass refuses
-            // such an assembly, so the compilation must not take it from here either. The
-            // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
             var outsideRoot = new SafeFileRead.OutsideRootMemo(rootDirectory);
             foreach (var assemblyPath in SafeFileRead.EnumerateTreeFiles(rootDirectory, "*.dll", diagnostics.Add)
@@ -1968,34 +2130,85 @@ public static partial class DataFlowAnalyzer
                     }
                     continue;
                 }
-                references.AddBuildOutput(assemblyPath, CreateReference);
+                buildOutputs.Add(assemblyPath);
+            }
+
+            return buildOutputs;
+        }
+
+        void AddDiagnostic(string? diagnostic)
+        {
+            if (diagnostic is not null && !diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            {
+                diagnostics.Add(diagnostic);
             }
         }
 
-        // Restored-but-unbuilt trees: the NuGet cache carries the same assemblies the compiler
-        // would reference (project.assets.json packageFolders + compile entries), unpinned from
-        // bytes so the shared packages folder is never locked.
-        foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+        if (partition.IsSingleFamily)
         {
-            references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+            var frameworkReferences = FrameworkReferences.ForTree(path);
+            DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
+            AddDiagnostic(frameworkReferences.Diagnostic);
+            var references = new CompilationReferenceSet(frameworkReferences.References);
+            foreach (var offer in CollectBuildOutputs())
+            {
+                references.AddBuildOutput(offer, CreateReference);
+            }
+
+            // Restored-but-unbuilt trees: the NuGet cache carries the same assemblies the compiler
+            // would reference (project.assets.json packageFolders + compile entries), unpinned from
+            // bytes so the shared packages folder is never locked.
+            foreach (var offer in NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+            {
+                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+            foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path))
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            return [(new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []), references.References())];
         }
+
+        // The offers and their diagnostics are computed once; every family's set replays them.
+        var buildOutputsOnce = CollectBuildOutputs();
+        var restoreCacheOnce = NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)).ToList();
         foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path))
         {
-            if (!diagnostics.Contains(diagnostic, StringComparer.Ordinal))
-            {
-                diagnostics.Add(diagnostic);
-            }
+            AddDiagnostic(diagnostic);
         }
 
-        foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
+        var familySets = new List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)>();
+        foreach (var plan in partition.Families)
         {
-            if (!diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
+            DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
+            AddDiagnostic(familyBase.Diagnostic);
+            var references = new CompilationReferenceSet(familyBase.References);
+            foreach (var offer in buildOutputsOnce)
             {
-                diagnostics.Add(diagnostic);
+                references.AddBuildOutput(offer, CreateReference);
             }
+
+            foreach (var offer in restoreCacheOnce)
+            {
+                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            familySets.Add((plan, references.References()));
         }
 
-        return references.References();
+        return familySets;
     }
 
     private static bool IsManagedAssembly(string filePath)
@@ -6152,11 +6365,18 @@ public static partial class DataFlowAnalyzer
         [GeneratedRegex(@"\(([^|()]*)\|([^|()]*)\)[+*\{]")]
         private static partial Regex OverlappingAlternationRegex();
 
-        public static List<WeaknessCandidate> Detect(CSharpCompilation compilation, List<string> diagnostics)
+        public static List<WeaknessCandidate> Detect(CSharpCompilation compilation, IReadOnlyDictionary<string, CSharpCompilation> homeByPath, List<string> diagnostics)
         {
             var candidates = new List<WeaknessCandidate>();
             foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
             {
+                // A bridge tree (issue #146) compiles here for call binding but analyzes in its
+                // home family; walking it in both would report its regexes twice.
+                if (!homeByPath.TryGetValue(tree.FilePath, out var home) || !ReferenceEquals(home, compilation))
+                {
+                    continue;
+                }
+
                 var model = compilation.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
                 var fileName = Path.GetFileName(tree.FilePath);

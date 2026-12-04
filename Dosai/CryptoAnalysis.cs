@@ -542,7 +542,18 @@ public static partial class CryptoAnalyzer
 
     private static void AnalyzeDotNetSources(string basePath, List<string> files, CryptoReachability reachability, CryptoAnalysisResult result)
     {
-        var references = GetMetadataReferences(basePath, result.Diagnostics);
+        // The per-family partition (issue #146): a mixed tree compiles one compilation per
+        // reference-pack family; a single-family tree builds the one compilation it always did.
+        var familyPartition = SourceFamilies.PartitionSources(basePath, files
+            .Where(file => Path.GetExtension(file).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase)
+                || Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
+            .ToArray());
+        foreach (var familyDiagnostic in familyPartition.Diagnostics.Where(familyDiagnostic => !result.Diagnostics.Contains(familyDiagnostic, StringComparer.Ordinal)))
+        {
+            result.Diagnostics.Add(familyDiagnostic);
+        }
+
+        var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition);
         var csharpTrees = files.Where(file => Path.GetExtension(file).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(file => SafeFileRead.TryReadAllText(file, out var content)
                 ? CSharpSourceParser.Parse(content, file, basePath)
@@ -556,23 +567,131 @@ public static partial class CryptoAnalyzer
         var globalUsings = GlobalUsings.Resolve(basePath);
         result.Diagnostics.AddRange(globalUsings.Diagnostics.Where(diagnostic => !result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal)));
         var implicitUsingsTree = globalUsings.Tree;
-        if (implicitUsingsTree is not null)
-        {
-            csharpTrees.Insert(0, implicitUsingsTree);
-        }
         var vbTrees = files.Where(file => Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(file => SafeFileRead.TryReadAllText(file, out var content)
                 ? (VisualBasicSyntaxTree)VisualBasicSyntaxTree.ParseText(content, path: file)
                 : null)
             .OfType<VisualBasicSyntaxTree>().ToList();
 
-        var csharpCompilation = CSharpCompilation.Create("Dosai.Crypto.CSharp", csharpTrees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var vbCompilation = VisualBasicCompilation.Create("Dosai.Crypto.VisualBasic", vbTrees, references, new VisualBasicCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        List<CSharpCompilation> csharpCompilations;
+        Dictionary<string, CSharpCompilation> csharpHomeByPath;
+        if (familyPartition.IsSingleFamily)
+        {
+            if (implicitUsingsTree is not null)
+            {
+                csharpTrees.Insert(0, implicitUsingsTree);
+            }
+
+            var csharpCompilation = CSharpCompilation.Create("Dosai.Crypto.CSharp", csharpTrees, familyReferences[0].References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            csharpCompilations = [csharpCompilation];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
+            foreach (var tree in csharpTrees)
+            {
+                csharpHomeByPath.TryAdd(tree.FilePath, csharpCompilation);
+            }
+        }
+        else
+        {
+            var keptByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in csharpTrees)
+            {
+                keptByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            csharpCompilations = [];
+            csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
+            foreach (var (plan, references) in familyReferences)
+            {
+                var trees = new List<CSharpSyntaxTree>();
+                if (implicitUsingsTree is not null)
+                {
+                    trees.Add(implicitUsingsTree);
+                }
+
+                foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
+                {
+                    if (keptByPath.TryGetValue(file, out var tree))
+                    {
+                        trees.Add(tree);
+                    }
+                }
+
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = CSharpCompilation.Create($"Dosai.Crypto.CSharp.{plan.Moniker}", trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                csharpCompilations.Add(compilation);
+                foreach (var file in plan.CSharpFiles)
+                {
+                    if (keptByPath.ContainsKey(file))
+                    {
+                        csharpHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
+
+        var vbCompilations = new List<VisualBasicCompilation>();
+        var vbHomeByPath = new Dictionary<string, VisualBasicCompilation>(StringComparer.Ordinal);
+        if (familyPartition.IsSingleFamily)
+        {
+            if (vbTrees.Count > 0)
+            {
+                var vbCompilation = VisualBasicCompilation.Create("Dosai.Crypto.VisualBasic", vbTrees, familyReferences[0].References, new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+                vbCompilations.Add(vbCompilation);
+                foreach (var tree in vbTrees)
+                {
+                    vbHomeByPath[tree.FilePath] = vbCompilation;
+                }
+            }
+        }
+        else
+        {
+            var vbByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in vbTrees)
+            {
+                vbByPath.TryAdd(tree.FilePath, tree);
+            }
+
+            foreach (var (plan, references) in familyReferences)
+            {
+                var trees = new List<VisualBasicSyntaxTree>();
+                foreach (var file in plan.VbFiles.Concat(plan.BridgeVbFiles))
+                {
+                    if (vbByPath.TryGetValue(file, out var tree))
+                    {
+                        trees.Add(tree);
+                    }
+                }
+
+                if (trees.Count == 0)
+                {
+                    continue;
+                }
+
+                var compilation = VisualBasicCompilation.Create($"Dosai.Crypto.VisualBasic.{plan.Moniker}", trees, references, new VisualBasicCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+                vbCompilations.Add(compilation);
+                foreach (var file in plan.VbFiles)
+                {
+                    if (vbByPath.ContainsKey(file))
+                    {
+                        vbHomeByPath[file] = compilation;
+                    }
+                }
+            }
+        }
 
         foreach (var tree in csharpTrees)
         {
+            if (!csharpHomeByPath.TryGetValue(tree.FilePath, out var home))
+            {
+                continue;
+            }
+
             if (OperationDepthGuard.Describe(tree) is { } csharpDepthDiagnostic) result.Diagnostics.Add(csharpDepthDiagnostic);
-            var model = csharpCompilation.GetSemanticModel(tree);
+            var model = home.GetSemanticModel(tree);
             foreach (var operation in GetCSharpOperationRoots(tree.GetRoot()).Select(node => OperationDepthGuard.GetOperation(model, node)).Where(operation => operation is not null))
             {
                 new CryptoOperationWalker(model, basePath, tree.FilePath, reachability, result).Visit(operation);
@@ -588,8 +707,13 @@ public static partial class CryptoAnalyzer
 
         foreach (var tree in vbTrees)
         {
+            if (!vbHomeByPath.TryGetValue(tree.FilePath, out var home))
+            {
+                continue;
+            }
+
             if (OperationDepthGuard.Describe(tree) is { } vbDepthDiagnostic) result.Diagnostics.Add(vbDepthDiagnostic);
-            var model = vbCompilation.GetSemanticModel(tree);
+            var model = home.GetSemanticModel(tree);
             foreach (var operation in GetVisualBasicOperationRoots(tree.GetRoot()).Select(node => OperationDepthGuard.GetOperation(model, node)).Where(operation => operation is not null))
             {
                 new CryptoOperationWalker(model, basePath, tree.FilePath, reachability, result).Visit(operation);
@@ -1729,7 +1853,14 @@ public static partial class CryptoAnalyzer
             .ToList();
     }
 
-    private static List<PortableExecutableReference> GetMetadataReferences(string path, List<string> diagnostics)
+    /// <summary>
+    ///     One reference list per family of the tree's <see cref="SourceFamilies" /> partition
+    ///     (issue #146), each with the tree's build-output and restore-cache offers replayed into
+    ///     it (one reference per assembly name, highest version first, issue #81). A
+    ///     single-family tree keeps exactly the set and diagnostics order
+    ///     <see cref="GetMetadataReferences" /> produced.
+    /// </summary>
+    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition)
     {
         PortableExecutableReference? CreateReference(string referencePath)
         {
@@ -1738,20 +1869,23 @@ public static partial class CryptoAnalyzer
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException) { diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}"); return null; }
         }
 
-        // One reference per assembly name, highest version first (issue #81; see
-        // CompilationReferenceSet and Dosai.GetSourceMethods).
-        var frameworkReferences = FrameworkReferences.ForTree(path);
-        var references = new CompilationReferenceSet(frameworkReferences.References);
-
-        DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
-
-        if (frameworkReferences.Diagnostic is { } frameworkDiagnostic)
+        void AddDiagnostic(string? diagnostic)
         {
-            diagnostics.Add(frameworkDiagnostic);
+            if (diagnostic is not null && !diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            {
+                diagnostics.Add(diagnostic);
+            }
         }
-        var root = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+
+        List<string> CollectBuildOutputs()
         {
+            var buildOutputs = new List<string>();
+            var root = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                return buildOutputs;
+            }
+
             // Never beside the source they were built from (see Dosai.GetSourceMethods), and
             // never one reached through a link out of the scan root: the source pass refuses
             // such an assembly, so the compilation must not take it from here either. The
@@ -1770,23 +1904,69 @@ public static partial class CryptoAnalyzer
                     }
                     continue;
                 }
-                references.AddBuildOutput(assembly, CreateReference);
+                buildOutputs.Add(assembly);
             }
+
+            return buildOutputs;
         }
-        // Restored-but-unbuilt trees: resolve the same package assemblies the compiler would
-        // reference from the NuGet cache, unpinned from bytes (shared folder, never locked).
-        foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+
+        if (partition.IsSingleFamily)
         {
-            references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
-        }
-        foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path).Concat(references.Diagnostics()))
-        {
-            if (!diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            var frameworkReferences = FrameworkReferences.ForTree(path);
+            DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
+            AddDiagnostic(frameworkReferences.Diagnostic);
+            var references = new CompilationReferenceSet(frameworkReferences.References);
+            foreach (var offer in CollectBuildOutputs())
             {
-                diagnostics.Add(diagnostic);
+                references.AddBuildOutput(offer, CreateReference);
             }
+
+            // Restored-but-unbuilt trees: resolve the same package assemblies the compiler would
+            // reference from the NuGet cache, unpinned from bytes (shared folder, never locked).
+            foreach (var offer in NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+            {
+                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+            foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path).Concat(references.Diagnostics()))
+            {
+                AddDiagnostic(diagnostic);
+            }
+            return [(new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []), references.References())];
         }
-        return references.References();
+
+        var buildOutputsOnce = CollectBuildOutputs();
+        var restoreCacheOnce = NuGetRestoreCache.GetReferencePaths(path).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)).ToList();
+        foreach (var diagnostic in NuGetRestoreCache.GetDiagnostics(path))
+        {
+            AddDiagnostic(diagnostic);
+        }
+
+        var familySets = new List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)>();
+        foreach (var plan in partition.Families)
+        {
+            var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
+            DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
+            AddDiagnostic(familyBase.Diagnostic);
+            var references = new CompilationReferenceSet(familyBase.References);
+            foreach (var offer in buildOutputsOnce)
+            {
+                references.AddBuildOutput(offer, CreateReference);
+            }
+
+            foreach (var offer in restoreCacheOnce)
+            {
+                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            foreach (var diagnostic in references.Diagnostics())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            familySets.Add((plan, references.References()));
+        }
+
+        return familySets;
     }
 
     private static CryptoReachability BuildReachability(string path, List<string> diagnostics)
