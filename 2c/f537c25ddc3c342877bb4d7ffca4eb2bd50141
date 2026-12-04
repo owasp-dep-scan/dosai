@@ -1,0 +1,43 @@
+Dosai.Tests/ConfinedReadGuardTests.cs
+  s_a08a80753acc74::t_c2471f9adca64b 18
+Dosai.Tests/Issue148FrameworkPurlTests.cs
+  s_a08a80753acc74::t_66efc2369a6499 172-175,179-180,198
+Dosai.Tests/Issue148RestoreAssetTests.cs
+  s_a08a80753acc74::t_029d6095e5f797 76,124,127-159,162,165-178,285-379
+Dosai.Tests/Issue81Issue82Tests.cs
+  s_a08a80753acc74::t_b5445e8265539b 402-403,406,414
+Dosai/CompilationReferenceSet.cs
+  s_a08a80753acc74::t_faea71f3601547 153-161
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_6cb6dcff7ac757 2171,2208
+Dosai/DataFlowAssembly.cs
+  s_a08a80753acc74::t_4c79fa0ba1c45f 4775-4780,4783-4784
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_262cee36672bb6 914,968,1150,1152-1154,1200,3114,4698-4703
+Dosai/FrameworkPackageOverrides.cs
+  s_a08a80753acc74::t_71b086072228f0 1-126
+Dosai/FrameworkReferences.cs
+  s_a08a80753acc74::t_cb486c9ecf3595 1170
+Dosai/KeptReferences.cs
+  s_a08a80753acc74::t_05ac5e7dcdf7be 1-151
+Dosai/PackageUrlResolver.cs
+  s_a08a80753acc74::t_65a04947f622de 640-650,685,695,700,711-716,718,720,725-729,734,820,823,826,828-836,840,845-846,848,851-862,864-866,871-872,1000-1001,1036-1039,1043-1046,1048-1053,1055,1057-1075,1077,1079-1086,1089-1095,1154-1155,1427,1446,1456-1464,1466,1474-1476,1478-1495,1498
+docs/supply-chain-purl.md
+  s_a08a80753acc74::t_1cc169e752e33c 80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2cf537c25ddc3c342877bb4d7ffca4eb2bd50141",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
