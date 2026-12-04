@@ -561,6 +561,16 @@ public sealed partial class PackageUrlResolver
     ///     with package sources resolves against that project's tables first, at every step, so it
     ///     carries the version its own project restores.
     /// </param>
+    /// <param name="boundToTreeAssembly">
+    ///     Whether the record's assembly or module identity is one the compilation kept from the
+    ///     tree's build or restore output. A call whose bound assembly came from the framework
+    ///     references must not credit a package the tree merely names (issue #148): a
+    ///     System.Net.Http 4.3.0 reference beside a net11.0 app does not put 4.3.0's code in the
+    ///     process, and the package lookup for the bound name would still report it as reached.
+    ///     With this set, only the versionless framework fallback (<c>pkg:nuget/System.*</c> from
+    ///     the qualified name) may answer, and only the qualified-name lookups that do not consult
+    ///     the package tables are skipped - the tables' other records keep the old answer.
+    /// </param>
     /// <remarks>
     ///     Runs for every method, call, node and edge of a scan, millions of times on a large tree,
     ///     so it allocates nothing it does not return: the candidate names are cut out of the
@@ -569,10 +579,10 @@ public sealed partial class PackageUrlResolver
     ///     known package with a concatenated <c>prefix + "."</c> per entry. It only reads the
     ///     tables (the per-location memo is concurrent), so enrichment calls it from many threads.
     /// </remarks>
-    public string? Resolve(string? assembly = null, string? module = null, string? symbol = null, string? namespaceName = null, string? typeName = null, string? location = null)
+    public string? Resolve(string? assembly = null, string? module = null, string? symbol = null, string? namespaceName = null, string? typeName = null, string? location = null, bool boundToTreeAssembly = false)
     {
         var project = TablesForLocation(location);
-        if (TryResolveAssembly(project, AssemblyCandidate(assembly), out var purl) || TryResolveAssembly(project, AssemblyCandidate(module), out purl))
+        if (!boundToTreeAssembly && (TryResolveAssembly(project, AssemblyCandidate(assembly), out var purl) || TryResolveAssembly(project, AssemblyCandidate(module), out purl)))
         {
             return purl;
         }
@@ -582,11 +592,20 @@ public sealed partial class PackageUrlResolver
         // Serilog.Sinks.Console.ConsoleSink is Serilog.Sinks.Console's even when Serilog is
         // known too. Nothing shorter than a whole name segment matches.
         string? firstQualifiedName = null;
-        if (TryResolveQualified(project, symbol, ref firstQualifiedName, out purl)
+        if (!boundToTreeAssembly && (TryResolveQualified(project, symbol, ref firstQualifiedName, out purl)
             || TryResolveQualified(project, typeName, ref firstQualifiedName, out purl)
-            || TryResolveQualified(project, namespaceName, ref firstQualifiedName, out purl))
+            || TryResolveQualified(project, namespaceName, ref firstQualifiedName, out purl)))
         {
             return purl;
+        }
+
+        // A framework-bound record skips the package tables but keeps the versionless framework
+        // fallback (pkg:nuget/System.* from the qualified name), which is what the resolution
+        // order documents for framework APIs.
+        if (firstQualifiedName is null)
+        {
+            var candidate = symbol ?? typeName ?? namespaceName;
+            firstQualifiedName = string.IsNullOrWhiteSpace(candidate) ? null : NormalizeSymbol(candidate);
         }
 
         return firstQualifiedName is not null && TryResolveSystemPurl(firstQualifiedName, out var systemPurl) ? systemPurl : null;
@@ -651,6 +670,13 @@ public sealed partial class PackageUrlResolver
         }
 
         return false;
+    }
+
+    /// <summary>The simple assembly name of a display name or file name, as a string (see <see cref="AssemblyCandidate" />).</summary>
+    internal static string SimpleAssemblyName(string? candidate)
+    {
+        var name = AssemblyCandidate(candidate);
+        return name.IsEmpty ? string.Empty : new string(name);
     }
 
     /// <summary>

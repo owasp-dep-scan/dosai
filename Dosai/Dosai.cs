@@ -668,7 +668,7 @@ public static partial class Dosai
         methods.AddRange(sourceMethods);
         using (DebugLog.Phase("methods.enrichment"))
         {
-            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping);
+            EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping, stage.TreeBoundAssemblyNames);
         }
         var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
@@ -899,6 +899,7 @@ public static partial class Dosai
         CallGraph CallGraph,
         List<SourceAssemblyMapping> SourceAssemblyMappings,
         bool SourceMode,
+        HashSet<string> TreeBoundAssemblyNames,
         List<string> Diagnostics,
         Frameworks.FrameworkAnalysisResult FrameworkResult,
         List<ApiEndpoint> LegacyEndpoints,
@@ -916,7 +917,7 @@ public static partial class Dosai
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static SourceStage AnalyzeSourcesAndFrameworks(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver, Frameworks.FrameworkAnalysisOptions? frameworkOptions)
     {
-        var (sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, compilations, sourceDiagnostics) = AnalyzeSourcesWithDebugLogging(path, assemblyMethods, purlResolver);
+        var (sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, treeBoundAssemblyNames, compilations, sourceDiagnostics) = AnalyzeSourcesWithDebugLogging(path, assemblyMethods, purlResolver);
         CompilationReleaseProbe.Value?.Observe(compilations);
         DebugLog.Count("source methods", sourceMethods.Count);
         DebugLog.Count("call graph (source) nodes", callGraph.Nodes.Count);
@@ -943,7 +944,7 @@ public static partial class Dosai
             securityFindings = DebugLog.Measure("methods.security-analysis", () => Frameworks.SecurityAnalyzer.Run(frameworkContext, frameworkResult, apiEndpoints));
         }
 
-        return new SourceStage(sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, sourceDiagnostics,
+        return new SourceStage(sourceMethods, usings, methodCalls, properties, fields, events, constructors, callGraph, sourceAssemblyMapping, sourceMode, treeBoundAssemblyNames, sourceDiagnostics,
             frameworkResult, legacyEndpoints, apiEndpoints, securityFindings);
     }
 
@@ -952,7 +953,7 @@ public static partial class Dosai
     ///     inside this helper instead of forcing GetMethodsSlice to pre-declare every element
     ///     just to scope a phase around the call.
     /// </summary>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, HashSet<string> TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         using var phase = DebugLog.Phase("methods.source-analysis");
         return GetSourceMethods(path, assemblyMethods, purlResolver);
@@ -1133,7 +1134,8 @@ public static partial class Dosai
         List<ConstructorInfo> constructors,
         CallGraph callGraph,
         List<AssemblyInformation> assemblyInformation,
-        List<SourceAssemblyMapping> sourceAssemblyMappings)
+        List<SourceAssemblyMapping> sourceAssemblyMappings,
+        HashSet<string> treeBoundAssemblyNames)
     {
         // The tree's own names: source methods carry a source signature, the assemblies built
         // from source (and the sibling projects' assemblies a build output copies in) carry an
@@ -1175,6 +1177,29 @@ public static partial class Dosai
             AddDeclaredType(constructor.Namespace, constructor.ClassName);
         }
 
+        // Issue #148: a source record whose bound assembly or module names an assembly the
+        // compilation did NOT keep from the tree bound a framework reference, and no package the
+        // tree names may be credited with its call. IL records describe code in a tree file, so
+        // the check applies to the source evidence kinds only; dependency rows are
+        // declarations, not bindings, and keep the package tables.
+        bool BoundToTreeOutput(string? assembly, string? module)
+        {
+            var candidate = PackageUrlResolver.SimpleAssemblyName(module);
+            if (candidate.Length == 0)
+            {
+                candidate = PackageUrlResolver.SimpleAssemblyName(assembly);
+            }
+
+            return candidate.Length > 0 && !treeBoundAssemblyNames.Contains(candidate);
+        }
+
+        static bool IsSourceEvidence(AnalysisEvidenceKind kind) => kind
+            is AnalysisEvidenceKind.SourceRoslynDirect
+            or AnalysisEvidenceKind.SourceRoslynSummary
+            or AnalysisEvidenceKind.SourceRoslynVirtualCandidate
+            or AnalysisEvidenceKind.SourceRoslynDelegateTarget
+            or AnalysisEvidenceKind.SourceUnresolved;
+
         ForEachItem(methods, method =>
         {
             method.Purl = IsTreeDeclared(method.Assembly, method.Module, treeAssemblyNames) || method.SourceSignature is not null
@@ -1190,10 +1215,11 @@ public static partial class Dosai
             // application does not itself declare.
             var treeDeclared = call.IsInternal
                 || (call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && IsDeclaredType(call.Namespace, call.ClassName));
+            var frameworkBound = !treeDeclared && IsSourceEvidence(call.EvidenceKind) && BoundToTreeOutput(call.Assembly, call.Module);
             call.Purl = treeDeclared
                 ? null
-                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path);
-            if (call.Purl is null && !treeDeclared && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
+                : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path, boundToTreeAssembly: frameworkBound);
+            if (call.Purl is null && !treeDeclared && !frameworkBound && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && !string.IsNullOrWhiteSpace(call.Namespace))
             {
                 call.Purl = resolver.Resolve(namespaceName: call.Namespace, location: call.Path);
             }
@@ -1202,10 +1228,10 @@ public static partial class Dosai
                 call.Purl = WithoutNamespaceGuess(call.Purl, call.Namespace);
             }
         });
-        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path));
-        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path));
-        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path));
-        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path));
+        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path, boundToTreeAssembly: BoundToTreeOutput(property.Assembly, property.Module)));
+        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path, boundToTreeAssembly: BoundToTreeOutput(field.Assembly, field.Module)));
+        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path, boundToTreeAssembly: BoundToTreeOutput(@event.Assembly, @event.Module)));
+        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path, boundToTreeAssembly: BoundToTreeOutput(constructor.Assembly, constructor.Module)));
         ForEachItem(assemblyInformation, assembly => assembly.Purl = IsTreeDeclared(assembly.Name, null, treeAssemblyNames)
             ? null
             : resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
@@ -1245,7 +1271,10 @@ public static partial class Dosai
             {
                 return null;
             }
-            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location)
+            // A node whose assembly names something the compilation did not keep from the tree
+            // bound a framework reference (issue #148); the package tables must not answer for
+            // it. IL-built nodes name the tree file they were read from, which the set holds.
+            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location, boundToTreeAssembly: BoundToTreeOutput(node.Assembly, node.Module))
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).
             ?? (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(node.Namespace) ? resolver.Resolve(namespaceName: node.Namespace, location: location) : null);
@@ -3074,7 +3103,7 @@ public static partial class Dosai
     /// <param name="path">Filesystem path to C# source file or directory containing C# source files</param>
     /// <param name="assemblyMethods">List of assembly methods</param>
     /// <returns>Tuple of List of source methods and using directives</returns>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, HashSet<string> TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         var assembliesToInspect = GetFilesToInspect(path, Constants.AssemblyExtension, Constants.ExeExtension);
         var sourcesToInspect = GetFilesToInspect(path, Constants.CSharpSourceExtension);
@@ -4368,7 +4397,13 @@ public static partial class Dosai
         {
             AddMapping(method, "Method");
         }
-        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, new Frameworks.SourceCompilations { CSharp = csharpCompilation, VisualBasic = vbCompilation }, mergedDiagnostics);
+        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(metadataReferences), new Frameworks.SourceCompilations { CSharp = csharpCompilation, VisualBasic = vbCompilation }, mergedDiagnostics);
+
+        // The simple names the source compilation kept from the tree's build or restore output
+        // (issue #148): a record whose bound assembly name is outside this set but present
+        // binds a framework reference, and must not credit a package the tree merely names.
+        static HashSet<string> TreeBoundAssemblyNames(CompilationReferenceSet metadataReferences) =>
+            [.. metadataReferences.TreeBindings().Select(binding => binding.Name).Where(name => name.Length > 0)];
 
         void AddNode(string id, string name, string? className, string? namespaceName, string? file, string? assembly, string? module, string kind, int lineNumber, int columnNumber, bool isExternal)
         {

@@ -77,6 +77,8 @@ Given an assembly/module/symbol/type, Dosai tries, in the record's own project f
 3. the longest package (or packaged assembly) name that the symbol, else the type name, else the namespace equals or continues with a dot: `Serilog.Sinks.Console.ConsoleSink` belongs to `Serilog.Sinks.Console`, not `Serilog`
 4. best-effort framework symbol fallback for common `System.*` APIs
 
+The first three steps consult the package tables by name alone, so they answer even when the record's code is not the package's. A record whose bound assembly is one the compilation did not keep from the tree (the framework references, not build output or the restore cache) skips steps 1 to 3: only the versionless fallback of step 4 may answer. A `System.Net.Http` 4.3.0 reference beside a net11.0 app contributes no code, and its `HttpClient` calls carry `pkg:nuget/System.Net.Http` rather than the referenced version; the same rule keeps a forwarding package's purl off a call that bound to the framework assembly the package forwards to.
+
 Matching is by whole names only. A package's last name segment is not an alias for it: `System.Console` code is not `Serilog.Sinks.Console`'s, and `Azure.*` SDK code is not `Microsoft.Data.SqlClient.Extensions.Azure`'s. Restore placeholders such as `_._` are not assemblies.
 
 Resolution is best-effort. Missing PURLs do not fail analysis.
