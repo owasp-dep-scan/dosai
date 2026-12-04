@@ -556,7 +556,7 @@ public static partial class CryptoAnalyzer
         var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition);
         var csharpTrees = files.Where(file => Path.GetExtension(file).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(file => SafeFileRead.TryReadAllText(file, out var content)
-                ? CSharpSourceParser.Parse(content, file, basePath)
+                ? CSharpSourceParser.Parse(content, file, basePath, familyPartition.ParseVersion(file))
                 : null)
             .OfType<CSharpSyntaxTree>().ToList();
         // Same rule as the methods pipeline: API-surface stubs beside their implementation stay
@@ -579,7 +579,7 @@ public static partial class CryptoAnalyzer
         {
             if (implicitUsingsTree is not null)
             {
-                csharpTrees.Insert(0, implicitUsingsTree);
+                csharpTrees.Insert(0, familyPartition.SingleVersion is { } singleVersion ? CSharpSourceParser.AtLanguageVersion(implicitUsingsTree, singleVersion.Version) : implicitUsingsTree);
             }
 
             var csharpCompilation = CSharpCompilation.Create("Dosai.Crypto.CSharp", csharpTrees, familyReferences[0].References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -600,10 +600,10 @@ public static partial class CryptoAnalyzer
 
             csharpCompilations = [];
             csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
-            var planTrees = new SourceFamilies.PlanTrees(keptByPath, implicitUsingsTree);
+            var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, implicitUsingsTree);
             foreach (var (plan, references) in familyReferences)
             {
-                var trees = planTrees.For(plan);
+                var trees = compilationTrees.For(plan);
                 if (trees.Count == 0)
                 {
                     continue;

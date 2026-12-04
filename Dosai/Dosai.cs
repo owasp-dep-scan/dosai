@@ -3131,9 +3131,8 @@ public static partial class Dosai
         // Per-symbol attribute-extraction failures (issue #56 containment) collect here and
         // surface in MethodsSlice.Diagnostics instead of aborting the scan.
         var mergedDiagnostics = new List<string>();
-        // The C# version every file parses at (issue #149): one compilation holds one language
-        // version, so a tree of projects building at different versions parses at the highest,
-        // and the reader sees which projects' own semantics are not analyzed.
+        // Notes on the language-version decisions of the tree's projects (issue #149); the
+        // per-plan note on projects that build lower than their plan comes with the partition.
         mergedDiagnostics.AddRange(LanguageVersionDetection.ForRoot(path).Notes);
         // The per-family partition (issue #146): a mixed tree compiles one compilation per
         // reference-pack family, so a net48 project's calls bind the .NET Framework reference
@@ -3308,7 +3307,7 @@ public static partial class Dosai
             {
                 if (SafeFileRead.TryReadAllText(csharpSources[index], out var content))
                 {
-                    var tree = CSharpSourceParser.Parse(content, csharpSources[index], path);
+                    var tree = CSharpSourceParser.Parse(content, csharpSources[index], path, familyPartition.ParseVersion(csharpSources[index]));
                     parsedCsharpTrees[index] = tree;
                     parsedClassifications[index] = ReferenceSources.Classify(tree);
                 }
@@ -3338,7 +3337,7 @@ public static partial class Dosai
         {
             if (globalUsings.Tree is { } implicitUsingsTree)
             {
-                csharpTrees.Insert(0, implicitUsingsTree);
+                csharpTrees.Insert(0, familyPartition.SingleVersion is { } singleVersion ? CSharpSourceParser.AtLanguageVersion(implicitUsingsTree, singleVersion.Version) : implicitUsingsTree);
             }
 
             var csharpCompilation = CSharpCompilation.Create(
@@ -3363,13 +3362,14 @@ public static partial class Dosai
 
             csharpCompilations = [];
             csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
-            // One compilation per (family, language version): a bridged tree is parsed again at
-            // the receiving plan's version (issue #149), so a path can name several tree
-            // instances, one per compilation, and only the home compilation's is analyzed.
-            var planTrees = new SourceFamilies.PlanTrees(keptByPath, globalUsings.Tree);
+            // One compilation per plan, every tree of it at the plan's language version (issue
+            // #149): a bridged tree whose home version differs is parsed again at the receiving
+            // plan's, so a path can name several tree instances, one per compilation, and only
+            // the home compilation's is analyzed.
+            var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, globalUsings.Tree);
             foreach (var (plan, _, set) in familyReferenceSets)
             {
-                var trees = planTrees.For(plan);
+                var trees = compilationTrees.For(plan);
                 if (trees.Count == 0)
                 {
                     continue;

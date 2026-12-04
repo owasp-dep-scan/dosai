@@ -262,7 +262,7 @@ public sealed class FrameworkContext
             .Where(file => file.EndsWith(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(context.TryReadFile)
             .Where(read => read.Text is not null)
-            .Select(read => CSharpSourceParser.Parse(read.Text!, read.Path, basePath))
+            .Select(read => CSharpSourceParser.Parse(read.Text!, read.Path, basePath, partition.ParseVersion(read.Path)))
             .ToList();
         var keptByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
         foreach (var tree in csharpTrees)
@@ -273,12 +273,12 @@ public sealed class FrameworkContext
         var implicitUsingsTree = CSharpSourceParser.TryCreateImplicitUsingsTree(basePath);
         var csharpCompilations = new List<CSharpCompilation>();
         var csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
-        var planTrees = new SourceFamilies.PlanTrees(keptByPath, implicitUsingsTree);
+        var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, implicitUsingsTree);
         foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
         {
             // One compilation per (family, language version, issue #149): a bridged file is a
             // second tree of the same path, so the home map says which one a provider walks.
-            var trees = planTrees.For(plan);
+            var trees = compilationTrees.For(plan);
             if (trees.Count == 0)
             {
                 continue;
