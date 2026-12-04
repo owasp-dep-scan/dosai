@@ -176,6 +176,24 @@ public class Issue148RestoreAssetTests
     [InlineData("netstandard2.0")]
     public void MajorOf_HasNoAnswerForOlderTargets(string target) => Assert.Null(FrameworkPackageOverrides.MajorOf(target));
 
+    [Theory]
+    [InlineData("10.0.5", "11.0.0", 10, true)]
+    [InlineData("11.0.0", "9.0.4", 10, true)]
+    [InlineData("9.0.4", "11.0.0", 10, false)]
+    [InlineData("10.0.6", "10.0.5", 10, true)]
+    [InlineData("12.0.0", "11.0.0", 10, false)]
+    public void Closer_PrefersTheTargetMajorThenTheNearestAboveThenBelow(string candidate, string current, int major, bool closer)
+        => Assert.Equal(closer, FrameworkPackageOverrides.Closer(Version.Parse(candidate), Version.Parse(current), major));
+
+    [Fact]
+    public void Supersedes_AnswersForAMajorWithNoInstalledPackFromTheNearestOne()
+    {
+        // Any machine that builds the tests has the .NET 11 reference pack and none of major 99:
+        // the nearest list answers, so the result is the tree's, not the host's.
+        Assert.True(FrameworkPackageOverrides.Supersedes(99, "System.Net.Http", "4.3.0"));
+        Assert.False(FrameworkPackageOverrides.Supersedes(99, "System.Text.Json", "99.0.0"));
+    }
+
     [Fact]
     public void Resolve_MultiTargetProject_ReadsOnlyTheRepresentativeTargetsAssets()
     {

@@ -55,7 +55,10 @@ internal static class FrameworkPackageOverrides
     /// <summary>
     ///     Whether the framework of this major supersedes the package: true when its list names
     ///     the package at the version or above, false when it does not, null when there is no
-    ///     list to ask (no pack of that major is installed).
+    ///     list to ask (no Microsoft.NETCore.App.Ref pack is installed at all). When the target's
+    ///     own major has no pack on this machine, the nearest installed major's list answers,
+    ///     a higher one before a lower one: the lists of neighbouring majors name the same
+    ///     packages, so the answer stays the tree's rather than the host's.
     /// </summary>
     public static bool? Supersedes(int major, string packageId, string packageVersion)
     {
@@ -82,9 +85,9 @@ internal static class FrameworkPackageOverrides
                     continue;
                 }
 
-                foreach (var directory in Directory.EnumerateDirectories(pack))
+                foreach (var directory in Directory.EnumerateDirectories(pack).Order(StringComparer.Ordinal))
                 {
-                    if (ParseCore(Path.GetFileName(directory)) is { } version && version.Major == major && (bestVersion is null || version > bestVersion)
+                    if (ParseCore(Path.GetFileName(directory)) is { } version && Closer(version, bestVersion, major)
                         && File.Exists(Path.Combine(directory, "data", "PackageOverrides.txt")))
                     {
                         best = Path.Combine(directory, "data", "PackageOverrides.txt");
@@ -114,6 +117,24 @@ internal static class FrameworkPackageOverrides
         {
             return null;
         }
+    }
+
+    /// <summary>
+    ///     Whether pack <paramref name="candidate" /> answers for <paramref name="major" /> better
+    ///     than <paramref name="current" />: the target's own major first (its highest patch), then
+    ///     the nearest major above, then the nearest below.
+    /// </summary>
+    internal static bool Closer(Version candidate, Version? current, int major)
+    {
+        if (current is null)
+        {
+            return true;
+        }
+
+        static int Rank(int candidateMajor, int major) => candidateMajor == major ? 0 : candidateMajor > major ? 2 * (candidateMajor - major) - 1 : 2 * (major - candidateMajor);
+        var candidateRank = Rank(candidate.Major, major);
+        var currentRank = Rank(current.Major, major);
+        return candidateRank != currentRank ? candidateRank < currentRank : candidate > current;
     }
 
     /// <summary>The numeric part of a NuGet version (a prerelease or build suffix is dropped), padded to three parts for comparison.</summary>
