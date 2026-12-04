@@ -96,7 +96,7 @@ missing package and the substitute. With no net4x package at all, a net4x family
 binds the base of the tree's representative target, and a single-family net4x tree degrades to
 the process-wide set; either way the diagnostic names the package and the base actually used. In a
 mixed tree, a family's shared-framework notes (the "was not layered" lines) consider only the
-projects that declare a target of that family. A netstandard2.0 tree reads the netstandard reference assemblies
+projects that declare a target of that family. For the modern family, a netcoreapp target counts (a library that targets `netstandard2.0;netcoreapp3.1` keeps its ASP.NET Core `FrameworkReference` on the netcoreapp arm), and so does every netstandard, netcoreapp or modern project reached through `<ProjectReference>` items from a project of the family (`FrameworkReferences.ModernEvidenceProjects`: items read through `MsBuildImports`, inside the scan root, a visited set for cycles); a net4x project never joins that way. A netstandard2.0 tree reads the netstandard reference assemblies
 the same way (issue #154): the NETStandard.Library package's `build/netstandard2.0/ref/` set
 (highest version) owns the whole set, because binding a netstandard library against a modern
 runtime shadows the package assemblies its build compiles against - System.Memory resolved

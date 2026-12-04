@@ -210,7 +210,87 @@ internal static class FrameworkReferences
     private static bool ProjectDeclaresFamily(string root, string projectFile, ReferencePackTargetFamily family)
     {
         var targets = TargetFrameworkDetection.ForFile(root, projectFile, Path.GetExtension(projectFile)).TargetFrameworks;
-        return targets.Count == 0 || targets.Any(target => ClassifyTargetForPartition(target) == family);
+        return targets.Count == 0 || targets.Any(target => TargetBelongsToFamily(target, family));
+    }
+
+    /// <summary>
+    ///     Whether a declared target counts toward a family's shared-framework evidence. The
+    ///     modern family also takes netcoreapp targets: <c>netcoreapp3.1</c> is where the
+    ///     <c>Microsoft.AspNetCore.App</c> FrameworkReference of a multi-targeted library
+    ///     (<c>netstandard2.0;netcoreapp3.1</c>) lives, and a net8.0 project referencing it gets
+    ///     that reference through the ProjectReference. They have no reference pack of their own,
+    ///     which is why the partition keeps them out of the family classification.
+    /// </summary>
+    private static bool TargetBelongsToFamily(string target, ReferencePackTargetFamily family) =>
+        ClassifyTargetForPartition(target) == family
+        || (family == ReferencePackTargetFamily.ModernNet && IsNetCoreApp(target));
+
+    private static bool IsNetCoreApp(string target) => MonikerOf(target).StartsWith("netcoreapp", StringComparison.Ordinal);
+
+    /// <summary>
+    ///     The projects whose shared-framework evidence the modern family reads: those declaring a
+    ///     modern or netcoreapp target (or none), and every project they reach through
+    ///     <c>&lt;ProjectReference&gt;</c> items that declares a netstandard, netcoreapp or modern
+    ///     target, because a FrameworkReference flows to the consuming project. A net4x project
+    ///     never joins this way (a net8.0 project cannot take its Windows Forms), which keeps the
+    ///     filter of the net4x side intact. References are read through <see cref="MsBuildImports" />,
+    ///     stay inside the scan root, and a visited set makes a reference cycle harmless.
+    /// </summary>
+    internal static HashSet<string> ModernEvidenceProjects(string root)
+    {
+        var all = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+            .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+            .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
+            .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
+            .ToList();
+        var known = new HashSet<string>(all, SafeFileRead.PathComparer);
+        var accepted = new HashSet<string>(SafeFileRead.PathComparer);
+        var queue = new Queue<string>();
+        foreach (var project in all.Where(project => ProjectDeclaresFamily(root, project, ReferencePackTargetFamily.ModernNet)))
+        {
+            if (accepted.Add(project))
+            {
+                queue.Enqueue(project);
+            }
+        }
+
+        var steps = 0;
+        while (queue.Count > 0 && steps++ < 100_000)
+        {
+            var project = queue.Dequeue();
+            foreach (var (file, match, _) in MsBuildImports.Items(MsBuildImports.Expand(root, project), "ProjectReference"))
+            {
+                var include = MsBuildImports.Attributes(match).GetValueOrDefault("Include");
+                if (string.IsNullOrWhiteSpace(include) || include.Contains("$(", StringComparison.Ordinal) || include.Contains('*', StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string referenced;
+                try
+                {
+                    referenced = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, include.Trim().Replace('\\', '/')));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                {
+                    continue;
+                }
+
+                if (!SafeFileRead.IsWithinRoot(referenced, root) || !known.Contains(referenced) || accepted.Contains(referenced))
+                {
+                    continue;
+                }
+
+                var targets = TargetFrameworkDetection.ForFile(root, referenced, Path.GetExtension(referenced)).TargetFrameworks;
+                if (targets.Count == 0 || targets.Any(target => ClassifyTargetForPartition(target) is ReferencePackTargetFamily.NetStandard or ReferencePackTargetFamily.ModernNet || IsNetCoreApp(target)))
+                {
+                    accepted.Add(referenced);
+                    queue.Enqueue(referenced);
+                }
+            }
+        }
+
+        return accepted;
     }
 
     /// <summary>
@@ -241,8 +321,11 @@ internal static class FrameworkReferences
         // The modern family filters too: a Windows Forms project of the net4x family must not
         // layer its desktop pack into (or put a note on) the net8.0 compilation of other projects.
         var partitionFamily = IsOtherNetStandardTarget(moniker) ? ReferencePackTargetFamily.NetStandard : family;
+        var modernProjects = monikerOverride is not null && partitionFamily == ReferencePackTargetFamily.ModernNet ? ModernEvidenceProjects(root) : null;
         var detected = monikerOverride is not null && partitionFamily != ReferencePackTargetFamily.None
-            ? TreeFrameworks.Detect(root, project => ProjectDeclaresFamily(root, project, partitionFamily))
+            ? TreeFrameworks.Detect(root, project => modernProjects is not null
+                ? modernProjects.Contains(project)
+                : ProjectDeclaresFamily(root, project, partitionFamily))
             : TreeFrameworks.Detect(root);
         if (family == ReferencePackTargetFamily.NetFramework)
         {
