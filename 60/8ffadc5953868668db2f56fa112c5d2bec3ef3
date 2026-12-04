@@ -1,0 +1,19 @@
+Dosai.Tests/SecurityReportFindingsTests.cs
+  s_a08a80753acc74::t_2a21efcc8a9fd0 357
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "608ffadc5953868668db2f56fa112c5d2bec3ef3",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
