@@ -76,6 +76,18 @@ public static class DebugLog
         }
     }
 
+    /// <summary>Adds the counts of a remembered walk that a later reader replays.</summary>
+    internal static void NoteExcluded(long directories, long files)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref excludedDirectories, directories);
+        Interlocked.Add(ref excludedFiles, files);
+    }
+
     /// <summary>Running totals of <see cref="NoteExcluded" /> for the current process.</summary>
     internal static (long Directories, long Files) ExcludedTotals
         => (Interlocked.Read(ref excludedDirectories), Interlocked.Read(ref excludedFiles));

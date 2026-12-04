@@ -76,11 +76,13 @@ internal static partial class PathSegments
         {
             return false;
         }
-        if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
+        var segments = relative.Split('/', '\\');
+        // Outside the root means a first segment of exactly "..": a directory such as
+        // "..cache" is an ordinary name below it.
+        if (segments[0] == ".." || Path.IsPathRooted(relative))
         {
             return false;
         }
-        var segments = relative.Split('/', '\\');
         return segments.Take(Math.Max(0, segments.Length - 1)).Any(part => part.Equals(segment, StringComparison.OrdinalIgnoreCase));
     }
 

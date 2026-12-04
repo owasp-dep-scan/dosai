@@ -704,7 +704,7 @@ public sealed class FrameworkContext
 
         // "Safe" includes hostile trees: unreadable or over-long subtrees are skipped with a
         // console warning and the readable remainder is returned.
-        return SafeFileRead.EnumerateAllFilesSafe(path, extension)
+        return SafeFileRead.EnumerateTreeFiles(path, extension)
             .Where(file => !IsIgnoredDirectory(path, file));
     }
 

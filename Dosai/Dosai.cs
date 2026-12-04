@@ -586,7 +586,7 @@ public static partial class Dosai
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
-        SafeFileRead.ResetInventory();
+        using var inventoryScope = SafeFileRead.BeginInventoryScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
@@ -5892,7 +5892,7 @@ public static partial class Dosai
             using var discoveryPhase = DebugLog.Enabled ? DebugLog.Phase($"discovery {string.Join("/", fileExtensions)}") : null;
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
-            var outsideRoot = new SafeFileRead.OutsideRootMemo(path);
+            var outsideRoot = SafeFileRead.OutsideRootMemoFor(path);
             foreach (var inputFile in SafeFileRead.EnumerateTreeFiles(path))
             {
                 var extension = Path.GetExtension(inputFile);

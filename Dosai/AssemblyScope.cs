@@ -132,7 +132,7 @@ internal static class AssemblyScope
         // Discovery is best-effort: unreadable or over-long subtrees are skipped and reported,
         // and the scan continues with the readable remainder.
         var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
-        var outsideRoot = new SafeFileRead.OutsideRootMemo(path);
+        var outsideRoot = SafeFileRead.OutsideRootMemoFor(path);
         foreach (var file in SafeFileRead.EnumerateTreeFiles(path, "*.*", diagnostics))
         {
             if (PathSegments.IsUnderNodeModules(path, file))
