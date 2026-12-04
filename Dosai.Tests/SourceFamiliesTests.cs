@@ -259,4 +259,28 @@ public class SourceFamiliesTests : IDisposable
         Assert.Equal(SourceFamilies.FamilyKind.None, family.Kind);
         Assert.Equal("netcoreapp3.1", family.Moniker);
     }
+
+    [Fact]
+    public void NetStandard1xAndNetStandard21LibrariesJoinTheNetStandardFamily()
+    {
+        Write("old", "old.csproj", Csproj("netstandard1.3"));
+        var oldLib = Write("old", "O.cs", "class O { }");
+        Write("new", "new.csproj", Csproj("netstandard2.1"));
+        var newLib = Write("new", "N.cs", "class N { }");
+        Write("modern", "modern.csproj", Csproj("net8.0"));
+        var modernFile = Write("modern", "M.cs", "class M { }");
+        Write("legacy", "legacy.csproj", Csproj("net48"));
+        var legacyFile = Write("legacy", "L.cs", "class L { }");
+
+        var partition = Partition(oldLib, newLib, modernFile, legacyFile);
+
+        var standard = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.NetStandard);
+        Assert.Equal([oldLib, newLib], standard.CSharpFiles);
+        Assert.Equal("netstandard2.1", standard.Moniker);
+        // The 1.x library reaches every other family; the 2.1 one never the net4x family.
+        var net4x = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
+        var modern = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.ModernNet);
+        Assert.Equal([oldLib], net4x.BridgeCSharpFiles);
+        Assert.Equal([oldLib, newLib], modern.BridgeCSharpFiles);
+    }
 }

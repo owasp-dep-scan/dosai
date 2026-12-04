@@ -139,13 +139,15 @@ internal static class SourceFamilies
         }
 
         var hasRootRepresentative = FrameworkPreprocessorDefines.TrySelectRepresentative(rootTargets, out var rootRepresentative);
-        var rootKind = MapClassified(FrameworkReferences.ClassifyTargetForReferencePacks(hasRootRepresentative ? rootRepresentative : null, out _));
+        var rootKind = MapClassified(FrameworkReferences.ClassifyTargetForPartition(hasRootRepresentative ? rootRepresentative : null));
 
         // Raw classification, file order preserved per bucket: the family lists below are built
         // by walking the input again, so their order is the file order a single pass kept.
         var rawKindByFile = new FamilyKind[sourceFiles.Count];
         var declaredKindsByFile = new HashSet<FamilyKind>[sourceFiles.Count];
         var projectDirectoryByFile = new string?[sourceFiles.Count];
+        // A library whose netstandard targets are all 2.1 or later: no .NET Framework project can reference it.
+        var noNetFrameworkByFile = new bool[sourceFiles.Count];
         var rawCounts = new int[4];
         var familyTargets = new List<string>[4];
         for (var kind = 0; kind < familyTargets.Length; kind++)
@@ -174,7 +176,7 @@ internal static class SourceFamilies
                 representative = rootRepresentative;
             }
 
-            var kind = MapClassified(FrameworkReferences.ClassifyTargetForReferencePacks(representative, out _));
+            var kind = MapClassified(FrameworkReferences.ClassifyTargetForPartition(representative));
             if (kind == FamilyKind.None)
             {
                 kind = rootKind;
@@ -184,7 +186,7 @@ internal static class SourceFamilies
             var declared = new HashSet<FamilyKind> { kind };
             foreach (var target in targets)
             {
-                var declaredKind = MapClassified(FrameworkReferences.ClassifyTargetForReferencePacks(target, out _));
+                var declaredKind = MapClassified(FrameworkReferences.ClassifyTargetForPartition(target));
                 if (declaredKind != FamilyKind.None)
                 {
                     declared.Add(declaredKind);
@@ -192,6 +194,10 @@ internal static class SourceFamilies
             }
 
             declaredKindsByFile[index] = declared;
+            var netStandardTargets = targets.Where(target => FrameworkReferences.ClassifyTargetForPartition(target) == FrameworkReferences.ReferencePackTargetFamily.NetStandard).ToList();
+            noNetFrameworkByFile[index] = netStandardTargets.Count > 0
+                && netStandardTargets.All(FrameworkReferences.IsNetStandard21OrLater)
+                && !declared.Contains(FamilyKind.NetFramework);
             rawKindByFile[index] = kind;
             rawCounts[(int)kind]++;
             if (representative is not null)
@@ -268,7 +274,8 @@ internal static class SourceFamilies
                 foreach (var plan in families)
                 {
                     if (plan == home
-                        || !(declared.Contains(plan.Kind) || declared.Contains(FamilyKind.NetStandard)))
+                        || !(declared.Contains(plan.Kind) || declared.Contains(FamilyKind.NetStandard))
+                        || (plan.Kind == FamilyKind.NetFramework && noNetFrameworkByFile[index]))
                     {
                         continue;
                     }
@@ -282,7 +289,7 @@ internal static class SourceFamilies
             && (families.Count == 0 || (families[0].Kind == rootKind && OrdinalEquals(families[0].Moniker, hasRootRepresentative ? rootRepresentative : null)));
         if (!isSingleFamily)
         {
-            diagnostics.Add(Describe(families, rootRepresentative));
+            diagnostics.Add(Describe(root, families, rootRepresentative));
         }
 
         var familyByProjectDirectory = new Dictionary<string, FamilyPlan>(SafeFileRead.PathComparer);
@@ -303,13 +310,13 @@ internal static class SourceFamilies
     ///     The mixed-tree note: which families the tree holds, how many files each analyzes, and
     ///     which families a library's files also compile into so calls into them bind.
     /// </summary>
-    private static string Describe(IReadOnlyList<FamilyPlan> families, string? rootRepresentative)
+    private static string Describe(string? root, IReadOnlyList<FamilyPlan> families, string? rootRepresentative)
     {
         var parts = families.Select(family => family.Kind switch
         {
             FamilyKind.ModernNet => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), modern .NET packs)",
-            FamilyKind.NetFramework => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), .NET Framework reference assemblies)",
-            FamilyKind.NetStandard => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), netstandard reference assemblies)",
+            FamilyKind.NetFramework => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), {BaseLabel(root, family, ".NET Framework reference assemblies")})",
+            FamilyKind.NetStandard => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), {BaseLabel(root, family, "netstandard reference assemblies")})",
             _ => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), Dosai's own runtime: the target has no reference pack)"
         }).ToList();
         var bridgeReceivers = families.Where(family => family.BridgeCount > 0)
@@ -323,6 +330,10 @@ internal static class SourceFamilies
             : string.Create(CultureInfo.InvariantCulture,
             $"Projects under the tree build for several target families; source analysis compiles each against its own base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
     }
+
+    /// <summary>The base the family's compilation actually binds, as its reference resolution reports it (a stand-in is named as one).</summary>
+    private static string BaseLabel(string? root, FamilyPlan family, string fallback)
+        => string.IsNullOrWhiteSpace(root) ? fallback : FrameworkReferences.ForFamily(root, family.Moniker).BaseLabel ?? fallback;
 
     private static FamilyKind MapClassified(FrameworkReferences.ReferencePackTargetFamily family) => family switch
     {

@@ -134,8 +134,9 @@ public static class NuGetRestoreCache
 
                     assetsFiles++;
                     var paths = new List<string>();
-                    ReadAssetsFile(assetsFile, canonicalRoot, trust, reportedRefusals, [], paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                    var projectDirectory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(assetsFile)));
+                    string? restoredProjectPath = null;
+                    ReadAssetsFile(assetsFile, canonicalRoot, trust, reportedRefusals, [], paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase), projectPath => restoredProjectPath = projectPath);
+                    var projectDirectory = OwningProjectDirectory(assetsFile, restoredProjectPath, canonicalRoot);
                     if (projectDirectory is not null)
                     {
                         offers.Add((projectDirectory, paths));
@@ -153,6 +154,69 @@ public static class NuGetRestoreCache
     }
 
     private static readonly Dictionary<string, List<(string ProjectDirectory, IReadOnlyList<string> Paths)>> ProjectOffersByRoot = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     Forgets every per-root result. The MCP server calls this before each tool call so a tree
+    ///     restored or edited between two calls is read fresh, as a new process would read it.
+    /// </summary>
+    internal static void ResetCache()
+    {
+        lock (ResultsLock)
+        {
+            ResultsByRoot.Clear();
+            ProjectOffersByRoot.Clear();
+        }
+    }
+
+    /// <summary>
+    ///     The directory of the project an assets file was restored for. The file names its project
+    ///     in <c>project.restore.projectPath</c>, which holds under every layout; the folder
+    ///     holding <c>obj</c> is only right for the default one (an artifacts layout or a redirected
+    ///     <c>BaseIntermediateOutputPath</c> puts the file elsewhere). The recorded path is used only
+    ///     when it names an existing directory inside the scan root; a restore done on another machine
+    ///     records a location that is not here, and then the one project file of that name in the tree
+    ///     stands for it.
+    /// </summary>
+    private static string? OwningProjectDirectory(string assetsFile, string? restoredProjectPath, string scanRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(restoredProjectPath))
+        {
+            try
+            {
+                var recorded = restoredProjectPath.Replace('\\', Path.DirectorySeparatorChar);
+                var named = Path.GetDirectoryName(recorded);
+                if (!string.IsNullOrEmpty(named) && Path.IsPathRooted(named))
+                {
+                    var full = Path.GetFullPath(named);
+                    if (Directory.Exists(full) && !Path.GetRelativePath(scanRoot, full).StartsWith("..", StringComparison.Ordinal))
+                    {
+                        return full;
+                    }
+                }
+
+                // Restored elsewhere (a CI machine) and scanned as a copy: the project file name
+                // still names the project when exactly one file of that name sits in the tree.
+                var projectFileName = Path.GetFileName(recorded);
+                if (projectFileName.Length > 0 && PathSegments.IsSafeSegment(projectFileName))
+                {
+                    var matches = SafeFileRead.EnumerateTreeFiles(scanRoot, projectFileName)
+                        .Where(match => !PathSegments.IsUnderNodeModules(scanRoot, match))
+                        .Take(2)
+                        .ToList();
+                    if (matches.Count == 1 && Path.GetDirectoryName(Path.GetFullPath(matches[0])) is { } byName)
+                    {
+                        return byName;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                // A malformed recorded path falls back to the folder layout.
+            }
+        }
+
+        return Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(assetsFile)));
+    }
 
     public static NuGetRestoreSummary GetSummary(string? root) => ResolveRoot(root).Summary;
 
@@ -262,7 +326,7 @@ public static class NuGetRestoreCache
     }
 
     /// <summary>Resolves one assets file's package assemblies; returns how many package libraries it declares.</summary>
-    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames)
+    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames, Action<string?>? onProjectPath = null)
     {
         JsonDocument document;
         try
@@ -275,6 +339,15 @@ public static class NuGetRestoreCache
         }
         using (document)
         {
+            if (onProjectPath is not null)
+            {
+                onProjectPath(document.RootElement.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
+                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
+                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
+                    ? projectPathElement.GetString()
+                    : null);
+            }
+
             var relativeAssetsFile = Path.GetRelativePath(scanRoot, assetsFile);
             var libraryPaths = ReadLibraryPaths(document.RootElement);
             var packageFolders = ReadTrustedPackageFolders(document.RootElement, scanRoot, relativeAssetsFile, libraryPaths.Keys.ToList(), trust, reportedRefusals, diagnostics);

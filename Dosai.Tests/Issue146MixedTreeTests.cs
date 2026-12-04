@@ -521,7 +521,8 @@ namespace Legacy
 
         // Issue #154: the library file is analyzed in the netstandard family, whose note names
         // the netstandard reference assemblies, and the app's call into it still binds.
-        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'netstandard2.0' (1 file(s), netstandard reference assemblies)", StringComparison.Ordinal));
+        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'netstandard2.0' (1 file(s), NETStandard.Library ", StringComparison.Ordinal)
+            && diagnostic.Contains(" reference assemblies)", StringComparison.Ordinal));
         Assert.Contains(result.MethodCalls ?? [], call => call.TargetId == "Lib.Strings.Pad(string):string" && call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect);
         Assert.Contains(result.MethodCalls ?? [], call => call.SourceId!.StartsWith("Lib.Strings.Pad", StringComparison.Ordinal) && call.TargetId!.Contains("PadLeft", StringComparison.Ordinal));
     }
@@ -538,5 +539,211 @@ namespace Legacy
         // Issue #146 review (D7): the note, when present, appears once.
         var notes = (result.Diagnostics ?? []).Where(diagnostic => diagnostic.Contains("references one copy of each assembly", StringComparison.Ordinal)).ToList();
         Assert.True(notes.Count <= 1);
+    }
+
+    [Fact]
+    public void Methods_MixedTree_AHomeFamilyCallIntoItsOwnFileIsNotAnOverloadFailure()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Legacy", "net48");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Util.cs", "namespace Legacy { public static class Util { public static int Twice(int value) => value * 2; } }\n");
+        WriteProject(fixture, "Modern", "net8.0");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Service.cs", """
+using Newtonsoft.Json.Linq;
+
+namespace Modern
+{
+    public class Holder
+    {
+        public Holder(JObject value) { }
+    }
+
+    public class Service
+    {
+        public Holder Make(string text) => new Holder(JObject.Parse(text));
+    }
+}
+""");
+
+        var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Issue #146 review (F1): Holder lives in the same file and family as its caller; no
+        // library is bridged, so the unrestored Newtonsoft.Json argument gives no overload-failure
+        // row (the single-family scan of Modern shows none either).
+        Assert.DoesNotContain(result.MethodCalls ?? [], call => call.TargetId == "Unresolved:Holder");
+        Assert.DoesNotContain(result.CallGraph?.Nodes ?? [], node => node.Id == "Unresolved:Holder");
+        var alone = Depscan.Dosai.GetMethodsSlice(System.IO.Path.Combine(fixture.Path, "Modern"));
+        Assert.DoesNotContain(alone.MethodCalls ?? [], call => call.TargetId == "Unresolved:Holder");
+    }
+
+    [Fact]
+    public void Methods_MixedTree_ANetStandard1xLibraryBridgesIntoTheNet4xFamily()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Lib", "netstandard1.3");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Helper.cs", "namespace Lib { public static class Helper { public static string Normalize(string value) => value.Trim(); } }\n");
+        WriteProject(fixture, "Legacy", "net48", "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Program.cs", "namespace Legacy { public static class Program { public static string Run(string input) => Lib.Helper.Normalize(input); } }\n");
+        WriteProject(fixture, "Modern", "net8.0", "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Program.cs", "namespace Modern { public static class Program { public static string Run(string input) => Lib.Helper.Normalize(input); } }\n");
+
+        var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Issue #146 review (F2): netstandard1.x is a netstandard library like 2.0, so both
+        // callers bind its source and the library does not bind the modern pack.
+        var edges = result.CallGraph?.Edges ?? [];
+        Assert.Contains(edges, edge => edge.SourceId!.StartsWith("Legacy.Program.Run", StringComparison.Ordinal) && edge.TargetId == "Lib.Helper.Normalize(string):string" && edge.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect);
+        Assert.Contains(edges, edge => edge.SourceId!.StartsWith("Modern.Program.Run", StringComparison.Ordinal) && edge.TargetId == "Lib.Helper.Normalize(string):string" && edge.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect);
+        Assert.DoesNotContain(edges, edge => edge.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'netstandard1.3' (1 file(s), ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_MixedTree_ANetStandard21LibraryBridgesIntoModernButNotNet4x()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Lib", "netstandard2.1");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Helper.cs", "namespace Lib { public static class Helper { public static string Normalize(string value) => value.Trim(); } }\n");
+        WriteProject(fixture, "Legacy", "net48");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Program.cs", "namespace Legacy { public static class Program { public static string Run(string input) => Lib.Helper.Normalize(input); } }\n");
+        WriteProject(fixture, "Modern", "net8.0", "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Program.cs", "namespace Modern { public static class Program { public static string Run(string input) => Lib.Helper.Normalize(input); } }\n");
+
+        var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // No .NET Framework project can reference netstandard2.1, so the net48 family never
+        // holds the library; the modern family does.
+        var edges = result.CallGraph?.Edges ?? [];
+        Assert.Contains(edges, edge => edge.SourceId!.StartsWith("Modern.Program.Run", StringComparison.Ordinal) && edge.TargetId == "Lib.Helper.Normalize(string):string" && edge.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect);
+        Assert.Contains(edges, edge => edge.SourceId!.StartsWith("Legacy.Program.Run", StringComparison.Ordinal) && edge.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'netstandard2.1' (1 file(s), ", StringComparison.Ordinal));
+    }
+
+    private static string WriteAssets(string path, string? projectPath)
+    {
+        var restore = projectPath is null ? "{}" : "{\"projectPath\": " + System.Text.Json.JsonSerializer.Serialize(projectPath) + "}";
+        return Write(System.IO.Path.GetDirectoryName(path)!, System.IO.Path.GetFileName(path), "{\"version\":3,\"targets\":{},\"libraries\":{},\"project\":{\"restore\":" + restore + "}}");
+    }
+
+    [Fact]
+    public void RestoreOffers_AreKeyedByTheProjectTheAssetsFileNamesNotByItsFolder()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Legacy", "net48");
+        WriteProject(fixture, "Modern", "net8.0");
+        var legacyProject = System.IO.Path.Combine(fixture.Path, "Legacy", "Legacy.csproj");
+        var modernProject = System.IO.Path.Combine(fixture.Path, "Modern", "Modern.csproj");
+        // The artifacts layout: restore output outside every project directory.
+        WriteAssets(System.IO.Path.Combine(fixture.Path, "artifacts", "obj", "Legacy", "project.assets.json"), legacyProject);
+        // Restored on another machine and scanned as a copy: the recorded location is not here.
+        WriteAssets(System.IO.Path.Combine(fixture.Path, "artifacts", "obj", "Modern", "project.assets.json"), "/ci/work/src/Modern/Modern.csproj");
+        NuGetRestoreCache.ResetCache();
+
+        var offers = NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path);
+
+        Assert.Equal(2, offers.Count);
+        Assert.Contains(offers, offer => string.Equals(offer.ProjectDirectory, System.IO.Path.GetDirectoryName(legacyProject), StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(offers, offer => string.Equals(offer.ProjectDirectory, System.IO.Path.GetDirectoryName(modernProject), StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(offers, offer => offer.ProjectDirectory.EndsWith("artifacts", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void RestoreOffers_WithNoRecordedProjectFallBackToTheObjFolderLayout()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "App", "net8.0");
+        WriteAssets(System.IO.Path.Combine(fixture.Path, "App", "obj", "project.assets.json"), null);
+        NuGetRestoreCache.ResetCache();
+
+        var offer = Assert.Single(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+
+        Assert.Equal(System.IO.Path.Combine(fixture.Path, "App"), offer.ProjectDirectory, ignoreCase: true);
+    }
+
+    [Fact]
+    public void RestoreCache_ResetForgetsTheOffersAndResultsOfEarlierCalls()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "App", "net8.0");
+        NuGetRestoreCache.ResetCache();
+        Assert.Empty(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+        Assert.Equal(0, NuGetRestoreCache.GetSummary(fixture.Path).AssetsFiles);
+
+        WriteAssets(System.IO.Path.Combine(fixture.Path, "App", "obj", "project.assets.json"), null);
+
+        // A long-lived process (the MCP server) would still answer from the first call.
+        Assert.Empty(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+        SafeFileRead.ResetInventory();
+        NuGetRestoreCache.ResetCache();
+        Assert.Single(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+        Assert.Equal(1, NuGetRestoreCache.GetSummary(fixture.Path).AssetsFiles);
+    }
+
+    [Fact]
+    public void Mcp_ARestoreBetweenTwoCallsIsSeenByTheSecond()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Legacy", "net48");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "A.cs", "namespace Legacy { public class A { public int M() => 1; } }\n");
+        WriteProject(fixture, "Modern", "net8.0");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "B.cs", "namespace Modern { public class B { public int M() => 1; } }\n");
+        var request = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/call",
+            @params = new { name = "dosai.methods", arguments = new { path = fixture.Path } }
+        });
+        NuGetRestoreCache.ResetCache();
+        using var first = new StringWriter();
+        McpServer.Run(defaultPath: fixture.Path, input: new StringReader(request + "\n"), output: first);
+        Assert.Empty(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+
+        WriteAssets(System.IO.Path.Combine(fixture.Path, "Legacy", "obj", "project.assets.json"), null);
+        using var second = new StringWriter();
+        McpServer.Run(defaultPath: fixture.Path, input: new StringReader(request + "\n"), output: second);
+
+        // The tool call reset the per-root restore caches before it ran, so the second call
+        // read the assets file written after the first (and left what it read in the cache).
+        Assert.Contains("\"result\"", second.ToString(), StringComparison.Ordinal);
+        Assert.Single(NuGetRestoreCache.GetReferenceOffersByProject(fixture.Path));
+    }
+
+    [Fact]
+    public void FamilyReferences_TheModernFamilyIgnoresSharedFrameworksOtherFamiliesProjectsDeclare()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Legacy", "net48", "<PropertyGroup><UseWindowsForms>true</UseWindowsForms></PropertyGroup>");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "Form1.cs", "namespace Legacy { public class Form1 { } }\n");
+        WriteProject(fixture, "Modern", "net8.0");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Tool.cs", "namespace Modern { public class Tool { } }\n");
+        FrameworkReferences.ResetTreeCache();
+
+        var modern = FrameworkReferences.ForFamily(fixture.Path, "net8.0");
+
+        // The Windows Forms pack belongs to the net48 project only: no note and no layering
+        // for the net8.0 compilation, on a host with the WindowsDesktop pack or without.
+        Assert.DoesNotContain("WindowsForms", modern.Diagnostic ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(modern.References, reference => (reference.Reference.FilePath ?? string.Empty).Contains("WindowsDesktop", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void FamilyNote_NamesTheBaseTheFamilyActuallyBinds()
+    {
+        using var fixture = new TempDir();
+        WriteProject(fixture, "Legacy", "net452");
+        Write(System.IO.Path.Combine(fixture.Path, "Legacy"), "A.cs", "namespace Legacy { public class A { } }\n");
+        WriteProject(fixture, "Modern", "net8.0");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "B.cs", "namespace Modern { public class B { } }\n");
+        FrameworkReferences.ResetTreeCache();
+
+        var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Whichever base the machine resolves (the exact package, a nearby one standing in, or
+        // the representative's base), the note repeats the label the reference resolution gives,
+        // never a fixed ".NET Framework reference assemblies" that may not be what bound.
+        var label = FrameworkReferences.ForFamily(fixture.Path, "net452").BaseLabel;
+        Assert.False(string.IsNullOrEmpty(label));
+        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'net452' (1 file(s), " + label + ")", StringComparison.Ordinal));
     }
 }
