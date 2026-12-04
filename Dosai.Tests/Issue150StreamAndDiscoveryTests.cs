@@ -100,16 +100,11 @@ public class Issue150StreamAndDiscoveryTests : IDisposable
     {
         var insidePath = System.IO.Path.Combine(_root, "Inside.dll");
         File.WriteAllText(insidePath, string.Empty);
-        using var outside = new OutsideDir();
-        var linkedPath = System.IO.Path.Combine(_root, "Linked.dll");
-        File.CreateSymbolicLink(linkedPath, outside.Path);
 
         var memo = new SafeFileRead.OutsideRootMemo(_root);
 
         Assert.False(memo.IsOutside(insidePath));
         Assert.False(SafeFileRead.IsOutsideRootPhysically(insidePath, _root));
-        Assert.True(memo.IsOutside(linkedPath));
-        Assert.True(SafeFileRead.IsOutsideRootPhysically(linkedPath, _root));
         // Remembered answers stay consistent with the direct check.
         Assert.False(memo.IsOutside(insidePath));
 
@@ -117,6 +112,24 @@ public class Issue150StreamAndDiscoveryTests : IDisposable
         var missing = System.IO.Path.Combine(_root, "Missing.dll");
         Assert.False(memo.IsOutside(missing));
         Assert.False(SafeFileRead.IsOutsideRootPhysically(missing, _root));
+
+        // A link out of the root reads as outside on hosts that allow creating and resolving
+        // links; some Windows temp directories deny one or the other, where an unresolvable
+        // path counts as inside, and the memo must agree with the direct check there too.
+        using var outside = new OutsideDir();
+        var linkedPath = System.IO.Path.Combine(_root, "Linked.dll");
+        try
+        {
+            File.CreateSymbolicLink(linkedPath, outside.Path);
+            _ = File.ResolveLinkTarget(linkedPath, returnFinalTarget: true);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        {
+            return;
+        }
+
+        Assert.True(memo.IsOutside(linkedPath));
+        Assert.True(SafeFileRead.IsOutsideRootPhysically(linkedPath, _root));
     }
 
     private sealed class OutsideDir : IDisposable
