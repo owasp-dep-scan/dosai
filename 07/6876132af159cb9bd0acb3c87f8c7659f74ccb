@@ -1,0 +1,28 @@
+Dosai/PackageUrlResolver.cs
+  s_bf34b69e7b5008::t_fc6e8503ccb738 153-161
+  s_bf34b69e7b5008::t_487fadcfadf47e 603-610,623,635-654
+  s_bf34b69e7b5008::t_77bcdffbba93ef 655-656
+Dosai.Tests/Issue148FrameworkPurlTests.cs
+  s_bf34b69e7b5008::t_cbf5d48b3cac60 173,184
+  s_bf34b69e7b5008::t_bf1adc7c120d2c 166-172,174-183,185-199
+docs/supply-chain-purl.md
+  s_bf34b69e7b5008::t_8498ba9dcf1670 80
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_8b5b532d808866 1275-1278
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "076876132af159cb9bd0acb3c87f8c7659f74ccb",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
