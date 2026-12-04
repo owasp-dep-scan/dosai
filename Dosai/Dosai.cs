@@ -848,9 +848,9 @@ public static partial class Dosai
     /// </summary>
     /// <summary>
     ///     The diagnostic for unresolved source call sites, choosing the advice that matches why
-    ///     binding failed: no framework references at all, missing installed packs, a net4x tree
-    ///     whose reference-assemblies package the NuGet cache lacks (the one case a restore
-    ///     fixes, because restore auto-fetches that package), else the generic
+    ///     binding failed: no framework references at all, missing installed packs, a net4x or
+    ///     netstandard tree whose reference-assemblies package the NuGet cache lacks (the cases a
+    ///     restore fixes, because restore auto-fetches those packages), else the generic
     ///     missing-or-conflicting message.
     /// </summary>
     internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences)
@@ -860,7 +860,9 @@ public static partial class Dosai
                 ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: reference assemblies are missing (see the framework-reference diagnostics naming the packs); installing the SDK or runtime that ships them fixes it, restoring or building the tree does not.")
                 : treeReferences.Diagnostic is { } netFrameworkNote && netFrameworkNote.Contains(FrameworkReferences.NetFrameworkPackAbsentMarker, StringComparison.Ordinal)
                     ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the .NET Framework reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
-                    : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+                    : treeReferences.Diagnostic is { } netStandardNote && netStandardNote.Contains(FrameworkReferences.NetStandardPackAbsentMarker, StringComparison.Ordinal)
+                        ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the netstandard reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
+                        : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
     {

@@ -56,6 +56,9 @@ internal static class FrameworkReferences
     /// </summary>
     internal const string NetFrameworkPackAbsentMarker = "reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.";
 
+    /// <summary>Marks the diagnostic of a netstandard target whose NETStandard.Library package is missing from the cache; restore auto-fetches that one too.</summary>
+    internal const string NetStandardPackAbsentMarker = "reference assemblies (package NETStandard.Library)";
+
     private const string FrameworkNamesResource = "Dosai.framework-assemblies.txt";
 
     /// <summary>The runtime's implementation assemblies (<c>System.Private.CoreLib</c> and friends), which the reference packs expose only through facades.</summary>
@@ -157,12 +160,18 @@ internal static class FrameworkReferences
             : null;
         // The base follows the family of the tree's representative target (issue #127), whether
         // or not the tree declares a second shared framework: modern .NET resolves a
-        // Microsoft.NETCore.App pack, net4x the .NET Framework reference assemblies, and
-        // netstandard, netcoreapp and undetectable targets have no reference pack.
+        // Microsoft.NETCore.App pack, net4x the .NET Framework reference assemblies,
+        // netstandard2.0+ the netstandard reference assemblies from the same cache, and
+        // netcoreapp, netstandard1.x and undetectable targets have no reference pack.
         var family = ClassifyTargetForReferencePacks(moniker, out var version);
         if (family == ReferencePackTargetFamily.NetFramework)
         {
             return ResolveForNetFrameworkTree(root, moniker!, version, detected, current);
+        }
+
+        if (family == ReferencePackTargetFamily.NetStandard)
+        {
+            return ResolveForNetStandardTree(root, moniker!, detected, current);
         }
 
         if (current.Diagnostic is { } currentDiagnostic)
@@ -339,6 +348,110 @@ internal static class FrameworkReferences
     }
 
     /// <summary>
+    ///     A netstandard2.0+ tree binds the netstandard reference assemblies from the NuGet cache
+    ///     (issue #154): the SDK compiles such a project against the NETStandard.Library package's
+    ///     <c>build/netstandard2.0/ref</c> set (netstandard.dll and the facades around it), and
+    ///     binding it against Dosai's own modern runtime instead shadows the package assemblies
+    ///     the build uses - System.Memory's <c>MemoryExtensions</c> resolved through a runtime
+    ///     facade, Microsoft.Bcl.AsyncInterfaces collided with the runtime's own copy of the
+    ///     type, and the calls reported neither package. The pack owns the whole set - no
+    ///     process-wide fill - for the same reason as the net4x pack: a modern runtime assembly
+    ///     beside it would win the name and forward the types back into the runtime. Without the
+    ///     package the tree degrades to the process-wide set under a diagnostic naming what is
+    ///     missing, never a failure. A netstandard2.1 target uses the 2.0 set with a note naming
+    ///     the substitution (the cache's package carries no 2.1 folder); netstandard1.x keeps the
+    ///     process-wide base, since its builds compile against per-package reference assemblies
+    ///     this package does not hold.
+    /// </summary>
+    private static FrameworkReferenceSet ResolveForNetStandardTree(string root, string moniker, List<(string Name, string Evidence)> detected, FrameworkReferenceSet current)
+    {
+        var notes = new List<string>();
+        if (current.Diagnostic is { } currentDiagnostic)
+        {
+            notes.Add(currentDiagnostic);
+        }
+
+        var pack = ResolveNetStandardReferenceAssemblies(NuGetPackageRoots());
+        if (pack is null)
+        {
+            notes.Add($"No netstandard reference assemblies (package NETStandard.Library) were found in the NuGet cache; the base framework references come from Dosai's own runtime ({current.Source}, .NET {Environment.Version.Major}), so a package assembly the build compiles against may bind through a runtime facade of the same name instead. Restoring the tree fetches the package.");
+            AddNetFrameworkProjectNote(notes, root, moniker);
+            return new FrameworkReferenceSet(current.References, current.Source, JoinNotes(notes), current.Warnings);
+        }
+
+        var collector = new TreePackCollector(notes, TreeFrameworks.SourceAssemblyNames(root));
+        collector.AddDirectory(pack.Value.Directory, $"base framework netstandard reference assemblies (NETStandard.Library {pack.Value.Version}, NuGet cache)");
+        var exact = MonikerOf(moniker).Equals("netstandard2.0", StringComparison.Ordinal);
+        notes.Add(string.Create(CultureInfo.InvariantCulture,
+            $"Base framework references for target '{moniker}' come from the netstandard reference assemblies (NETStandard.Library {pack.Value.Version}, NuGet cache{(exact ? string.Empty : $", whose netstandard2.0 set stands in for '{moniker}'")}); the process-wide runtime set fills nothing beside them."));
+        foreach (var framework in detected.Where(framework => !string.Equals(framework.Name, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase)).OrderBy(framework => framework.Name, StringComparer.Ordinal))
+        {
+            notes.Add($"{framework.Name} via {framework.Evidence} was not layered over the netstandard reference assemblies; they already carry the netstandard surface.");
+        }
+
+        AddBuiltFromSourceNote(notes, collector.BuiltFromSource);
+
+        if (collector.References.Count == 0 || collector.PackOrigins.Count == 0)
+        {
+            // The package directory exists but holds no readable assembly: the set stays the
+            // process-wide one under its own source name, with the notes saying why.
+            return new FrameworkReferenceSet(current.References, current.Source, JoinNotes(notes), current.Warnings);
+        }
+
+        // The netstandard pack owns the whole set: no process-wide fill, and the source names
+        // the pack alone.
+        var source = $"{TreePacksSourcePrefix}[{string.Join(",", collector.PackOrigins)}]";
+        DebugLog.Count($"tree framework reference packs ({root})", collector.PackOrigins.Count);
+        DebugLog.Count("tree framework references from packs", collector.References.Count);
+        return new FrameworkReferenceSet(collector.References, source, JoinNotes(notes), current.Warnings);
+    }
+
+    /// <summary>
+    ///     The netstandard reference assemblies of the NETStandard.Library package under the NuGet
+    ///     cache, highest version, layout <c>build/netstandard2.0/ref/</c>. The package ships no
+    ///     2.1 folder, so a netstandard2.1 target resolves the same set; netstandard1.x targets
+    ///     resolve nothing here.
+    /// </summary>
+    internal static (string Directory, string Version)? ResolveNetStandardReferenceAssemblies(IEnumerable<string> nugetPackageRoots)
+    {
+        var candidates = new List<(string Directory, Version Version, bool IsRelease)>();
+        foreach (var root in nugetPackageRoots)
+        {
+            var packageRoot = Path.Combine(root, "netstandard.library");
+            if (!Directory.Exists(packageRoot))
+            {
+                continue;
+            }
+
+            foreach (var directory in Directory.EnumerateDirectories(packageRoot).Order(StringComparer.Ordinal))
+            {
+                var (parsed, isRelease) = ParseVersion(Path.GetFileName(directory));
+                if (parsed > new Version(0, 0))
+                {
+                    candidates.Add((directory, parsed, isRelease));
+                }
+            }
+        }
+
+        // Highest version first, releases over prereleases of one version, and a version whose
+        // layout lacks the reference set does not hide a lower one that has it - the same
+        // selection the net4x reference assemblies make.
+        foreach (var candidate in candidates
+                     .OrderByDescending(candidate => candidate.Version)
+                     .ThenByDescending(candidate => candidate.IsRelease)
+                     .ThenBy(candidate => candidate.Directory, StringComparer.Ordinal))
+        {
+            var referenceDirectory = Path.Combine(candidate.Directory, "build", "netstandard2.0", "ref");
+            if (Directory.Exists(referenceDirectory) && File.Exists(Path.Combine(referenceDirectory, "netstandard.dll")))
+            {
+                return (referenceDirectory, Path.GetFileName(candidate.Directory));
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     ///     The net461 to net471 reference packages carry no <c>Facades/netstandard.dll</c>, so with
     ///     the pack owning the whole set every member of a netstandard2.0 library an app calls
     ///     bound to nothing and its call sites vanished. The SDK ships the netstandard facade set
@@ -455,10 +568,12 @@ internal static class FrameworkReferences
         : string.Create(CultureInfo.InvariantCulture, $"{version.Major}.{version.Minor}.{version.Patch}");
 
     /// <summary>
-    ///     Which reference-pack family a target moniker belongs to. netstandard and netcoreapp
-    ///     targets, and monikers that parse as no known family, have no reference pack: the
-    ///     process-wide set stays. The shared parse is the preprocessor-define one, so `net48` is
-    ///     4.8 and never major 48.
+    ///     Which reference-pack family a target moniker belongs to. netstandard2.0 and above have
+    ///     their own family (issue #154): their builds compile against the netstandard reference
+    ///     assemblies, and binding them against a modern runtime hides the package assemblies
+    ///     the build actually uses. netcoreapp targets, netstandard1.x and monikers that parse as
+    ///     no known family have no reference pack: the process-wide set stays. The shared parse is
+    ///     the preprocessor-define one, so `net48` is 4.8 and never major 48.
     /// </summary>
     internal static ReferencePackTargetFamily ClassifyTargetForReferencePacks(string? moniker, out FrameworkVersion version)
     {
@@ -469,7 +584,13 @@ internal static class FrameworkReferences
         }
 
         var normalized = MonikerOf(moniker);
-        if (normalized.StartsWith("netstandard", StringComparison.Ordinal) || normalized.StartsWith("netcoreapp", StringComparison.Ordinal) || !normalized.StartsWith("net", StringComparison.Ordinal))
+        if (normalized.StartsWith("netstandard", StringComparison.Ordinal))
+        {
+            return FrameworkPreprocessorDefines.TryParseVersion(normalized["netstandard".Length..], out version)
+                && version.Major >= 2 ? ReferencePackTargetFamily.NetStandard : ReferencePackTargetFamily.None;
+        }
+
+        if (normalized.StartsWith("netcoreapp", StringComparison.Ordinal) || !normalized.StartsWith("net", StringComparison.Ordinal))
         {
             return ReferencePackTargetFamily.None;
         }
@@ -482,7 +603,7 @@ internal static class FrameworkReferences
     /// <summary>Reference-pack families a tree's representative target can resolve to.</summary>
     internal enum ReferencePackTargetFamily
     {
-        /// <summary>netstandard, netcoreapp or nothing parseable: no reference pack, the process-wide set stays.</summary>
+        /// <summary>netcoreapp, netstandard1.x or nothing parseable: no reference pack, the process-wide set stays.</summary>
         None,
 
         /// <summary>Modern .NET (net5.0 and later): Microsoft.NETCore.App reference packs.</summary>
@@ -490,6 +611,9 @@ internal static class FrameworkReferences
 
         /// <summary>.NET Framework (net4x and earlier): the reference-assemblies NuGet package.</summary>
         NetFramework,
+
+        /// <summary>netstandard2.0 and above: the NETStandard.Library reference assemblies from the NuGet cache (issue #154).</summary>
+        NetStandard,
     }
 
     /// <summary>
