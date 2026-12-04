@@ -318,7 +318,7 @@ public static partial class CryptoAnalyzer
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
-        SafeFileRead.ResetInventory();
+        using var inventoryScope = SafeFileRead.BeginInventoryScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -1891,7 +1891,7 @@ public static partial class CryptoAnalyzer
             // such an assembly, so the compilation must not take it from here either. The
             // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
-            var outsideRoot = new SafeFileRead.OutsideRootMemo(root);
+            var outsideRoot = SafeFileRead.OutsideRootMemoFor(root);
             foreach (var assembly in SafeFileRead.EnumerateTreeFiles(root, "*.dll")
                          .Where(assembly => !PathSegments.IsUnderNodeModules(root, assembly))
                          .Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly)))

@@ -391,7 +391,7 @@ public static partial class DataFlowAnalyzer
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
-        SafeFileRead.ResetInventory();
+        using var inventoryScope = SafeFileRead.BeginInventoryScope();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -2117,7 +2117,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
-            var outsideRoot = new SafeFileRead.OutsideRootMemo(rootDirectory);
+            var outsideRoot = SafeFileRead.OutsideRootMemoFor(rootDirectory);
             foreach (var assemblyPath in SafeFileRead.EnumerateTreeFiles(rootDirectory, "*.dll", diagnostics.Add)
                          .Where(assemblyPath => !PathSegments.IsUnderNodeModules(rootDirectory, assemblyPath))
                          .Where(IsManagedAssembly)

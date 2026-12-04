@@ -591,6 +591,7 @@ internal static partial class SafeFileRead
         // An iterator body, so the visited-directory and reported-message sets are rebuilt on
         // every enumeration; captured state would make a second pass over the same enumerable
         // return nothing.
+        NoteWalk(root);
         var reported = new HashSet<string>(StringComparer.Ordinal);
         var report = reportDiagnostic ?? ReportToStandardError;
         // One report per distinct message: a hostile directory is a single fact, and several
@@ -628,6 +629,9 @@ internal static partial class SafeFileRead
             return EnumerateAllFilesSafe(root, searchPattern, reportDiagnostic).ToList();
         }
 
+        // "tree" and "tree/" are one root: readers that trim the separator and readers that
+        // keep it must share one walk.
+        fullRoot = Path.TrimEndingDirectorySeparator(fullRoot);
         var key = (fullRoot, searchPattern);
         lock (InventoryLock)
         {
@@ -647,12 +651,14 @@ internal static partial class SafeFileRead
         // callers see the same answer. The messages the walk reports are remembered beside the
         // list, for the replays above.
         var reported = new List<string>();
+        var excludedBefore = DebugLog.ExcludedTotals;
         var walked = EnumerateAllFilesSafe(root, searchPattern, message =>
         {
             reported.Add(message);
             reportDiagnostic?.Invoke(message);
         }).ToList();
-        var remembered = new RememberedWalk(walked, reported);
+        var excludedAfter = DebugLog.ExcludedTotals;
+        var remembered = new RememberedWalk(walked, reported, excludedAfter.Directories - excludedBefore.Directories, excludedAfter.Files - excludedBefore.Files);
         lock (InventoryLock)
         {
             InventoryByRootAndPattern.TryAdd(key, remembered);
@@ -660,11 +666,30 @@ internal static partial class SafeFileRead
         }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> WalkCounts = new(PathComparer);
+
+    private static void NoteWalk(string root)
+    {
+        try
+        {
+            WalkCounts.AddOrUpdate(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), 1, (_, count) => count + 1);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+        }
+    }
+
+    /// <summary>How many times the tree below <paramref name="root" /> was listed in this process; the tests that pin the walks-per-command count read it.</summary>
+    internal static int WalkCountFor(string root) =>
+        WalkCounts.TryGetValue(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), out var count) ? count : 0;
+
     /// <summary>The frozen list of one walk, with the messages it reported, replayed to every later caller of the same (root, pattern) pair.</summary>
-    private sealed class RememberedWalk(List<string> files, List<string> reported) : IReadOnlyList<string>
+    private sealed class RememberedWalk(List<string> files, List<string> reported, long excludedDirectories, long excludedFiles) : IReadOnlyList<string>
     {
         private readonly List<string> _files = files;
         private readonly List<string> _reported = reported;
+        private readonly long _excludedDirectories = excludedDirectories;
+        private readonly long _excludedFiles = excludedFiles;
 
         public int Count => _files.Count;
         public string this[int index] => _files[index];
@@ -674,6 +699,10 @@ internal static partial class SafeFileRead
 
         internal void Replay(Action<string>? reportDiagnostic)
         {
+            // The caller's --debug discovery line reports what --exclude removed from the list
+            // it reads, so a later reader of the remembered walk sees the same counts the walk
+            // had.
+            DebugLog.NoteExcluded(_excludedDirectories, _excludedFiles);
             if (reportDiagnostic is null)
             {
                 return;
@@ -695,6 +724,55 @@ internal static partial class SafeFileRead
         lock (InventoryLock)
         {
             InventoryByRootAndPattern.Clear();
+            OutsideRootMemos.Clear();
+        }
+    }
+
+    private static readonly AsyncLocal<int> InventoryScopeDepth = new();
+
+    /// <summary>
+    ///     Marks one analysis entry point. The outermost scope of a call chain forgets the
+    ///     remembered walks, like <see cref="ResetInventory" />; an entry point nested inside
+    ///     another (crypto runs the methods and data-flow analyses of the same tree, each on a
+    ///     dedicated thread that inherits the caller's execution context) keeps them, so the
+    ///     tree is listed once per command instead of once per nested analysis (issue #152).
+    ///     The depth is per call chain, not process-wide: two unrelated analyses running side
+    ///     by side each reset at their own start, as they did before.
+    /// </summary>
+    internal static IDisposable BeginInventoryScope()
+    {
+        var previous = InventoryScopeDepth.Value;
+        if (previous == 0)
+        {
+            ResetInventory();
+        }
+        InventoryScopeDepth.Value = previous + 1;
+        return new InventoryScope(previous);
+    }
+
+    private sealed class InventoryScope(int previousDepth) : IDisposable
+    {
+        public void Dispose() => InventoryScopeDepth.Value = previousDepth;
+    }
+
+    private static readonly Dictionary<string, OutsideRootMemo> OutsideRootMemos = new(PathComparer);
+
+    /// <summary>
+    ///     The <see cref="OutsideRootMemo" /> of one root, shared by every discovery pass of the
+    ///     running command and cleared with the remembered walks. Each pass used to build its
+    ///     own, so no answer was ever asked twice from the same memo.
+    /// </summary>
+    internal static OutsideRootMemo OutsideRootMemoFor(string root)
+    {
+        var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        lock (InventoryLock)
+        {
+            if (!OutsideRootMemos.TryGetValue(key, out var memo))
+            {
+                memo = new OutsideRootMemo(key);
+                OutsideRootMemos[key] = memo;
+            }
+            return memo;
         }
     }
 
@@ -1077,6 +1155,16 @@ internal static partial class SafeFileRead
         }
         foreach (var subdirectory in subdirectories)
         {
+            // A directory named node_modules below the root is an npm package store, which no
+            // tree reader reads as the tree's own (issue #153). It is pruned here, before the
+            // visited set: a workspace link (node_modules/api -> ../packages/api) listed first
+            // would otherwise mark the tree's own project visited and hide it, and every walk
+            // would list a store of thousands of packages only for the readers to drop them
+            // (issue #152). The root itself may be one.
+            if (subdirectory.Name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             // An excluded directory is pruned, not filtered: nothing beneath it is read.
             if (PathExclusions.IsExcluded(subdirectory.FullName, isDirectory: true))
             {
