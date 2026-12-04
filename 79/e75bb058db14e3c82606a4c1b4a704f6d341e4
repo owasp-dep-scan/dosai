@@ -1,0 +1,32 @@
+Dosai/PackageUrlResolver.cs
+  s_a08a80753acc74::t_2f3ec4a9dd0979 954
+  s_a08a80753acc74::t_66676b2de3ed2e 66-70,78,87,151,153-157,171-185,631-634,669,677-700,705-731,795-844,919,936-940,949-953,957-961,969-971,981-1022,1079-1080,1352,1371-1373,1378-1400
+Dosai.Tests/Issue148RestoreAssetTests.cs
+  s_a08a80753acc74::t_eb1ffcd858612c 1-240
+Dosai/CompilationReferenceSet.cs
+  s_a08a80753acc74::t_84f11f4a580dbc 440-442
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_048772b34844c0 742,2170,2204,6085-6122,6137
+Dosai/DataFlowAssembly.cs
+  s_a08a80753acc74::t_1f0e6a0ce71fae 27,45,2071,2096,2130,2193,2212,2284,2291,2308,3085-3129,4218,4237,4775-4787,4799,4980,4982-4983
+Dosai/NuGetRestoreCache.cs
+  s_a08a80753acc74::t_8172097b1fb59e 290-336,393
+docs/supply-chain-purl.md
+  s_a08a80753acc74::t_558c0df3e276e8 80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "79e75bb058db14e3c82606a4c1b4a704f6d341e4",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
