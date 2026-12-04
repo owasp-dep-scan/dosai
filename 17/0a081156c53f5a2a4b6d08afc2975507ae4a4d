@@ -1,0 +1,47 @@
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_60c279f431ffc3 1874
+  s_bf34b69e7b5008::t_16b551f1da93f4 5701
+Dosai/AssemblyScope.cs
+  s_bf34b69e7b5008::t_7e36e3af47a1a4 138-144
+Dosai/TreeFrameworks.cs
+  s_bf34b69e7b5008::t_d22f228286dbab 182-183,341,410
+Dosai/PackageUrlResolver.cs
+  s_bf34b69e7b5008::t_c5423f14ace9cb 538-543
+Dosai/DataFlow.cs
+  s_bf34b69e7b5008::t_436f384a85342f 1656-1661,1958
+Dosai/PathSegments.cs
+  s_bf34b69e7b5008::t_098a4824336491 87-98
+Dosai/LanguageFrontendAnalyzer.cs
+  s_bf34b69e7b5008::t_7e36e3af47a1a4 913-914
+Dosai/GlobalUsings.cs
+  s_bf34b69e7b5008::t_7e36e3af47a1a4 174,388
+Dosai/CryptoAnalysis.cs
+  s_bf34b69e7b5008::t_436f384a85342f 1760-1762
+Dosai/ApiEndpoint.cs
+  s_bf34b69e7b5008::t_7e36e3af47a1a4 231
+Dosai.Tests/Issue153NodeModulesTests.cs
+  s_bf34b69e7b5008::t_a729cf88c2816e 104
+  s_bf34b69e7b5008::t_e14999ed22fdc5 1-64,66,68-103,105-111
+  s_bf34b69e7b5008::t_813d37e0d13d6e 65
+  s_bf34b69e7b5008::t_1d4989e718b463 67
+Dosai/NuGetRestoreCache.cs
+  s_bf34b69e7b5008::t_c5423f14ace9cb 158,160-161
+docs/LESSON12.md
+  s_bf34b69e7b5008::t_2b727bb75eb253 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "170a081156c53f5a2a4b6d08afc2975507ae4a4d",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
