@@ -1,0 +1,35 @@
+Dosai.Tests/WalkCountTests.cs
+  s_a08a80753acc74::t_0634e156b26a1d 1-243
+Dosai/AssemblyScope.cs
+  s_a08a80753acc74::t_f6a339eb35068e 135
+Dosai/CryptoAnalysis.cs
+  s_a08a80753acc74::t_afc2895598d5c4 321,1894
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_72ac02f5e2bffc 394,2119
+Dosai/DebugLog.cs
+  s_a08a80753acc74::t_8117aebfd5da09 79-90
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_9c57e08a1e4d20 589,5895
+Dosai/Frameworks/FrameworkContext.cs
+  s_a08a80753acc74::t_acd3ef2753832e 707
+Dosai/PathSegments.cs
+  s_a08a80753acc74::t_1a9a8b74ef55ed 79-82
+Dosai/SafeFileRead.cs
+  s_a08a80753acc74::t_4a6097862f4ca9 594,632-634,654,660-661,669-685,687,691-692,702-705,727-775,1158-1167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "daa660a8ee540c2c3a6525e27fe0f9d5621f6b5f",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
