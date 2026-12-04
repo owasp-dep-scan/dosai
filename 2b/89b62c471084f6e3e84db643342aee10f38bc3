@@ -1,0 +1,33 @@
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_a08a80753acc74::t_9b6339d5d2051d 524-525,543-748
+Dosai.Tests/SourceFamiliesTests.cs
+  s_a08a80753acc74::t_ec582e870a1c68 262-285
+Dosai/DispatchResolver.cs
+  s_a08a80753acc74::t_1a895bf141b594 285-308
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_993f0f47f77f3d 4435-4439,4991,5338,5352-5356
+Dosai/FrameworkReferences.cs
+  s_a08a80753acc74::t_3bd03eddedd987 213,241-245,413-414,419-420,451-454,493-494,498-499,501,520-521,641-646,743,745,760-774,1539-1540
+Dosai/McpServer.cs
+  s_a08a80753acc74::t_db42eca6e2811e 158
+Dosai/NuGetRestoreCache.cs
+  s_a08a80753acc74::t_f0d872e36b110d 137-139,158-220,329,342-350
+Dosai/SourceFamilies.cs
+  s_a08a80753acc74::t_00c31a37552aab 142,149-150,179,189,197-200,277-278,292,313,318-319,334-337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b89b62c471084f6e3e84db643342aee10f38bc3",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
