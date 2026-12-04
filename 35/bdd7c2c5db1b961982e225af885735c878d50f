@@ -1,0 +1,21 @@
+Dosai/CryptoAnalysis.cs
+  s_bf34b69e7b5008::t_07d92af1866e42 1860-1861
+Dosai/DataFlow.cs
+  s_bf34b69e7b5008::t_ae7f1c0d0609a6 2079
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35bdd7c2c5db1b961982e225af885735c878d50f",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
