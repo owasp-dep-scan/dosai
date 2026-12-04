@@ -910,7 +910,8 @@ write.table(pd, file = "", sep = "\t", row.names = FALSE, col.names = TRUE, quot
             return extensions.Contains(Path.GetExtension(path)) ? [path] : [];
         }
         return SafeFileRead.EnumerateAllFilesSafe(path)
-            .Where(file => extensions.Contains(Path.GetExtension(file)));
+            .Where(file => extensions.Contains(Path.GetExtension(file)))
+            .Where(file => !PathSegments.IsUnderNodeModules(path, file));
     }
 
     private static readonly HashSet<string> Keywords = new(StringComparer.OrdinalIgnoreCase)

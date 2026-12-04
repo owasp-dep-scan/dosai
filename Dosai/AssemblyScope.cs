@@ -135,6 +135,13 @@ internal static class AssemblyScope
         var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
         foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path, "*.*", diagnostics))
         {
+            if (PathSegments.IsUnderNodeModules(path, file))
+            {
+                // An npm package's assemblies and sources are not the tree's own build output
+                // (issue #153); nswag ships both.
+                continue;
+            }
+
             var extension = Path.GetExtension(file);
             if (IsSupportedSourceExtension(extension))
             {

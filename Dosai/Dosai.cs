@@ -1871,7 +1871,7 @@ public static partial class Dosai
 
             foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
             {
-                if (!SafeFileRead.TryReadAllText(runtimeConfig, out var content))
+                if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
                 {
                     continue;
                 }
@@ -5698,6 +5698,7 @@ public static partial class Dosai
                 }
                 if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
                     (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
+                    PathSegments.IsUnderNodeModules(path, inputFile) ||
                     inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
                 {
                     skippedBuildOutput++;

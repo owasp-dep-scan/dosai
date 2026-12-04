@@ -1653,6 +1653,12 @@ public static partial class DataFlowAnalyzer
         var sourceFiles = new List<string>();
         foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path))
         {
+            if (PathSegments.IsUnderNodeModules(path, file))
+            {
+                // An npm package's sources are not the tree's (issue #153).
+                continue;
+            }
+
             var extension = Path.GetExtension(file);
             if (!extension.Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase) &&
                 !extension.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase) &&
@@ -1949,6 +1955,7 @@ public static partial class DataFlowAnalyzer
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
             var physicalRoot = SafeFileRead.TryResolvePhysicalPath(rootDirectory);
             foreach (var assemblyPath in SafeFileRead.EnumerateAllFilesSafe(rootDirectory, "*.dll", diagnostics.Add).Where(IsManagedAssembly)
+                         .Where(assemblyPath => !PathSegments.IsUnderNodeModules(rootDirectory, assemblyPath))
                          .Where(assemblyPath => !TreeFrameworks.IsBuiltFromSource(path, assemblyPath)))
             {
                 if (SafeFileRead.IsOutsideRootPhysically(assemblyPath, rootDirectory, physicalRoot))

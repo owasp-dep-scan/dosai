@@ -228,6 +228,7 @@ public static partial class ApiEndpointAnalyzer
             .Where(file => Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
             .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
+            .Where(file => !PathSegments.IsUnderNodeModules(path, file))
             .Where(file => !Path.GetFileName(file).EndsWith(".g.vb", StringComparison.OrdinalIgnoreCase))
             .ToList();
     }

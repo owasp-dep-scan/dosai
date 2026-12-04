@@ -171,6 +171,7 @@ internal static partial class GlobalUsings
         try
         {
             var projects = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
+                .Where(file => !PathSegments.IsUnderNodeModules(root, file))
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
                 .Order(SafeFileRead.PathComparer)
                 .ToList();
@@ -384,7 +385,7 @@ internal static partial class GlobalUsings
         var apps = new List<(string File, string Text)>();
         foreach (var file in SafeFileRead.EnumerateAllFilesSafe(root, "*" + Constants.CSharpSourceExtension).Order(SafeFileRead.PathComparer))
         {
-            if (MsBuildImports.IsUnderBuildDirectory(root, file) || IsInsideProject(file) || !SafeFileRead.TryReadAllText(file, out var text))
+            if (PathSegments.IsUnderNodeModules(root, file) || MsBuildImports.IsUnderBuildDirectory(root, file) || IsInsideProject(file) || !SafeFileRead.TryReadAllText(file, out var text))
             {
                 continue;
             }

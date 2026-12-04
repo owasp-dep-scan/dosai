@@ -1757,7 +1757,9 @@ public static partial class CryptoAnalyzer
             // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
             var physicalRoot = SafeFileRead.TryResolvePhysicalPath(root);
-            foreach (var assembly in SafeFileRead.EnumerateAllFilesSafe(root, "*.dll").Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly)))
+            foreach (var assembly in SafeFileRead.EnumerateAllFilesSafe(root, "*.dll")
+                         .Where(assembly => !PathSegments.IsUnderNodeModules(root, assembly))
+                         .Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly)))
             {
                 if (SafeFileRead.IsOutsideRootPhysically(assembly, root, physicalRoot))
                 {

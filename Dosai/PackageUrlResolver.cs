@@ -535,8 +535,12 @@ public sealed partial class PackageUrlResolver
         try
         {
             // Sorted: within a scope the first source read wins, and the file system's enumeration
-            // order must not decide which one that is.
-            return SafeFileRead.EnumerateAllFilesSafe(root, searchPattern).Order(StringComparer.Ordinal).ToList();
+            // order must not decide which one that is. An npm package's deps.json names versions
+            // the tree's projects never restore, so its tables never read node_modules (issue
+            // #153); a scan root inside node_modules keeps working, like every other reader.
+            return SafeFileRead.EnumerateAllFilesSafe(root, searchPattern)
+                .Where(file => !PathSegments.IsUnderNodeModules(root, file))
+                .Order(StringComparer.Ordinal).ToList();
         }
         catch (DirectoryNotFoundException)
         {

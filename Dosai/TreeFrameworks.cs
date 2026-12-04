@@ -179,8 +179,8 @@ internal static partial class TreeFrameworks
                 // A deps file the tree supplies by hand names whatever it likes as a project,
                 // and a package named that way would lose its purl. Only a build's own deps
                 // file counts: one in a bin or obj directory below the root, beside the
-                // assembly it describes.
-                if (!IsBuildOutputDepsFile(root, depsFile))
+                // assembly it describes - never one an npm package ships (issue #153).
+                if (PathSegments.IsUnderNodeModules(root, depsFile) || !IsBuildOutputDepsFile(root, depsFile))
                 {
                     continue;
                 }
@@ -338,7 +338,7 @@ internal static partial class TreeFrameworks
         // obj/ is excluded from discovery by design, so these files are enumerated explicitly.
         foreach (var assetsFile in SafeFileRead.EnumerateAllFilesSafe(root, "project.assets.json"))
         {
-            if (!SafeFileRead.TryReadAllText(assetsFile, out var content))
+            if (PathSegments.IsUnderNodeModules(root, assetsFile) || !SafeFileRead.TryReadAllText(assetsFile, out var content))
             {
                 continue;
             }
@@ -407,7 +407,7 @@ internal static partial class TreeFrameworks
     {
         foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
         {
-            if (!SafeFileRead.TryReadAllText(runtimeConfig, out var content))
+            if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
             {
                 continue;
             }

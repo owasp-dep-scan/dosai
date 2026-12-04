@@ -68,7 +68,7 @@ flowchart LR
 
 ## Prune what you do not need
 
-The cheapest big-tree optimization is scanning less. `bin` and `obj` are already skipped relative to the scan root. Everything else is a glob on `--exclude`, which follows gitignore conventions: a pattern without a slash matches a name at any depth, a pattern with a slash is anchored at the root, `**` spans segments, and an excluded directory is pruned without being read. Vendored runtimes, generated clients, and check-in build output are the usual targets:
+The cheapest big-tree optimization is scanning less. `bin` and `obj` are already skipped relative to the scan root, and so is `node_modules`: an npm package's .NET binaries, sources and deps files are not the scanned tree's own code, and reading them invented methods, call-graph rows and package purls the tree never declares. A scan root inside `node_modules` still works, since the skip applies only below the root. Everything else is a glob on `--exclude`, which follows gitignore conventions: a pattern without a slash matches a name at any depth, a pattern with a slash is anchored at the root, `**` spans segments, and an excluded directory is pruned without being read. Vendored runtimes, generated clients, and check-in build output are the usual targets:
 
 ```bash
 dotnet run --project ./Dosai/Dosai.csproj -- methods \
