@@ -522,7 +522,7 @@ namespace Legacy
         // Issue #154: the library file is analyzed in the netstandard family, whose note names
         // the netstandard reference assemblies, and the app's call into it still binds.
         Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'netstandard2.0' (1 file(s), NETStandard.Library ", StringComparison.Ordinal)
-            && diagnostic.Contains(" reference assemblies)", StringComparison.Ordinal));
+            && diagnostic.Contains(" reference assemblies, C# ", StringComparison.Ordinal));
         Assert.Contains(result.MethodCalls ?? [], call => call.TargetId == "Lib.Strings.Pad(string):string" && call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect);
         Assert.Contains(result.MethodCalls ?? [], call => call.SourceId!.StartsWith("Lib.Strings.Pad", StringComparison.Ordinal) && call.TargetId!.Contains("PadLeft", StringComparison.Ordinal));
     }
@@ -744,6 +744,6 @@ namespace Modern
         // never a fixed ".NET Framework reference assemblies" that may not be what bound.
         var label = FrameworkReferences.ForFamily(fixture.Path, "net452").BaseLabel;
         Assert.False(string.IsNullOrEmpty(label));
-        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'net452' (1 file(s), " + label + ")", StringComparison.Ordinal));
+        Assert.Contains(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("'net452' (1 file(s), " + label + ", C# ", StringComparison.Ordinal));
     }
 }

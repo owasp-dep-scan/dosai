@@ -446,7 +446,7 @@ public static partial class DataFlowAnalyzer
             csharpTrees = sourcesToInspect
                 .Where(source => Path.GetExtension(source).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
                 .Select(source => SafeFileRead.TryReadAllText(source, out var content)
-                    ? CSharpSourceParser.Parse(content, source, path)
+                    ? CSharpSourceParser.Parse(content, source, path, familyPartition.ParseVersion(source))
                     : null)
                 .OfType<CSharpSyntaxTree>()
                 .ToList();
@@ -479,7 +479,7 @@ public static partial class DataFlowAnalyzer
         {
             if (implicitUsingsTree is not null)
             {
-                csharpTrees.Insert(0, implicitUsingsTree);
+                csharpTrees.Insert(0, familyPartition.SingleVersion is { } singleVersion ? CSharpSourceParser.AtLanguageVersion(implicitUsingsTree, singleVersion.Version) : implicitUsingsTree);
             }
 
             var csharpCompilation = CSharpCompilation.Create(
@@ -504,10 +504,10 @@ public static partial class DataFlowAnalyzer
 
             csharpCompilations = [];
             csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
-            var planTrees = new SourceFamilies.PlanTrees(keptByPath, implicitUsingsTree);
+            var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, implicitUsingsTree);
             foreach (var (plan, references) in familyReferences)
             {
-                var trees = planTrees.For(plan);
+                var trees = compilationTrees.For(plan);
                 if (trees.Count == 0)
                 {
                     continue;

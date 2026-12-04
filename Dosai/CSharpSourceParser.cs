@@ -397,11 +397,12 @@ internal static class FrameworkPreprocessorDefines
 ///     does not stop at widening: a construct that binds differently under the newer rules binds
 ///     the newer way, and a net8.0 project parsed at C# 14 bound <c>names.Reverse()</c> to the
 ///     span extension and read a <c>field</c> identifier in an accessor as the synthesized
-///     backing field, losing calls the project's own build makes (issue #149). A tree of
-///     projects building at different versions parses each file at its own project's version,
-///     and the compilations are split by version (<see cref="SourceFamilies" />) because one
-///     compilation holds one language version, with a diagnostic naming the disagreement. Scan roots with no project naming a C# version keep
-///     Preview, the historical newest-grammar parse, as does every target whose default the
+///     backing field, losing calls the project's own build makes (issue #149). One
+///     compilation holds one language version, so the trees of a compilation plan
+///     (<see cref="SourceFamilies" />) parse at the highest version over the projects it
+///     analyzes and the projects bridged into it, never lower than a project's own, with a
+///     diagnostic naming the projects that build lower. Scan roots with no project naming a
+///     C# version keep Preview, the historical newest-grammar parse, as does every target whose default the
 ///     referenced compiler cannot name (a net11.0 tree's C# 15).
 /// </remarks>
 /// <remarks>
@@ -444,19 +445,36 @@ public static class CSharpSourceParser
             rootPath is null ? GetParseOptions(TryGetDirectory(path)) : GetParseOptionsForFile(rootPath, path), path);
 
     /// <summary>
-    ///     Parse options for one file under a scan root: the language version the file's own
-    ///     project builds at (<see cref="LanguageVersionDetection.ForFile" />) with that
-    ///     project's preprocessor symbols, else the root's.
+    ///     Parses one file of a scan root at <paramref name="languageVersion" />, the version its
+    ///     compilation plan parses every tree at (<see cref="SourceFamilies" />); null keeps the
+    ///     version of the file's own build (<see cref="Parse(string, string, string?)" />).
     /// </summary>
-    internal static CSharpParseOptions GetParseOptionsForFile(string rootPath, string filePath) =>
-        OptionsForTargets(LanguageVersionDetection.ForFile(rootPath, filePath), TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
+    internal static CSharpSyntaxTree Parse(string content, string path, string rootPath, LanguageVersionDetection.LanguageVersionChoice? languageVersion)
+    {
+        var tree = (CSharpSyntaxTree)CSharpSyntaxTree.ParseText(content, GetParseOptionsForFile(rootPath, path, languageVersion), path);
+        return GlobalUsings.WithFileUsings(tree, rootPath);
+    }
+
+    /// <summary>
+    ///     Parse options for one file under a scan root: the language version given, else the
+    ///     one the file's own build uses (<see cref="LanguageVersionDetection.ForFile" />), with
+    ///     the preprocessor symbols of the file's nearest project, else the root's. A file-based
+    ///     app takes the symbols of the target its own virtual project builds for, not those of
+    ///     the projects beside it.
+    /// </summary>
+    internal static CSharpParseOptions GetParseOptionsForFile(string rootPath, string filePath, LanguageVersionDetection.LanguageVersionChoice? languageVersion = null) =>
+        OptionsForTargets(
+            languageVersion ?? LanguageVersionDetection.ForFile(rootPath, filePath),
+            LanguageVersionDetection.FileBasedAppFor(rootPath, filePath) is { } app
+                ? new[] { app.TargetFramework }
+                : TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
 
     /// <summary>
     ///     <paramref name="tree" /> at <paramref name="languageVersion" />: the same tree when it
     ///     already parsed at that version, else its text parsed again with the same path and
     ///     preprocessor symbols. A compilation holds one language version, so a tree that one
     ///     compilation analyzes and another only binds against is parsed once for each
-    ///     (<see cref="SourceFamilies.PlanTrees" />). The text is the tree's own, so file-local
+    ///     (<see cref="SourceFamilies.CompilationTrees" />). The text is the tree's own, so file-local
     ///     usings written in and reference-source trimming carry over.
     /// </summary>
     internal static CSharpSyntaxTree AtLanguageVersion(CSharpSyntaxTree tree, LanguageVersion languageVersion)

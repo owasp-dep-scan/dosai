@@ -17,18 +17,18 @@ namespace Depscan;
 /// <remarks>
 ///     <para>
 ///         One Roslyn compilation cannot hold two language versions (<c>CSharpCompilation.Create</c>
-///         throws <c>ArgumentException: Inconsistent language versions</c>), so a tree of projects
-///         building at different versions is not parsed at one representative: every file parses
-///         at the version of the project that builds it (<see cref="ForFile" />, issue #149), and
-///         <see cref="SourceFamilies" /> compiles each reference-pack family once per language
-///         version, bridging a project's trees into the other compilations that bind calls into
-///         them (re-parsed at the receiving compilation's version, never analyzed there). A
-///         file-based app or loose top-level-statements snippet builds on its own, with the SDK's
-///         version unless <c>#:property</c> says otherwise, so it parses and compiles at that
-///         version and never raises the version of a project's files. A file outside every
-///         project that is not such a snippet follows <see cref="ForRoot" />, the highest version
-///         any project of the tree builds with, as the whole tree did before the split.
-///         Projects whose own version differs surface in a diagnostic.
+///         throws <c>ArgumentException: Inconsistent language versions</c>), so the files of one
+///         compilation parse at one version. <see cref="SourceFamilies" /> compiles each
+///         reference-pack family once and parses every tree of that compilation at the highest
+///         version over the projects it analyzes and the projects bridged into it (issue #149):
+///         a project is parsed at its own version or a higher one, never a lower one, because
+///         parsing at a lower version changes the shape of the tree (<c>record</c> is an
+///         identifier below C# 9, an <c>extension</c> block is no declaration below C# 14). The
+///         per-project answer here (<see cref="OwnVersion" />) is what feeds that maximum. A
+///         file-based app or loose top-level-statements snippet builds on its own, with the
+///         SDK's target and version unless <c>#:property</c> says otherwise, so it has its own
+///         compilation and never raises the version of a project's files. A file outside every
+///         project that is not such a snippet parses with the family it belongs to.
 ///     </para>
 ///     <para>
 ///         <c>LangVersion</c> is read the way MSBuild evaluates it: through
@@ -89,15 +89,22 @@ internal static partial class LanguageVersionDetection
     ///     Everything one scan root decides about language versions: the tree's representative
     ///     (<see cref="Root" />, the highest any project builds with), each readable project's own
     ///     version by project file (relative to the root, as <see cref="ProjectTargets.ProjectFile" />
-    ///     names it) and each file-based app's by full path.
+    ///     names it) and each file-based app by full path.
     /// </summary>
     private sealed record RootVersions(
         LanguageVersionChoice Root,
         List<string> Notes,
         Dictionary<string, LanguageVersionChoice> ByProject,
-        Dictionary<string, LanguageVersionChoice> FileBasedApps);
+        Dictionary<string, FileBasedApp> FileBasedApps);
 
-    private static readonly RootVersions NoVersions = new(PreviewChoice, [], new Dictionary<string, LanguageVersionChoice>(StringComparer.Ordinal), new Dictionary<string, LanguageVersionChoice>(SafeFileRead.PathComparer));
+    /// <summary>
+    ///     A file-based app (or loose snippet) as its virtual project builds it: the language
+    ///     version, the target framework (its <c>#:property TargetFramework</c>, else the SDK's
+    ///     own) and the project directories its <c>#:project</c> directives reference.
+    /// </summary>
+    internal sealed record FileBasedApp(LanguageVersionChoice Version, string TargetFramework, bool TargetIsExplicit, IReadOnlyList<string> ProjectDirectories);
+
+    private static readonly RootVersions NoVersions = new(PreviewChoice, [], new Dictionary<string, LanguageVersionChoice>(StringComparer.Ordinal), new Dictionary<string, FileBasedApp>(SafeFileRead.PathComparer));
 
     /// <summary>Forgets every per-root decision (see <see cref="TargetFrameworkDetection.ResetCaches" />): a build or an edit between two MCP calls changes what a project sets.</summary>
     internal static void ResetCache()
@@ -109,9 +116,9 @@ internal static partial class LanguageVersionDetection
     }
 
     /// <summary>
-    ///     The tree's representative language version, with a diagnostic per tree whose projects
-    ///     disagree. It is the version of files that no project and no file-based app owns, and
-    ///     the version of the tree when its projects agree. Falls back to
+    ///     The tree's representative language version: the highest any project builds with, and
+    ///     the version of a file that no project and no file-based app owns when nothing else
+    ///     decides. Falls back to
     ///     <see cref="PreviewChoice" /> when no project under the root names a C# version, so a
     ///     bare directory keeps the historical newest-grammar parse.
     /// </summary>
@@ -134,16 +141,39 @@ internal static partial class LanguageVersionDetection
             return versions.Root;
         }
 
+        return OwnVersion(rootPath, filePath) ?? versions.Root;
+    }
+
+    /// <summary>
+    ///     The version the file's own build uses, or null when nothing owns it: a file-based
+    ///     app's, else its nearest project's. A file that no project owns follows the family
+    ///     it belongs to, and so raises no version.
+    /// </summary>
+    internal static LanguageVersionChoice? OwnVersion(string? rootPath, string filePath)
+    {
+        var versions = VersionsFor(rootPath, out var root);
+        if (root is null || ReferenceEquals(versions, NoVersions))
+        {
+            return null;
+        }
+
         if (versions.FileBasedApps.Count > 0 && FullPath(filePath) is { } full && versions.FileBasedApps.TryGetValue(full, out var app))
         {
-            return app;
+            return app.Version;
         }
 
         return versions.ByProject.Count > 0
             && TargetFrameworkDetection.ForFile(root, filePath, ".csproj").ProjectFile is { } project
             && versions.ByProject.TryGetValue(project, out var owned)
                 ? owned
-                : versions.Root;
+                : null;
+    }
+
+    /// <summary>The file-based app the file is, or null for every other file.</summary>
+    internal static FileBasedApp? FileBasedAppFor(string? rootPath, string filePath)
+    {
+        var versions = VersionsFor(rootPath, out _);
+        return versions.FileBasedApps.Count > 0 && FullPath(filePath) is { } full && versions.FileBasedApps.TryGetValue(full, out var app) ? app : null;
     }
 
     /// <summary>
@@ -152,8 +182,7 @@ internal static partial class LanguageVersionDetection
     /// </summary>
     internal static bool IsFileBasedApp(string? rootPath, string filePath)
     {
-        var versions = VersionsFor(rootPath, out _);
-        return versions.FileBasedApps.Count > 0 && FullPath(filePath) is { } full && versions.FileBasedApps.ContainsKey(full);
+        return FileBasedAppFor(rootPath, filePath) is not null;
     }
 
     private static string? FullPath(string path)
@@ -230,7 +259,6 @@ internal static partial class LanguageVersionDetection
         var notes = new SortedSet<string>(StringComparer.Ordinal);
         var best = default(LanguageVersionChoice);
         var bestSet = false;
-        var distinct = new Dictionary<string, LanguageVersionChoice>(StringComparer.Ordinal);
         var byProject = new Dictionary<string, LanguageVersionChoice>(StringComparer.Ordinal);
         foreach (var project in TargetFrameworkDetection.ProjectsUnder(root, ".csproj"))
         {
@@ -240,7 +268,6 @@ internal static partial class LanguageVersionDetection
                 continue;
             }
 
-            distinct[$"{project.ProjectFile}: {choice.Value.DisplayName}"] = choice.Value;
             if (project.ProjectFile is { } projectFile)
             {
                 byProject[projectFile] = choice.Value;
@@ -255,25 +282,16 @@ internal static partial class LanguageVersionDetection
 
         if (!bestSet)
         {
-            return new RootVersions(PreviewChoice, [.. notes], byProject, new Dictionary<string, LanguageVersionChoice>(SafeFileRead.PathComparer));
+            return new RootVersions(PreviewChoice, [.. notes], byProject, new Dictionary<string, FileBasedApp>(SafeFileRead.PathComparer));
         }
 
         // A file-based app builds with the SDK's own target and language version (its virtual
         // project, unless `#:property` says otherwise), whatever the projects beside it build
         // with, and nothing references it: it is not part of the tree's representative.
-        var apps = new Dictionary<string, LanguageVersionChoice>(SafeFileRead.PathComparer);
-        foreach (var (file, version) in FileBasedAppVersions(root))
+        var apps = new Dictionary<string, FileBasedApp>(SafeFileRead.PathComparer);
+        foreach (var (file, app) in FileBasedAppVersions(root))
         {
-            apps[file] = version;
-            distinct[$"{Path.GetRelativePath(root, file)}: {version.DisplayName}"] = version;
-        }
-
-        if (distinct.Values.Distinct().Count() > 1)
-        {
-            var entries = distinct.Keys.Order(StringComparer.Ordinal).ToList();
-            var detail = string.Join(", ", entries.Take(5)) + (entries.Count > 5 ? ", ..." : string.Empty);
-            notes.Add(string.Create(CultureInfo.InvariantCulture,
-                $"Projects under the tree build at different C# versions ({detail}); each project's files parse and compile at its own version, a file-based app or loose snippet at its own, and a project's files that another version's compilation needs for call binding are re-parsed there and bound only (never analyzed there), because Roslyn rejects a compilation whose syntax trees carry different language versions. A file outside every project parses at {best.DisplayName}, the highest any project builds with."));
+            apps[file] = app;
         }
 
         return new RootVersions(best, [.. notes], byProject, apps);
@@ -286,9 +304,9 @@ internal static partial class LanguageVersionDetection
     ///     Preview) unless <c>#:property TargetFramework</c> or <c>#:property LangVersion</c>
     ///     says otherwise.
     /// </summary>
-    private static List<(string File, LanguageVersionChoice Version)> FileBasedAppVersions(string root)
+    private static List<(string File, FileBasedApp App)> FileBasedAppVersions(string root)
     {
-        var apps = new List<(string, LanguageVersionChoice)>();
+        var apps = new List<(string, FileBasedApp)>();
         try
         {
             var projects = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
@@ -312,13 +330,15 @@ internal static partial class LanguageVersionDetection
                     }
                 }
 
-                var floor = targetFramework is { Length: > 0 } && !targetFramework.Contains("$(", StringComparison.Ordinal)
-                    ? ForTargetFramework(targetFramework)
-                    : PreviewChoice;
+                var explicitTarget = targetFramework is { Length: > 0 } && !targetFramework.Contains("$(", StringComparison.Ordinal);
+                var floor = explicitTarget ? ForTargetFramework(targetFramework!) : PreviewChoice;
                 var version = langVersion is { Length: > 0 } && !langVersion.Contains("$(", StringComparison.Ordinal)
                     ? ParseExplicit(langVersion, floor) ?? floor
                     : langVersion is { Length: > 0 } ? Max(floor, Named(LatestNamedMajor, 0)) : floor;
-                apps.Add((file, version));
+                var target = explicitTarget
+                    ? targetFramework!.Trim().ToLowerInvariant()
+                    : string.Create(CultureInfo.InvariantCulture, $"net{FrameworkPreprocessorDefines.LatestModernNetMajor}.0");
+                apps.Add((file, new FileBasedApp(version, target, explicitTarget, ReferencedProjectDirectories(file, head.Projects))));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -327,6 +347,33 @@ internal static partial class LanguageVersionDetection
         }
 
         return apps;
+    }
+
+    /// <summary>
+    ///     The project directories an app's <c>#:project</c> directives name: a path relative to
+    ///     the app's own directory, to a project file or to a directory that holds one.
+    /// </summary>
+    private static List<string> ReferencedProjectDirectories(string appFile, List<string> projects)
+    {
+        var directories = new List<string>();
+        var appDirectory = Path.GetDirectoryName(appFile) ?? string.Empty;
+        foreach (var value in projects)
+        {
+            try
+            {
+                var full = Path.GetFullPath(Path.Combine(appDirectory, value.Trim().Trim('"').Replace('\\', '/')));
+                var directory = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+                if (directory is not null)
+                {
+                    directories.Add(Path.TrimEndingDirectorySeparator(directory));
+                }
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return directories;
     }
 
     private static LanguageVersionChoice Max(LanguageVersionChoice left, LanguageVersionChoice right) => left.CompareTo(right) >= 0 ? left : right;

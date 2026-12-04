@@ -289,45 +289,56 @@ version. Parsing newer than the project builds with is not a pure widening: a co
 binds differently under the newer rules binds the newer way, which is why the per-target default
 matters (issue #149: a net8.0 project parsed at C# 14 bound `names.Reverse()` to the span
 extension and read a `field` identifier in an accessor as the synthesized backing field). One
-compilation cannot hold two language versions, so a tree of projects building at different
-versions does not parse at one representative: every file parses at the version of the project
-that builds it (`LanguageVersionDetection.ForFile`), and the compilations are split by version,
-the way they are split by family (see "Per-version compilations" below). A diagnostic names the
-disagreement.
+compilation cannot hold two language versions, so the trees of a compilation parse at one
+version, chosen per compilation plan (see "Per-version compilations" below). A diagnostic names
+the projects that build lower than the version their plan parses at.
 
 ### Per-version compilations
 
-`SourceFamilies.PartitionSources` groups a tree's C# files by (family, language version), and
-every group is one plan with its own compilation: a net8.0 project (C# 12) beside a net10.0 one
-(C# 14) analyzes in two compilations that share one reference set, each project's files at its
-own version. Within a family a project's files are bridged into every other version's
-compilation (a project may reference any other of its family, whatever its `LangVersion` says),
-compiled there for call binding and never analyzed, and each such copy is parsed again at the
-receiving compilation's version (`CSharpSourceParser.AtLanguageVersion`, from the tree's own
-text, so file-local usings and reference-source trimming carry over; `SourceFamilies.PlanTrees`
-makes each re-parse once per version). Bridges across families re-parse the same way. The
-analyzed tree of a file is the one in its home compilation (`CSharpHomeByPath`); the other
-copies share its path, which is the identity the framework context
-(`FrameworkContext.CSharpTrees`) and the dispatch lookup across compilations (`SourceIndex.
-LookupAcross`, mapping a declaration by path and span) use. A tree whose files all build at
-one version in one family keeps its single compilation, byte-identical to before.
+`SourceFamilies.PartitionSources` makes one compilation plan per target family, as it did before
+language versions mattered, plus at most one plan for file-based apps. Every tree of a family's
+plan parses at one language version: the highest over the projects whose files the plan analyzes
+and the projects whose files are bridged into it (`LanguageVersionDetection.OwnVersion` gives each
+file's own project version; the callers parse with `PartitionPlan.ParseVersion`). A net8.0 project
+(C# 12) beside a net10.0 one (C# 14) in the modern family therefore both parse at C# 14, and a
+net48 project (C# 7.3) that references a netstandard2.0 library built at C# 14 sits in a family
+that parses at C# 14. The rule that matters is that a tree never parses below its own project's
+version: below C# 9 `record` is an identifier and below C# 14 an `extension(...)` block is no
+declaration, so a lower parse changes the shape of the tree, moves later declarations out of
+their namespace and loses every call into the library.
 
-The version of a file is its nearest project's (the project's `<LangVersion>`, else its target's
-default), and of a file outside every project, the tree's representative (the highest any project
-builds with, which is also what a bare directory of loose files, with no project at all,
-parses at: preview). A file-based app, and a loose `.cs` file with top-level statements even
-without `#!` or `#:` lines (documentation snippets, test inputs), is built on its own with the
-SDK's version (preview, C# 15) unless its `#:property` lines say otherwise. It gets a
-compilation of its own at that version, is never bridged into another one (no project can
-reference it) and never takes part in the representative, so one such file no longer raises the
-version of the projects beside it. A loose file without top-level statements is no entry point
-and follows the tree's representative.
+A bridged file (a library that several families reference, see the family section above) whose
+receiving plan parses at the version of its home tree reuses that tree. Any other is parsed
+again at the receiving version (`CSharpSourceParser.AtLanguageVersion`, from the tree's own text,
+so file-local usings and reference-source trimming carry over), on the worker team
+(`SourceFamilies.CompilationTrees`, results by index) and once per version. The analyzed tree of
+a file is the one in its home compilation (`CSharpHomeByPath`); other copies share its path,
+which is the identity the framework context (`FrameworkContext.CSharpTrees`) and the dispatch
+lookup across compilations (`SourceIndex.LookupAcross`, mapping a declaration by path and span)
+use. A tree of one family keeps its single compilation, byte-identical to before.
+
+A file-based app, and a loose `.cs` file with top-level statements even without `#!` or `#:`
+lines (documentation snippets, test inputs), is built on its own and no project references it.
+These files form one plan of their own in the modern family, bound against the modern base of
+their `#:property TargetFramework` or else the SDK's own target (as `GlobalUsings` treats them),
+with that target's preprocessor symbols, at their own language version (preview, C# 15, unless
+`#:property LangVersion` says otherwise). The projects an app names with `#:project`, and only
+those, are bridged into the plan (the plan's version is then at least the project's). The plan
+never raises a family's version, nothing of it is bridged elsewhere, and Visual Basic files never
+join it. A loose file without top-level statements is no entry point and follows the family of
+the root. The note on a plan says which version it parses at and names the projects that build
+lower; there is no note when every file of a plan already builds at its version.
+
+Known limitation: inside one family the lower-version projects parse at the family's version, so
+a construct that binds differently under the newer rules (a `field` identifier in an accessor, an
+array's `Reverse()` where the span extension applies) binds the newer way in them. Exact
+per-project versions would need one binding-only compilation per version, passed to the others as
+`CompilationReference`s so that no compilation holds two versions; that is future work.
 
 The `Directory.Build.props`/`targets` lookup above the scan root (a scan of one project
 directory builds with the repository's files) stops at the confined root while a confinement
 scope is active, as the MCP server's `--mcp-root` sets one: a directory above it is neither
-probed nor named, and cannot change a version. A diagnostic lists the versions in play, and the
-family note names each plan's version when a family has several.
+probed nor named, and cannot change a version.
 
 File-based apps are analyzed like any other C# file: the `#:` directives become trivia, the
 top-level statements report the compiler-synthesized `<Main>$` entry point, and a `#:package

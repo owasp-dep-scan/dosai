@@ -458,13 +458,14 @@ internal static partial class GlobalUsings
     ///     The <c>#:</c> directives a file-based app opens with: the compiler accepts them only
     ///     before the first token, after an optional <c>#!</c> line. <c>#:sdk Name@Version</c>
     ///     keeps the name; <c>#:property Name=Value</c> keeps the value, unquoted (quoted values
-    ///     arrived in .NET 11 RC 2).
+    ///     arrived in .NET 11 RC 2); <c>#:project</c> keeps the path.
     /// </summary>
-    internal static (bool Marked, List<string> Sdks, List<(string Name, string Value)> Properties) FileBasedAppHead(string text)
+    internal static (bool Marked, List<string> Sdks, List<(string Name, string Value)> Properties, List<string> Projects) FileBasedAppHead(string text)
     {
         var marked = false;
         var sdks = new List<string>();
         var properties = new List<(string Name, string Value)>();
+        var projects = new List<string>();
         foreach (var rawLine in text.AsSpan().EnumerateLines())
         {
             var line = rawLine.Trim();
@@ -497,6 +498,10 @@ internal static partial class GlobalUsings
                 var at = value.IndexOf('@');
                 sdks.Add(at > 0 ? value[..at] : value);
             }
+            else if (directive.Groups["kind"].Value.Equals("project", StringComparison.OrdinalIgnoreCase))
+            {
+                projects.Add(value);
+            }
             else if (directive.Groups["kind"].Value.Equals("property", StringComparison.OrdinalIgnoreCase) &&
                      PropertyDirectiveRegex().Match(value) is { Success: true } property)
             {
@@ -504,7 +509,7 @@ internal static partial class GlobalUsings
             }
         }
 
-        return (marked, sdks, properties);
+        return (marked, sdks, properties, projects);
     }
 
     private static void ApplyUsingItems(string root, string? realProjectFile, string project, string projectDirectory, List<string> directives, HashSet<string> names, List<string> diagnostics)

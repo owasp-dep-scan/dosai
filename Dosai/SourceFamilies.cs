@@ -33,16 +33,27 @@ namespace Depscan;
 ///         output stays byte-identical to what one compilation produced.
 ///     </para>
 ///     <para>
-///         A family is further split by C# language version (issue #149): one Roslyn compilation
-///         holds one language version, so each project's files analyze in the compilation of
-///         (its family, the version it builds with). The units are called family plans too, and
-///         one family has one plan per distinct version among its files. A project's files that
-///         another plan needs for call binding (a library the other versions' projects reference)
-///         are bridged into it the way libraries bridge across families: compiled there, parsed
-///         again at that plan's version, bound only and never analyzed. A file-based app or loose
-///         top-level-statements snippet is built on its own and never referenced, so it is never
-///         bridged anywhere, and a plan that holds only such files is bridged nothing: nothing
-///         it analyzes can call into a project of the tree.
+///         One Roslyn compilation holds one C# language version (issue #149), so every tree of a
+///         family's compilation parses at one version: the highest over the projects whose files
+///         the family analyzes and the projects whose files are bridged into it. A project's
+///         files therefore parse at their own version or a higher one, never a lower one: below
+///         C# 9 <c>record</c> is an identifier and below C# 14 an <c>extension</c> block is no
+///         declaration, so a tree parsed below its own version changes shape and the calls into
+///         it stop binding. A bridged file whose receiving version equals the version of its
+///         home tree reuses that tree; any other is parsed again at the receiving version, on
+///         the worker team (<see cref="CompilationTrees" />). A net8.0 project beside a net10.0
+///         one in the same family thus parses at C# 14, and a diagnostic names the projects that
+///         build lower. Exact per-project versions inside one family would need compilations
+///         that only bind (passed as compilation references), which is future work.
+///     </para>
+///     <para>
+///         File-based apps and loose top-level-statements snippets build on their own and no
+///         project references them, so they form one more plan, in the modern family, bound
+///         against the modern base of their own <c>#:property TargetFramework</c> or else the
+///         SDK's target, at their own language version. The projects an app names with
+///         <c>#:project</c> (and only those) are bridged into that plan. The plan never raises a
+///         family's version, nothing of it is bridged elsewhere, and Visual Basic files never
+///         join it.
 ///     </para>
 /// </remarks>
 internal static class SourceFamilies
@@ -70,13 +81,15 @@ internal static class SourceFamilies
     {
         /// <summary>
         ///     The C# language version every tree of the plan's compilation parses at; null for a
-        ///     plan that analyzes no C# (Visual Basic only), whose bridged trees then share the
-        ///     highest version among them (<see cref="PlanTrees" />).
+        ///     plan with no C# at all (Visual Basic only).
         /// </summary>
-        public LanguageVersionDetection.LanguageVersionChoice? Version { get; init; }
+        public LanguageVersionDetection.LanguageVersionChoice? Version { get; internal set; }
 
-        /// <summary>Whether every C# file the plan analyzes is a file-based app or loose snippet: such a plan is bridged nothing.</summary>
-        public bool FileBasedOnly { get; init; }
+        /// <summary>Whether this is the plan of the file-based apps and loose snippets, which no project references.</summary>
+        public bool IsFileBasedApps { get; init; }
+
+        /// <summary>The projects (or apps) of the plan whose own version is lower than <see cref="Version" />, by name, with that version.</summary>
+        public IReadOnlyList<(string Name, LanguageVersionDetection.LanguageVersionChoice Version)> LowerProjects { get; internal set; } = [];
 
         public int FileCount => CSharpFiles.Count + VbFiles.Count;
 
@@ -95,10 +108,17 @@ internal static class SourceFamilies
         List<string> Diagnostics,
         IReadOnlyDictionary<string, FamilyPlan> FamilyByProjectDirectory)
     {
+        /// <summary>The version <paramref name="file" /> parses at: its home plan's (null for Visual Basic and for files outside every plan).</summary>
+        internal LanguageVersionDetection.LanguageVersionChoice? ParseVersion(string file)
+            => HomeByFile.TryGetValue(file, out var home) ? home.Version : null;
+
+        /// <summary>The version the implicit-usings tree of a single-family tree parses at, so it never differs from the trees beside it.</summary>
+        internal LanguageVersionDetection.LanguageVersionChoice? SingleVersion => Families.Count == 1 ? Families[0].Version : null;
+
         /// <summary>
         ///     Whether the family compiles against an assembly that lives at <paramref name="path" />:
         ///     one under a project's directory (its own build output) belongs to that project's
-        ///     family only (every language version of it), anything else (a tree-level reference folder) to every family. A
+        ///     family only, anything else (a tree-level reference folder) to every family. A
         ///     single-family tree offers everything to its one compilation.
         /// </summary>
         internal bool Offers(FamilyPlan family, string path)
@@ -172,10 +192,13 @@ internal static class SourceFamilies
         var projectDirectoryByFile = new string?[sourceFiles.Count];
         // A library whose netstandard targets are all 2.1 or later: no .NET Framework project can reference it.
         var noNetFrameworkByFile = new bool[sourceFiles.Count];
-        // The C# language version each file parses at, and whether it is a file-based app or
-        // loose snippet (built on its own, referenced by no project): issue #149.
-        var versionByFile = new LanguageVersionDetection.LanguageVersionChoice?[sourceFiles.Count];
-        var fileBasedByFile = new bool[sourceFiles.Count];
+        // What builds each C# file (issue #149): the version of its own project or app (null for
+        // a file no project owns, and for Visual Basic), the project's name for the notes, and
+        // the file-based app it is, if it is one: such a file is built on its own and is the
+        // only kind of file that belongs to no family.
+        var ownVersionByFile = new LanguageVersionDetection.LanguageVersionChoice?[sourceFiles.Count];
+        var ownerNameByFile = new string?[sourceFiles.Count];
+        var appByFile = new LanguageVersionDetection.FileBasedApp?[sourceFiles.Count];
         var rawCounts = new int[4];
         var familyTargets = new List<string>[4];
         for (var kind = 0; kind < familyTargets.Length; kind++)
@@ -186,9 +209,16 @@ internal static class SourceFamilies
         for (var index = 0; index < sourceFiles.Count; index++)
         {
             var file = sourceFiles[index];
-            var projectExtension = Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase)
-                ? ".vbproj"
-                : ".csproj";
+            var isVisualBasic = Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase);
+            var projectExtension = isVisualBasic ? ".vbproj" : ".csproj";
+            if (!isVisualBasic && LanguageVersionDetection.FileBasedAppFor(root, file) is { } app)
+            {
+                appByFile[index] = app;
+                ownVersionByFile[index] = app.Version;
+                ownerNameByFile[index] = contextRoot is null ? Path.GetFileName(file) : Path.GetRelativePath(contextRoot, Path.GetFullPath(file));
+                continue;
+            }
+
             var projectTargets = TargetFrameworkDetection.ForFile(root, file, projectExtension);
             var targets = projectTargets.TargetFrameworks;
             projectDirectoryByFile[index] = projectTargets.ProjectFile is { } projectFile && contextRoot is not null ? Path.GetDirectoryName(Path.GetFullPath(Path.Combine(contextRoot, projectFile))) : null;
@@ -221,10 +251,10 @@ internal static class SourceFamilies
                 }
             }
 
-            if (projectExtension == ".csproj")
+            if (!isVisualBasic)
             {
-                versionByFile[index] = LanguageVersionDetection.ForFile(root, file);
-                fileBasedByFile[index] = LanguageVersionDetection.IsFileBasedApp(root, file);
+                ownVersionByFile[index] = LanguageVersionDetection.OwnVersion(root, file);
+                ownerNameByFile[index] = projectTargets.ProjectFile;
             }
 
             declaredKindsByFile[index] = declared;
@@ -253,7 +283,7 @@ internal static class SourceFamilies
         };
         var families = new List<FamilyPlan>();
         var homeByFile = new Dictionary<string, FamilyPlan>(SafeFileRead.PathComparer);
-        var firstPlanOfKind = new Dictionary<FamilyKind, FamilyPlan>();
+        var planOfKind = new Dictionary<FamilyKind, FamilyPlan>();
         foreach (var kind in kindsInOrder)
         {
             if (rawCounts[(int)kind] == 0)
@@ -261,75 +291,27 @@ internal static class SourceFamilies
                 continue;
             }
 
-            // One plan per distinct language version among the family's C# files (a compilation
-            // holds one); Visual Basic has no such version and rides with the family's first
-            // plan. Files keep file order inside their plan.
-            var csharpByVersion = new Dictionary<LanguageVersion, (LanguageVersionDetection.LanguageVersionChoice Version, List<string> Files, bool AllFileBased)>();
+            var csharpFiles = new List<string>();
             var vbFiles = new List<string>();
             for (var index = 0; index < sourceFiles.Count; index++)
             {
-                if (rawKindByFile[index] != kind)
+                if (appByFile[index] is null && rawKindByFile[index] == kind)
                 {
-                    continue;
+                    (Path.GetExtension(sourceFiles[index]).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase) ? vbFiles : csharpFiles).Add(sourceFiles[index]);
                 }
-
-                if (versionByFile[index] is not { } version)
-                {
-                    vbFiles.Add(sourceFiles[index]);
-                    continue;
-                }
-
-                if (!csharpByVersion.TryGetValue(version.Version, out var group))
-                {
-                    group = (version, [], true);
-                }
-
-                group.Files.Add(sourceFiles[index]);
-                csharpByVersion[version.Version] = (group.Version, group.Files, group.AllFileBased && fileBasedByFile[index]);
             }
 
-            // Plans that hold project files first, highest version first (the version the whole
-            // tree used to parse at leads), file-based-only plans after them.
-            var groups = csharpByVersion.Values
-                .OrderBy(group => group.AllFileBased)
-                .ThenByDescending(group => group.Version)
-                .ToList();
             var moniker = FrameworkPreprocessorDefines.TrySelectRepresentative(familyTargets[(int)kind], out var familyRepresentative)
                 ? familyRepresentative
                 : hasRootRepresentative
                     ? rootRepresentative
                     : null;
-            if (groups.Count == 0)
+            var plan = new FamilyPlan(kind, moniker, csharpFiles, vbFiles, [], []);
+            families.Add(plan);
+            planOfKind[kind] = plan;
+            foreach (var file in csharpFiles.Concat(vbFiles))
             {
-                var vbOnly = new FamilyPlan(kind, moniker, [], vbFiles, [], []);
-                families.Add(vbOnly);
-                firstPlanOfKind[kind] = vbOnly;
-                foreach (var file in vbFiles)
-                {
-                    homeByFile[file] = vbOnly;
-                }
-
-                continue;
-            }
-
-            for (var groupIndex = 0; groupIndex < groups.Count; groupIndex++)
-            {
-                var group = groups[groupIndex];
-                var plan = new FamilyPlan(kind, moniker, group.Files, groupIndex == 0 ? vbFiles : [], [], [])
-                {
-                    Version = group.Version,
-                    FileBasedOnly = group.AllFileBased
-                };
-                families.Add(plan);
-                if (groupIndex == 0)
-                {
-                    firstPlanOfKind[kind] = plan;
-                }
-
-                foreach (var file in plan.CSharpFiles.Concat(plan.VbFiles))
-                {
-                    homeByFile[file] = plan;
-                }
+                homeByFile[file] = plan;
             }
         }
 
@@ -338,43 +320,28 @@ internal static class SourceFamilies
         // its project declares, not from its representative alone: a library that targets
         // net48 and net8.0 is analyzed with net8.0 and still referenced by a net48 project, and
         // a netstandard library is referenced from every family. A modern project cannot
-        // reference a net4x-only library, so no other cross-family bridging exists. Within a
-        // family every other language version's plan takes the file too (a project may
-        // reference any other of its family, whatever its LangVersion says), re-parsed at that
-        // plan's version. A file-based app or snippet is bridged nowhere, and a plan that holds
-        // only such files takes nothing. Visual Basic has no language version: its files bridge
-        // across families only, into the first plan of the family.
+        // reference a net4x-only library, so no other cross-family bridging exists.
         if (families.Count > 1)
         {
             for (var index = 0; index < sourceFiles.Count; index++)
             {
-                var declared = declaredKindsByFile[index];
-                var home = homeByFile[sourceFiles[index]];
-                var isVisualBasic = versionByFile[index] is null;
-                if (fileBasedByFile[index])
+                if (appByFile[index] is not null)
                 {
                     continue;
                 }
 
+                var declared = declaredKindsByFile[index];
+                var home = homeByFile[sourceFiles[index]];
+                var isVisualBasic = Path.GetExtension(sourceFiles[index]).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase);
                 foreach (var plan in families)
                 {
-                    if (plan == home || plan.FileBasedOnly)
+                    if (ReferenceEquals(plan, home))
                     {
                         continue;
                     }
 
-                    var sameFamily = plan.Kind == home.Kind;
-                    if (isVisualBasic)
-                    {
-                        if (sameFamily || !ReferenceEquals(firstPlanOfKind[plan.Kind], plan))
-                        {
-                            continue;
-                        }
-                    }
-
-                    if (!sameFamily
-                        && (!(declared.Contains(plan.Kind) || declared.Contains(FamilyKind.NetStandard))
-                            || (plan.Kind == FamilyKind.NetFramework && noNetFrameworkByFile[index])))
+                    if (!(declared.Contains(plan.Kind) || declared.Contains(FamilyKind.NetStandard))
+                        || (plan.Kind == FamilyKind.NetFramework && noNetFrameworkByFile[index]))
                     {
                         continue;
                     }
@@ -384,8 +351,57 @@ internal static class SourceFamilies
             }
         }
 
+        // The file-based apps and loose snippets: one plan of their own in the modern family,
+        // against the modern base of the target their virtual projects build for. What an app
+        // names with #:project is bridged into it, and only that.
+        var appIndexes = Enumerable.Range(0, sourceFiles.Count).Where(index => appByFile[index] is not null).ToList();
+        if (appIndexes.Count > 0)
+        {
+            var appTargets = new List<string>();
+            var referencedDirectories = new HashSet<string>(SafeFileRead.PathComparer);
+            foreach (var index in appIndexes)
+            {
+                var app = appByFile[index]!;
+                appTargets.Add(FrameworkReferences.ClassifyTargetForPartition(app.TargetFramework) == FrameworkReferences.ReferencePackTargetFamily.ModernNet
+                    ? app.TargetFramework
+                    : string.Create(CultureInfo.InvariantCulture, $"net{FrameworkPreprocessorDefines.LatestModernNetMajor}.0"));
+                referencedDirectories.UnionWith(app.ProjectDirectories);
+            }
+
+            var appPlan = new FamilyPlan(
+                FamilyKind.ModernNet,
+                FrameworkPreprocessorDefines.TrySelectRepresentative(appTargets, out var appRepresentative) ? appRepresentative : appTargets[0],
+                appIndexes.Select(index => sourceFiles[index]).ToList(),
+                [],
+                [],
+                [])
+            {
+                IsFileBasedApps = true
+            };
+            if (referencedDirectories.Count > 0)
+            {
+                for (var index = 0; index < sourceFiles.Count; index++)
+                {
+                    if (appByFile[index] is null && declaredKindsByFile[index] is not null
+                        && !Path.GetExtension(sourceFiles[index]).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase)
+                        && projectDirectoryByFile[index] is { } projectDirectory && referencedDirectories.Contains(projectDirectory))
+                    {
+                        appPlan.BridgeCSharpFiles.Add(sourceFiles[index]);
+                    }
+                }
+            }
+
+            families.Add(appPlan);
+            foreach (var index in appIndexes)
+            {
+                homeByFile[sourceFiles[index]] = appPlan;
+            }
+        }
+
+        AssignVersions(root, sourceFiles, families, ownVersionByFile, ownerNameByFile, diagnostics);
+
         var isSingleFamily = families.Count <= 1
-            && (families.Count == 0 || (families[0].Kind == rootKind && OrdinalEquals(families[0].Moniker, hasRootRepresentative ? rootRepresentative : null)));
+            && (families.Count == 0 || (!families[0].IsFileBasedApps && families[0].Kind == rootKind && OrdinalEquals(families[0].Moniker, hasRootRepresentative ? rootRepresentative : null)));
         if (!isSingleFamily)
         {
             diagnostics.Add(Describe(root, families, rootRepresentative));
@@ -404,134 +420,190 @@ internal static class SourceFamilies
     }
 
     /// <summary>
-    ///     The syntax trees of each plan's C# compilation (issue #149). A plan's own files
-    ///     contribute the trees they were parsed into, at the version the plan compiles at by
-    ///     construction; a bridged file contributes the same text parsed again at the plan's
-    ///     version, because one compilation holds one language version. Re-parses and the
-    ///     implicit-usings tree at each version are made once and shared by every plan of that
-    ///     version. The order is the one a plan always had: the implicit-usings tree, the plan's
-    ///     files, then its bridge files.
+    ///     Sets each plan's language version (issue #149): the highest of the own versions of the
+    ///     files it analyzes and of the files bridged into it, so no tree parses below its own
+    ///     project's version. A plan whose C# files belong to no project follows the tree's
+    ///     representative. A plan whose projects build lower than its version gets the note that
+    ///     names them.
     /// </summary>
-    internal sealed class PlanTrees(IReadOnlyDictionary<string, CSharpSyntaxTree> keptByPath, CSharpSyntaxTree? implicitUsingsTree)
+    private static void AssignVersions(
+        string? root,
+        IReadOnlyList<string> sourceFiles,
+        List<FamilyPlan> families,
+        LanguageVersionDetection.LanguageVersionChoice?[] ownVersionByFile,
+        string?[] ownerNameByFile,
+        List<string> diagnostics)
+    {
+        var indexByFile = new Dictionary<string, int>(SafeFileRead.PathComparer);
+        for (var index = 0; index < sourceFiles.Count; index++)
+        {
+            indexByFile.TryAdd(sourceFiles[index], index);
+        }
+
+        foreach (var plan in families)
+        {
+            var csharp = plan.CSharpFiles.Concat(plan.BridgeCSharpFiles).ToList();
+            if (csharp.Count == 0)
+            {
+                continue;
+            }
+
+            LanguageVersionDetection.LanguageVersionChoice? best = null;
+            foreach (var file in csharp)
+            {
+                if (ownVersionByFile[indexByFile[file]] is { } own && (best is null || own.CompareTo(best.Value) > 0))
+                {
+                    best = own;
+                }
+            }
+
+            plan.Version = best ?? LanguageVersionDetection.ForRoot(root).Choice;
+            var lower = new SortedDictionary<string, LanguageVersionDetection.LanguageVersionChoice>(StringComparer.Ordinal);
+            foreach (var file in csharp)
+            {
+                var index = indexByFile[file];
+                if (ownVersionByFile[index] is { } own && own.CompareTo(plan.Version.Value) < 0 && ownerNameByFile[index] is { } name)
+                {
+                    lower[name] = own;
+                }
+            }
+
+            plan.LowerProjects = lower.Select(entry => (entry.Key, entry.Value)).ToList();
+        }
+
+        foreach (var plan in families.Where(plan => plan.LowerProjects.Count > 0))
+        {
+            var shown = plan.LowerProjects.Take(5).Select(project => $"{project.Name} ({project.Version.DisplayName})");
+            var more = plan.LowerProjects.Count > 5 ? ", ..." : string.Empty;
+            var label = plan.IsFileBasedApps ? "the plan of the file-based apps" : $"the '{plan.Moniker ?? "<none>"}' family";
+            diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"In {label} every tree parses at {plan.Version!.Value.DisplayName}, the highest C# language version of the projects it analyzes or binds against, because Roslyn rejects one compilation whose syntax trees carry different language versions. The projects that build at a lower version parse at {plan.Version.Value.DisplayName} too, so a construct that binds differently under the newer version binds the newer way in them: {string.Join(", ", shown)}{more}."));
+        }
+    }
+
+    /// <summary>
+    ///     The syntax trees of each plan's C# compilation (issue #149). A plan's own files
+    ///     contribute the trees they were parsed into, at the plan's version by construction. A
+    ///     bridged file contributes its home tree when that parsed at the plan's version, else
+    ///     its text parsed again at the plan's version, which is never lower than the version
+    ///     of the file's own project. The re-parses of one plan run on the worker team and land
+    ///     by index, so the tree order stays the one a plan always had: the implicit-usings
+    ///     tree, the plan's files, then its bridge files. A re-parse is made once and shared
+    ///     by every plan of that version.
+    /// </summary>
+    internal sealed class CompilationTrees(IReadOnlyDictionary<string, CSharpSyntaxTree> keptByPath, CSharpSyntaxTree? implicitUsingsTree)
     {
         private readonly Dictionary<(string Path, LanguageVersion Version), CSharpSyntaxTree> _bridged = new();
-        private readonly Dictionary<LanguageVersion, CSharpSyntaxTree> _implicitAt = new();
 
         /// <summary>The trees of <paramref name="plan" />'s compilation: implicit usings, its own files, then its bridge files, each at the plan's version.</summary>
         public List<CSharpSyntaxTree> For(FamilyPlan plan)
         {
-            var own = new List<CSharpSyntaxTree>();
-            foreach (var file in plan.CSharpFiles)
+            var home = new List<CSharpSyntaxTree>();
+            foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
             {
                 if (keptByPath.TryGetValue(file, out var tree))
                 {
-                    own.Add(tree);
+                    home.Add(tree);
                 }
             }
 
-            var bridge = new List<CSharpSyntaxTree>();
-            foreach (var file in plan.BridgeCSharpFiles)
+            var trees = new List<CSharpSyntaxTree>(home.Count + 1);
+            if (plan.Version is not { } choice)
             {
-                if (keptByPath.TryGetValue(file, out var tree))
-                {
-                    bridge.Add(tree);
-                }
+                // No C# of its own and nothing bridged: the trees (none) need no version.
+                return trees;
             }
 
-            // A plan with no C# of its own (Visual Basic only) compiles its bridged trees at
-            // the highest version among them.
-            LanguageVersion? target = plan.Version?.Version;
-            if (target is null && bridge.Count > 0)
-            {
-                target = bridge.Max(tree => ((CSharpParseOptions)tree.Options).SpecifiedLanguageVersion);
-            }
-
-            var trees = new List<CSharpSyntaxTree>(own.Count + bridge.Count + 1);
+            var version = choice.Version;
             if (implicitUsingsTree is not null)
             {
-                trees.Add(target is { } version ? ImplicitAt(version) : implicitUsingsTree);
+                trees.Add(CSharpSourceParser.AtLanguageVersion(implicitUsingsTree, version));
             }
 
-            trees.AddRange(own);
-            foreach (var tree in bridge)
+            var parsed = new CSharpSyntaxTree?[home.Count];
+            var pending = new List<int>();
+            for (var index = 0; index < home.Count; index++)
             {
-                trees.Add(target is { } version ? BridgedAt(tree, version) : tree);
+                if (((CSharpParseOptions)home[index].Options).SpecifiedLanguageVersion == version)
+                {
+                    parsed[index] = home[index];
+                }
+                else if (_bridged.TryGetValue((home[index].FilePath, version), out var again))
+                {
+                    parsed[index] = again;
+                }
+                else
+                {
+                    pending.Add(index);
+                }
             }
 
+            if (pending.Count > 0)
+            {
+                DedicatedStack.ForEach("Dosai bridge reparse", Math.Max(1, Dosai.MaxSymbolAnalysisWorkers), pending.Count,
+                    item => parsed[pending[item]] = CSharpSourceParser.AtLanguageVersion(home[pending[item]], version));
+                foreach (var index in pending)
+                {
+                    _bridged[(home[index].FilePath, version)] = parsed[index]!;
+                }
+            }
+
+            trees.AddRange(parsed!);
             return trees;
-        }
-
-        private CSharpSyntaxTree ImplicitAt(LanguageVersion version)
-        {
-            if (!_implicitAt.TryGetValue(version, out var tree))
-            {
-                _implicitAt[version] = tree = CSharpSourceParser.AtLanguageVersion(implicitUsingsTree!, version);
-            }
-
-            return tree;
-        }
-
-        private CSharpSyntaxTree BridgedAt(CSharpSyntaxTree tree, LanguageVersion version)
-        {
-            if (((CSharpParseOptions)tree.Options).SpecifiedLanguageVersion == version)
-            {
-                return tree;
-            }
-
-            if (!_bridged.TryGetValue((tree.FilePath, version), out var parsed))
-            {
-                _bridged[(tree.FilePath, version)] = parsed = CSharpSourceParser.AtLanguageVersion(tree, version);
-            }
-
-            return parsed;
         }
     }
 
     private static bool OrdinalEquals(string? left, string? right) => (left is null && right is null) || string.Equals(left, right, StringComparison.Ordinal);
 
     /// <summary>
-    ///     The mixed-tree note: which families the tree holds, how many files each analyzes, and
-    ///     which families a library's files also compile into so calls into them bind.
+    ///     The mixed-tree note: which plans the tree holds, how many files each analyzes and at
+    ///     which C# language version, and which plans a library's files also compile into so
+    ///     calls into them bind.
     /// </summary>
-    private static string Describe(string? root, IReadOnlyList<FamilyPlan> families, string? rootRepresentative)
+    private static string Describe(string? root, IReadOnlyList<FamilyPlan> plans, string? rootRepresentative)
     {
-        // A family with several plans names each plan's language version; a family with one
-        // keeps the label it always had.
-        var versioned = families.GroupBy(family => family.Kind).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
-        var parts = families.Select(family =>
+        var projectPlans = plans.Where(plan => !plan.IsFileBasedApps).ToList();
+        var appPlan = plans.FirstOrDefault(plan => plan.IsFileBasedApps);
+
+        // Each plan is labelled with its own moniker and version.
+        string Label(FamilyPlan plan)
         {
-            var version = versioned.Contains(family.Kind) && family.Version is { } choice ? $", {choice.DisplayName}" : string.Empty;
-            return family.Kind switch
-            {
-                FamilyKind.ModernNet => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), modern .NET packs{version})",
-                FamilyKind.NetFramework => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), {BaseLabel(root, family, ".NET Framework reference assemblies")}{version})",
-                FamilyKind.NetStandard => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), {BaseLabel(root, family, "netstandard reference assemblies")}{version})",
-                _ => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), Dosai's own runtime: the target has no reference pack{version})"
-            };
-        }).ToList();
-        var bridgeReceivers = families.Where(family => family.BridgeCount > 0)
-            .Select(family => versioned.Contains(family.Kind) && family.Version is { } choice
-                ? $"'{family.Moniker ?? "<none>"}' {choice.DisplayName} ({family.BridgeCount} file(s))"
-                : $"'{family.Moniker ?? "<none>"}' ({family.BridgeCount} file(s))").ToList();
+            var version = plan.Version is { } choice ? $", {choice.DisplayName}" : string.Empty;
+            var moniker = plan.Moniker ?? "<none>";
+            var count = plan.FileCount.ToString(CultureInfo.InvariantCulture);
+            return plan.IsFileBasedApps
+                ? $"file-based apps '{moniker}' ({count} file(s), modern .NET packs{version})"
+                : plan.Kind switch
+                {
+                    FamilyKind.ModernNet => $"'{moniker}' ({count} file(s), modern .NET packs{version})",
+                    FamilyKind.NetFramework => $"'{moniker}' ({count} file(s), {BaseLabel(root, plan, ".NET Framework reference assemblies")}{version})",
+                    FamilyKind.NetStandard => $"'{moniker}' ({count} file(s), {BaseLabel(root, plan, "netstandard reference assemblies")}{version})",
+                    _ => $"'{moniker}' ({count} file(s), Dosai's own runtime: the target has no reference pack{version})"
+                };
+        }
+
+        var parts = plans.Select(Label).ToList();
+        var bridgeReceivers = projectPlans.Where(plan => plan.BridgeCount > 0)
+            .Select(plan => $"'{plan.Moniker ?? "<none>"}' ({plan.BridgeCount.ToString(CultureInfo.InvariantCulture)} file(s))").ToList();
         var bridgeNote = bridgeReceivers.Count == 0
             ? string.Empty
             : $" Files of libraries that several families reference (netstandard projects, and projects that declare targets of more than one family) are analyzed in their own family and also compile into {string.Join(", ", bridgeReceivers)} so calls into them bind; a call whose signature needs a package no restore output supplies stays unresolved there, so restore the projects for the most accurate binding.";
-        if (versioned.Count > 0 && bridgeReceivers.Count > 0)
+        if (appPlan is { BridgeCount: > 0 })
         {
-            bridgeNote += " A family's files also compile into its plans of other C# language versions, parsed again at that version and bound only.";
+            bridgeNote += string.Create(CultureInfo.InvariantCulture, $" The projects the file-based apps name with #:project ({appPlan.BridgeCount} file(s)) also compile into the apps' plan so calls into them bind.");
         }
 
-        if (families.Select(family => family.Kind).Distinct().Count() == 1 && families.Count > 1)
+        if (projectPlans.Count <= 1 && appPlan is not null)
         {
             return string.Create(CultureInfo.InvariantCulture,
-                $"Projects under the tree build at several C# language versions; source analysis compiles each version on its own, against the same base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
+                $"File-based apps and loose top-level-statements snippets build on their own, against the modern .NET packs of their own target, apart from the projects; source analysis compiles them separately: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
         }
 
-        return families.Count == 1
+        return plans.Count == 1
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The tree's representative target is '{rootRepresentative ?? "<none>"}', but its projects compile with the {parts[0]}. (Metadata.ProjectGuardTargetFrameworks lists every project's target.)")
             : string.Create(CultureInfo.InvariantCulture,
-            $"Projects under the tree build for several target families; source analysis compiles each against its own base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
+                $"Projects under the tree build for several target families; source analysis compiles each against its own base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
     }
 
     /// <summary>The base the family's compilation actually binds, as its reference resolution reports it (a stand-in is named as one).</summary>

@@ -9,10 +9,12 @@ namespace Depscan.Tests;
 ///     net8.0 project parsed at C# 14 bound <c>names.Reverse()</c> on an array to the span
 ///     extension (returning void, which also lost the <c>ToArray</c> chained on it and the calls
 ///     inside the loop over it) and read a <c>field</c> identifier in a property accessor as the
-///     synthesized backing field. The tree now parses at the version its projects build with:
-///     the project's <c>&lt;LangVersion&gt;</c>, else the target framework's documented default,
-///     and a tree of disagreeing projects compiles each version on its own because one compilation
-///     holds one language version. Fixtures are temporary directories.
+///     synthesized backing field. A project now parses at the version it builds with: its
+///     <c>&lt;LangVersion&gt;</c>, else the target framework's documented default. One compilation
+///     holds one language version, so each reference-pack family parses at the highest version
+///     over the projects it analyzes and the projects bridged into it, never below a project's own
+///     version (a lower parse changes the shape of the tree), and file-based apps compile on their
+///     own. Fixtures are temporary directories.
 /// </summary>
 public class Issue149LanguageVersionTests
 {
@@ -159,22 +161,24 @@ namespace Repro
     }
 
     [Fact]
-    public void GetMethods_MixedProjects_EachParsesAtItsOwnVersionAndNamesTheDifference()
+    public void GetMethods_MixedProjects_ParseAtTheHighestVersionAndNameTheLowerProject()
     {
         using var fixture = new TempDir();
         WriteMixedTree(fixture.Path);
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("build at different C# versions", StringComparison.Ordinal) && diagnostic.Contains("C# 14", StringComparison.Ordinal) && diagnostic.Contains("C# 12", StringComparison.Ordinal));
-        // The net8.0 project's accessor reads a field named `field` (C# 12), as its build does:
-        // both GetValue calls have rows, which a tree parsed at the highest version (C# 14)
-        // lost for the getter's.
-        Assert.Equal(2, slice.MethodCalls!.Count(call => call.FileName == "Holder.cs" && call.TargetId!.Contains("FieldInfo.GetValue", StringComparison.Ordinal)));
-        // The net10.0 project's `field` keyword is the backing field (C# 14): `field.Trim()`
-        // is a string call, which a C# 12 parse would leave unbound.
+        // The modern family holds a C# 12 and a C# 14 project and parses at C# 14: the net10.0
+        // project's `field` keyword is the backing field, so `field.Trim()` is a string call.
         Assert.Contains(slice.MethodCalls!, call => call.FileName == "Named.cs" && call.TargetId!.Contains(".Trim(", StringComparison.Ordinal));
         Assert.DoesNotContain(slice.Methods!, method => method.ClassName == "<invalid-global-code>");
+        // The note says which version the family parses at and which project builds lower, so
+        // the reader knows the net8.0 project's own semantics (its `field` identifier) are not
+        // the ones analyzed.
+        var note = Assert.Single(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("every tree parses at C# 14", StringComparison.Ordinal));
+        Assert.Contains("'net10.0' family every tree parses at C# 14", note, StringComparison.Ordinal);
+        Assert.Contains("Old/Old.csproj (C# 12)", note.Replace('\\', '/'), StringComparison.Ordinal);
+        Assert.DoesNotContain("Modern/Modern.csproj", note.Replace('\\', '/'), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -185,9 +189,8 @@ namespace Repro
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // The net10.0 project calls a class of the net8.0 project: that file is compiled into
-        // the net10.0 compilation too (parsed again at C# 14, bound only), so the call resolves
-        // to the source member and the callee's own rows are not listed twice.
+        // The net10.0 project calls a class of the net8.0 project, which shares its compilation,
+        // so the call resolves to the source member and the callee's own rows are listed once.
         Assert.Contains(slice.MethodCalls!, call => call.FileName == "Caller.cs" && call.TargetId!.Contains("Greeter.Hello", StringComparison.Ordinal));
         Assert.Single(slice.Methods!, method => method.ClassName == "Greeter" && method.Name == "Hello");
         Assert.Single(slice.Methods!, method => method.ClassName == "Holder" && method.Name == "Read");
@@ -218,7 +221,7 @@ namespace Repro
     }
 
     [Fact]
-    public void DataFlowsAndCrypto_MixedProjects_CompileEachVersionOnItsOwn()
+    public void DataFlowsAndCrypto_MixedProjects_ParseTheFamilyAtTheHighestVersion()
     {
         using var fixture = new TempDir();
         WriteMixedTree(fixture.Path);
@@ -226,8 +229,8 @@ namespace Repro
         var flows = DataFlowAnalyzer.Analyze(fixture.Path);
         var crypto = CryptoAnalyzer.Analyze(fixture.Path);
 
-        Assert.Contains(flows.Diagnostics, diagnostic => diagnostic.Contains("several C# language versions", StringComparison.Ordinal));
-        Assert.Contains(crypto.Diagnostics, diagnostic => diagnostic.Contains("several C# language versions", StringComparison.Ordinal));
+        Assert.Contains(flows.Diagnostics, diagnostic => diagnostic.Contains("every tree parses at C# 14", StringComparison.Ordinal));
+        Assert.Contains(crypto.Diagnostics, diagnostic => diagnostic.Contains("every tree parses at C# 14", StringComparison.Ordinal));
         Assert.DoesNotContain(flows.Diagnostics, diagnostic => diagnostic.Contains("Inconsistent language versions", StringComparison.Ordinal));
     }
 
@@ -260,8 +263,8 @@ namespace Repro
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // The call site sits in the net8.0 project; its implementer in the net10.0 project, whose
-        // compilation holds a C# 14 copy of the interface's file.
+        // The call site sits in the net8.0 project and its implementer in the net10.0 project:
+        // one compilation at C# 14 holds both.
         Assert.Contains(slice.CallGraph?.Edges ?? [], edge => edge.SourceId!.Contains("RunAll", StringComparison.Ordinal)
             && edge.EvidenceKind == AnalysisEvidenceKind.SourceRoslynVirtualCandidate
             && edge.TargetId!.Contains("AppPlugin.Run", StringComparison.Ordinal));
@@ -510,28 +513,179 @@ namespace Legacy
     }
 
     [Fact]
-    public void GetMethods_ProjectsAtTheSameVersion_GiveNoDisagreementNote()
+    public void GetMethods_ProjectsAtTheSameVersion_GiveNoVersionNote()
     {
         using var fixture = new TempDir();
         Write(System.IO.Path.Combine(fixture.Path, "AWin"), "AWin.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "AWin"), "A.cs", "namespace A { public class C { public int M() => 1; } }\n");
         Write(System.IO.Path.Combine(fixture.Path, "BCore"), "BCore.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
         Write(System.IO.Path.Combine(fixture.Path, "BCore"), "B.cs", "namespace B { public class C { public int M() => 1; } }\n");
 
-        var notes = LanguageVersionDetection.ForRoot(fixture.Path).Notes;
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        Assert.DoesNotContain(notes, note => note.Contains("different C# versions", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("every tree parses at", StringComparison.Ordinal));
+        Assert.DoesNotContain(LanguageVersionDetection.ForRoot(fixture.Path).Notes, note => note.Contains("different C# versions", StringComparison.Ordinal));
     }
 
     [Fact]
     public void GetMethods_MixedVersions_NoteExplainsTheRoslynLimit()
     {
         using var fixture = new TempDir();
-        Write(System.IO.Path.Combine(fixture.Path, "A"), "A.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
-        Write(System.IO.Path.Combine(fixture.Path, "B"), "B.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+        WriteMixedTree(fixture.Path);
 
-        var notes = LanguageVersionDetection.ForRoot(fixture.Path).Notes;
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        Assert.Contains(notes, note => note.Contains("Roslyn rejects a compilation whose syntax trees carry different language versions", StringComparison.Ordinal));
+        Assert.Contains(slice.Diagnostics ?? [], note => note.Contains("Roslyn rejects one compilation whose syntax trees carry different language versions", StringComparison.Ordinal));
+    }
+
+    private static List<MethodCalls> CallsOf(MethodsSlice slice, string fileName) =>
+        slice.MethodCalls!.Where(call => call.FileName == fileName).ToList();
+
+    [Fact]
+    public void GetMethods_RecordsOfAHigherVersionLibraryBridgedIntoANet48App_BindAndKeepTheirNamespace()
+    {
+        // The netstandard2.0 library builds at C# 14 (latest) and holds a record. The net48
+        // family (C# 7.3) takes the library's files as bridges, so it parses at C# 14: parsed at
+        // 7.3 `record` is an identifier, the declaration changes shape, and the calls into the
+        // library lose their ids.
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework><LangVersion>latest</LangVersion></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Person.cs", "namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }\n\nnamespace Lib\n{\n    public record Person(string Name)\n    {\n        public string Greet() => \"hi \" + Name;\n    }\n\n    public static class Tools\n    {\n        public static string Plain(string s) => s.Trim();\n    }\n}\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Old"), "Old.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net48</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"..\\Lib\\Lib.csproj\" /></ItemGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Old"), "Program.cs", "using System;\nusing Lib;\n\nnamespace Old\n{\n    public static class Program\n    {\n        public static void Main()\n        {\n            var p = new Person(\"a\");\n            Console.WriteLine(p.Greet());\n            Console.WriteLine(Tools.Plain(\" x \"));\n        }\n    }\n}\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var calls = CallsOf(slice, "Program.cs");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Person..ctor(string)");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Person.Greet():string");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Tools.Plain(string):string");
+        Assert.Equal(2, calls.Count(call => call.TargetId!.Contains("Console.WriteLine", StringComparison.Ordinal)));
+        Assert.DoesNotContain(calls, call => call.TargetId!.StartsWith("Unresolved", StringComparison.Ordinal));
+        Assert.Contains(slice.Methods!, method => method.ClassName == "Tools" && method.Name == "Plain");
+        // Every edge ends on a node: the ids name the library's own nodes.
+        var nodes = slice.CallGraph!.Nodes!.Select(node => node.Id).ToHashSet();
+        Assert.All(slice.CallGraph.Edges!, edge => Assert.Contains(edge.TargetId, nodes));
+        Assert.Contains(slice.Diagnostics ?? [], note => note.Contains("'net48' family every tree parses at C# 14", StringComparison.Ordinal) && note.Replace('\\', '/').Contains("Old/Old.csproj (C# 7.3)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_ExtensionBlocksOfAHigherVersionLibraryUsedByANet8App_BindAndKeepTheirNamespace()
+    {
+        // Lib builds at C# 14 (an `extension(string s)` block and a `field` accessor); the app
+        // is net8.0 and references it. Parsed at C# 12 an extension block is no declaration and
+        // the later declarations leave their namespace.
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks><LangVersion>14</LangVersion></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Ext.cs", "namespace Lib;\n\npublic static class StringExt\n{\n    extension(string s)\n    {\n        public string Shout() => s.ToUpperInvariant();\n    }\n\n    public static string Classic(this string s) => s.Trim();\n}\n\npublic class Box\n{\n    public required string Name { get; init; }\n    public string Label => field ??= Name;\n}\n");
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"..\\Lib\\Lib.csproj\" /></ItemGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", "using Lib;\n\nnamespace App;\n\npublic static class Program\n{\n    public static void Main()\n    {\n        System.Console.WriteLine(\"a\".Shout());\n        System.Console.WriteLine(\"b\".Classic());\n        var box = new Box { Name = \"n\" };\n        System.Console.WriteLine(box.Label);\n    }\n}\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var calls = CallsOf(slice, "Program.cs");
+        Assert.Contains(calls, call => call.LineNumber == 9 && call.TargetId!.StartsWith("Lib.StringExt", StringComparison.Ordinal) && call.TargetId.Contains("Shout", StringComparison.Ordinal));
+        Assert.Contains(calls, call => call.TargetId == "Lib.StringExt.Classic(string):string");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Box..ctor()");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Box.set_Name(string):void");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Box.get_Label():string");
+        var nodes = slice.CallGraph!.Nodes!.Select(node => node.Id).ToHashSet();
+        Assert.All(slice.CallGraph.Edges!, edge => Assert.Contains(edge.TargetId, nodes));
+    }
+
+    [Fact]
+    public void GetMethods_FileBasedAppWithProjectDirective_BindsCallsIntoThatProject()
+    {
+        // The app's own plan takes the project it names with #:project as a bridge and nothing
+        // else, so the call into Lib binds although the app builds at preview and Lib at C# 12.
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Helper.cs", "namespace Lib;\n\npublic static class Helper\n{\n    public static string Normalize(string s) => s.Trim();\n}\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Other"), "Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Other"), "Unrelated.cs", "namespace Other;\n\npublic static class Unrelated\n{\n    public static int One() => 1;\n}\n");
+        Write(fixture.Path, "app.cs", "#!/usr/bin/env dotnet\n#:project Lib/Lib.csproj\nSystem.Console.WriteLine(Lib.Helper.Normalize(\" x \"));\nSystem.Console.WriteLine(Other.Unrelated.One());\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var calls = CallsOf(slice, "app.cs");
+        Assert.Contains(calls, call => call.TargetId == "Lib.Helper.Normalize(string):string");
+        // Only what the app names is bridged: a project it does not reference stays unbound.
+        Assert.DoesNotContain(calls, call => call.TargetId == "Other.Unrelated.One():int");
+        Assert.Single(slice.Methods!, method => method.ClassName == "Helper" && method.Name == "Normalize");
+        Assert.Contains(slice.Diagnostics ?? [], note => note.Contains("#:project", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_VisualBasicBesideAFileBasedApp_StillBindsItsLibrary()
+    {
+        // The app has its own plan and Visual Basic never rides on it: VbApp (net8.0) keeps the
+        // bridge of VbLib (netstandard2.0) in the modern family's compilation.
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "VbLib"), "VbLib.vbproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "VbLib"), "Helper.vb", "Namespace VbLib\n    Public Module Helper\n        Public Function Normalize(s As String) As String\n            Return s.Trim()\n        End Function\n    End Module\nEnd Namespace\n");
+        Write(System.IO.Path.Combine(fixture.Path, "VbApp"), "VbApp.vbproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"..\\VbLib\\VbLib.vbproj\" /></ItemGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "VbApp"), "Program.vb", "Namespace VbApp\n    Module Program\n        Sub Main()\n            Console.WriteLine(VbLib.Helper.Normalize(\" x \"))\n        End Sub\n    End Module\nEnd Namespace\n");
+        Write(System.IO.Path.Combine(fixture.Path, "CsTool"), "CsTool.csproj", Net48Project);
+        Write(System.IO.Path.Combine(fixture.Path, "CsTool"), "T.cs", "namespace CsTool\n{\n public static class T { public static void M() { System.Console.WriteLine(\"t\"); } }\n}\n");
+        Write(System.IO.Path.Combine(fixture.Path, "tools"), "build.cs", "#!/usr/bin/env dotnet\nSystem.Console.WriteLine(\"build\");\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Contains(slice.MethodCalls!, call => call.FileName == "Program.vb" && call.TargetId == "VbLib.Helper.Normalize(String):String");
+        Assert.Contains(slice.MethodCalls!, call => call.FileName == "build.cs" && call.TargetId!.Contains("Console.WriteLine", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GetMethods_FileBasedAppBesideNet48Project_BindsTheModernBase()
+    {
+        // The app builds with the SDK's modern target, not the scan root's net48: its calls bind
+        // members only the modern packs have, and its preprocessor symbols are the app's own.
+        using var fixture = new TempDir();
+        var legacy = System.IO.Path.Combine(fixture.Path, "Legacy");
+        Write(legacy, "Legacy.csproj", Net48Project);
+        Write(legacy, "Holder.cs", HolderSource);
+        Write(System.IO.Path.Combine(fixture.Path, "tools"), "report.cs", "#!/usr/bin/env dotnet\nvar n = System.Random.Shared.Next();\nSystem.ArgumentNullException.ThrowIfNull(args);\n#if NET48\nSystem.Console.WriteLine(\"framework\");\n#else\nSystem.Console.WriteLine(\"modern\");\n#endif\n");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var calls = CallsOf(slice, "report.cs");
+        Assert.Contains(calls, call => call.TargetId!.Contains("Random.Next", StringComparison.Ordinal) && !call.TargetId.StartsWith("Unresolved", StringComparison.Ordinal));
+        Assert.Contains(calls, call => call.TargetId!.Contains("ArgumentNullException.ThrowIfNull", StringComparison.Ordinal));
+        Assert.Single(calls, call => call.TargetId!.Contains("Console.WriteLine", StringComparison.Ordinal));
+        // The project beside it keeps its own family and version.
+        Assert.Equal(2, slice.MethodCalls!.Count(call => call.FileName == "Holder.cs" && call.TargetId!.Contains("FieldInfo.GetValue", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void GetMethods_BridgedFamilies_AreByteIdenticalForEveryWorkerCount()
+    {
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework><LangVersion>latest</LangVersion></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Person.cs", "namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }\nnamespace Lib { public record Person(string Name) { public string Greet() => \"hi \" + Name; } }\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Old"), "Old.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net48</TargetFramework></PropertyGroup></Project>\n");
+        for (var index = 0; index < 12; index++)
+        {
+            Write(System.IO.Path.Combine(fixture.Path, "Old"), $"P{index}.cs", $"namespace Old {{ public static class P{index} {{ public static string Run() => new Lib.Person(\"a\").Greet(); }} }}\n");
+        }
+
+        var previous = Depscan.Dosai.MaxSymbolAnalysisWorkers;
+        try
+        {
+            var outputs = new List<string>();
+            foreach (var workers in new[] { 1, 8 })
+            {
+                Depscan.Dosai.MaxSymbolAnalysisWorkers = workers;
+                var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+                outputs.Add(string.Join('\n', slice.MethodCalls!.Select(call => $"{call.FileName}:{call.LineNumber} {call.TargetId}")));
+            }
+
+            Assert.Contains("Lib.Person.Greet():string", outputs[0], StringComparison.Ordinal);
+            Assert.Equal(outputs[0], outputs[1]);
+        }
+        finally
+        {
+            Depscan.Dosai.MaxSymbolAnalysisWorkers = previous;
+        }
     }
 
     [Fact]
