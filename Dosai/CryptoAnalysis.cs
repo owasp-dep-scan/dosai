@@ -318,6 +318,7 @@ public static partial class CryptoAnalyzer
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
+        SafeFileRead.ResetInventory();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -1720,7 +1721,7 @@ public static partial class CryptoAnalyzer
             return extensions.Contains(Path.GetExtension(path)) ? [path] : [];
         }
 
-        return SafeFileRead.EnumerateAllFilesSafe(path)
+        return SafeFileRead.EnumerateTreeFiles(path)
             .Where(file => extensions.Contains(Path.GetExtension(file)))
             .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
             .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
@@ -1757,7 +1758,7 @@ public static partial class CryptoAnalyzer
             // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
             var physicalRoot = SafeFileRead.TryResolvePhysicalPath(root);
-            foreach (var assembly in SafeFileRead.EnumerateAllFilesSafe(root, "*.dll")
+            foreach (var assembly in SafeFileRead.EnumerateTreeFiles(root, "*.dll")
                          .Where(assembly => !PathSegments.IsUnderNodeModules(root, assembly))
                          .Where(assembly => !TreeFrameworks.IsBuiltFromSource(path, assembly)))
             {

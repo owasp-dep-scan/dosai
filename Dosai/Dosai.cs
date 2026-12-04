@@ -586,6 +586,7 @@ public static partial class Dosai
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
+        SafeFileRead.ResetInventory();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         DebugLog.Measure("methods.build-preparation", () => BuildPreparation.Prepare(path, buildPreparation));
         var purlResolver = DebugLog.Measure("methods.package-url-resolver", () => PackageUrlResolver.Create(path));
@@ -1871,7 +1872,7 @@ public static partial class Dosai
                 return frameworks;
             }
 
-            foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+            foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
             {
                 if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
                 {
@@ -5682,7 +5683,7 @@ public static partial class Dosai
             var skippedBuildOutput = 0;
             var excludedBefore = DebugLog.ExcludedTotals;
             var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
-            foreach (var inputFile in SafeFileRead.EnumerateAllFilesSafe(path))
+            foreach (var inputFile in SafeFileRead.EnumerateTreeFiles(path))
             {
                 var extension = Path.GetExtension(inputFile);
                 if (!buckets.TryGetValue(extension, out var bucket))

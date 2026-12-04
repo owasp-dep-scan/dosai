@@ -170,7 +170,7 @@ internal static partial class GlobalUsings
     {
         try
         {
-            var projects = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
+            var projects = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
                 .Where(file => !PathSegments.IsUnderNodeModules(root, file))
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
                 .Order(SafeFileRead.PathComparer)
@@ -383,7 +383,7 @@ internal static partial class GlobalUsings
     {
         var projectDirectories = new HashSet<string>(projects.Select(project => Path.GetDirectoryName(project)!), SafeFileRead.PathComparer);
         var apps = new List<(string File, string Text)>();
-        foreach (var file in SafeFileRead.EnumerateAllFilesSafe(root, "*" + Constants.CSharpSourceExtension).Order(SafeFileRead.PathComparer))
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(root, "*" + Constants.CSharpSourceExtension).Order(SafeFileRead.PathComparer))
         {
             if (PathSegments.IsUnderNodeModules(root, file) || MsBuildImports.IsUnderBuildDirectory(root, file) || IsInsideProject(file) || !SafeFileRead.TryReadAllText(file, out var text))
             {
@@ -711,7 +711,7 @@ internal static partial class GlobalUsings
         var candidates = new List<(string Path, DateTime Written)>();
         try
         {
-            foreach (var generated in SafeFileRead.EnumerateAllFilesSafe(objDirectory, projectName + ".GlobalUsings.g.cs"))
+            foreach (var generated in SafeFileRead.EnumerateTreeFiles(objDirectory, projectName + ".GlobalUsings.g.cs"))
             {
                 // Only the file built for the project's resolved target is authoritative.
                 // The segment test runs relative to the project's obj directory: a scan root

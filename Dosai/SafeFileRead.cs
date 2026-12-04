@@ -605,6 +605,77 @@ internal static partial class SafeFileRead
     }
 
     /// <summary>
+    ///     <see cref="EnumerateAllFilesSafe" /> with the walk remembered for the run: the first
+    ///     caller of a (root, pattern) pair lists the tree, and every later caller of the same
+    ///     pair reads that frozen list. A methods run used to walk the scan root once per reader
+    ///     per pattern - 46 walks of a two-file app whose neighbor is a node_modules of a thousand
+    ///     packages (issue #152) - and every walk paid the full directory listing again. The
+    ///     frozen list is immutable, so callers that held the result of their own
+    ///     <c>ToList()</c> keep working, and callers that iterated lazily now see one
+    ///     materialization instead. The cache lives for the running command: the MCP server
+    ///     clears it between tool calls (<see cref="ResetInventory" />), exactly like the other
+    ///     per-root caches.
+    /// </summary>
+    public static IReadOnlyList<string> EnumerateTreeFiles(string root, string searchPattern = "*.*", Action<string>? reportDiagnostic = null)
+    {
+        string fullRoot;
+        try
+        {
+            fullRoot = Path.GetFullPath(root);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return EnumerateAllFilesSafe(root, searchPattern, reportDiagnostic).ToList();
+        }
+
+        var key = (fullRoot, searchPattern);
+        lock (InventoryLock)
+        {
+            if (InventoryByRootAndPattern.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        // Computed outside the lock, so two commands (or two worker threads) do not serialize
+        // their walks behind one another; a rare duplicate walk inserts the winner and both
+        // callers see the same answer.
+        var walked = EnumerateAllFilesSafe(root, searchPattern, reportDiagnostic).ToList();
+        lock (InventoryLock)
+        {
+            InventoryByRootAndPattern.TryAdd(key, walked);
+            return InventoryByRootAndPattern[key];
+        }
+    }
+
+    private static readonly Lock InventoryLock = new();
+    private static readonly Dictionary<(string Root, string Pattern), IReadOnlyList<string>> InventoryByRootAndPattern = new(new InventoryKeyEqualityComparer());
+
+    /// <summary>Forgets every remembered walk. The MCP server calls it per tool call; a long-lived process must see a tree its user has since changed.</summary>
+    internal static void ResetInventory()
+    {
+        lock (InventoryLock)
+        {
+            InventoryByRootAndPattern.Clear();
+        }
+    }
+
+    /// <summary>The root compares the way the file system decides path equality; the pattern compares ordinally (callers pass literals).</summary>
+    private sealed class InventoryKeyEqualityComparer : IEqualityComparer<(string Root, string Pattern)>
+    {
+        public bool Equals((string Root, string Pattern) left, (string Root, string Pattern) right) =>
+            string.Equals(left.Pattern, right.Pattern, StringComparison.Ordinal) && string.Equals(left.Root, right.Root, PathComparison);
+
+        public int GetHashCode((string Root, string Pattern) key)
+        {
+            unchecked
+            {
+                return (PathComparer.GetHashCode(key.Root) * 397) ^ StringComparer.Ordinal.GetHashCode(key.Pattern);
+            }
+        }
+    }
+
+    /// <summary>
     ///     One directory's files, lazily: the confinement-aware, exclusion-aware,
     ///     name-ordered walk the tree readers share. The root's own files only.
     /// </summary>

@@ -150,7 +150,7 @@ internal static class TargetFrameworkDetection
             return projects;
         }
 
-        var projectDirectories = SafeFileRead.EnumerateAllFilesSafe(root, "*" + projectExtension)
+        var projectDirectories = SafeFileRead.EnumerateTreeFiles(root, "*" + projectExtension)
             .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
             .Select(Path.GetDirectoryName)
             .OfType<string>()
@@ -274,11 +274,11 @@ internal static class TargetFrameworkDetection
         var detected = new List<string>();
         try
         {
-            var projectFiles = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.props"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.targets"));
+            var projectFiles = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.props"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.targets"));
             foreach (var projectFile in projectFiles.Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)))
             {
                 CollectTargetFrameworks(root, Path.GetDirectoryName(projectFile)!, projectFile, detected);
@@ -290,7 +290,7 @@ internal static class TargetFrameworkDetection
             {
                 // A runtimeconfig only exists in build output, so unlike project files it is read
                 // from bin/obj rather than skipped there.
-                foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+                foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
                 {
                     if (TryDetectFromRuntimeConfig(runtimeConfig, out var targetFramework))
                     {

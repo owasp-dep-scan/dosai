@@ -909,7 +909,7 @@ write.table(pd, file = "", sep = "\t", row.names = FALSE, col.names = TRUE, quot
         {
             return extensions.Contains(Path.GetExtension(path)) ? [path] : [];
         }
-        return SafeFileRead.EnumerateAllFilesSafe(path)
+        return SafeFileRead.EnumerateTreeFiles(path)
             .Where(file => extensions.Contains(Path.GetExtension(file)))
             .Where(file => !PathSegments.IsUnderNodeModules(path, file));
     }

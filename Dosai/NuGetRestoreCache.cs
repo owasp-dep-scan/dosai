@@ -153,7 +153,7 @@ public static class NuGetRestoreCache
         var trust = new PackageFolderTrust();
         try
         {
-            foreach (var assetsFile in SafeFileRead.EnumerateAllFilesSafe(root, "project.assets.json"))
+            foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
             {
                 if (assetsFiles >= MaxAssetsFiles || PathSegments.IsUnderNodeModules(root, assetsFile))
                 {

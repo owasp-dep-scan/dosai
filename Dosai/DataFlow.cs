@@ -391,6 +391,7 @@ public static partial class DataFlowAnalyzer
         // root is excluded from executable resolution for this analysis and everything it
         // starts (the probe is memoized once per process, so the first analysis decides).
         using var readFailures = SafeFileRead.BeginReadFailureScope();
+        SafeFileRead.ResetInventory();
         using var executableRoots = SafeProcess.ExcludeFromExecutableResolution(path);
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -1651,7 +1652,7 @@ public static partial class DataFlowAnalyzer
         // subtrees; those are skipped with a console warning and the readable remainder is
         // returned instead of crashing the scan.
         var sourceFiles = new List<string>();
-        foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path))
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(path))
         {
             if (PathSegments.IsUnderNodeModules(path, file))
             {
@@ -1954,7 +1955,7 @@ public static partial class DataFlowAnalyzer
             // refusal names the tree's own path once per distinct file.
             var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
             var physicalRoot = SafeFileRead.TryResolvePhysicalPath(rootDirectory);
-            foreach (var assemblyPath in SafeFileRead.EnumerateAllFilesSafe(rootDirectory, "*.dll", diagnostics.Add).Where(IsManagedAssembly)
+            foreach (var assemblyPath in SafeFileRead.EnumerateTreeFiles(rootDirectory, "*.dll", diagnostics.Add).Where(IsManagedAssembly)
                          .Where(assemblyPath => !PathSegments.IsUnderNodeModules(rootDirectory, assemblyPath))
                          .Where(assemblyPath => !TreeFrameworks.IsBuiltFromSource(path, assemblyPath)))
             {

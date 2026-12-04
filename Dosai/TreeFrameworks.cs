@@ -26,9 +26,9 @@ internal static partial class TreeFrameworks
         var frameworks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var projects = SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
-                .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
+            var projects = SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
+                .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
                 .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file))
                 .Order(SafeFileRead.PathComparer)
                 .ToList();
@@ -74,8 +74,8 @@ internal static partial class TreeFrameworks
                 }
             }
 
-            foreach (var buildFile in SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.props")
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "Directory.Build.targets"))
+            foreach (var buildFile in SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.props")
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "Directory.Build.targets"))
                          .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)).Order(SafeFileRead.PathComparer))
             {
                 // Each build file's own expansion: an import inside one brings its items too.
@@ -174,7 +174,7 @@ internal static partial class TreeFrameworks
         try
         {
             var sourceNames = SourceAssemblyNames(root);
-            foreach (var depsFile in SafeFileRead.EnumerateAllFilesSafe(root, "*.deps.json"))
+            foreach (var depsFile in SafeFileRead.EnumerateTreeFiles(root, "*.deps.json"))
             {
                 // A deps file the tree supplies by hand names whatever it likes as a project,
                 // and a package named that way would lose its purl. Only a build's own deps
@@ -297,9 +297,9 @@ internal static partial class TreeFrameworks
 
         try
         {
-            foreach (var project in SafeFileRead.EnumerateAllFilesSafe(root, "*.csproj")
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.vbproj"))
-                         .Concat(SafeFileRead.EnumerateAllFilesSafe(root, "*.fsproj"))
+            foreach (var project in SafeFileRead.EnumerateTreeFiles(root, "*.csproj")
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.vbproj"))
+                         .Concat(SafeFileRead.EnumerateTreeFiles(root, "*.fsproj"))
                          .Where(file => !MsBuildImports.IsUnderBuildDirectory(root, file)))
             {
                 var name = Path.GetFileNameWithoutExtension(project);
@@ -336,7 +336,7 @@ internal static partial class TreeFrameworks
     private static void CollectFromAssetsFiles(string root, Dictionary<string, string> frameworks)
     {
         // obj/ is excluded from discovery by design, so these files are enumerated explicitly.
-        foreach (var assetsFile in SafeFileRead.EnumerateAllFilesSafe(root, "project.assets.json"))
+        foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
         {
             if (PathSegments.IsUnderNodeModules(root, assetsFile) || !SafeFileRead.TryReadAllText(assetsFile, out var content))
             {
@@ -405,7 +405,7 @@ internal static partial class TreeFrameworks
     /// <summary>A built tree's runtimeconfig names the exact frameworks the app runs on.</summary>
     private static void CollectFromRuntimeConfigs(string root, Dictionary<string, string> frameworks)
     {
-        foreach (var runtimeConfig in SafeFileRead.EnumerateAllFilesSafe(root, "*.runtimeconfig.json"))
+        foreach (var runtimeConfig in SafeFileRead.EnumerateTreeFiles(root, "*.runtimeconfig.json"))
         {
             if (PathSegments.IsUnderNodeModules(root, runtimeConfig) || !SafeFileRead.TryReadAllText(runtimeConfig, out var content))
             {

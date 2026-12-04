@@ -150,6 +150,7 @@ public static class McpServer
         // fresh, exactly as a new CLI process would see it.
         TargetFrameworkDetection.ResetCaches();
         LanguageVersionDetection.ResetCache();
+        SafeFileRead.ResetInventory();
         GlobalUsings.ResetCache();
         MsBuildImports.ResetCache();
         FrameworkReferences.ResetTreeCache();

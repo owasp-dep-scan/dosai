@@ -547,7 +547,7 @@ public sealed partial class PackageUrlResolver
             // order must not decide which one that is. An npm package's deps.json names versions
             // the tree's projects never restore, so its tables never read node_modules (issue
             // #153); a scan root inside node_modules keeps working, like every other reader.
-            return SafeFileRead.EnumerateAllFilesSafe(root, searchPattern)
+            return SafeFileRead.EnumerateTreeFiles(root, searchPattern)
                 .Where(file => !PathSegments.IsUnderNodeModules(root, file))
                 .Order(StringComparer.Ordinal).ToList();
         }

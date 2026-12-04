@@ -133,7 +133,7 @@ internal static class AssemblyScope
         // and the scan continues with the readable remainder.
         var reportedOutside = new HashSet<string>(SafeFileRead.PathComparer);
         var physicalRoot = SafeFileRead.TryResolvePhysicalPath(path);
-        foreach (var file in SafeFileRead.EnumerateAllFilesSafe(path, "*.*", diagnostics))
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(path, "*.*", diagnostics))
         {
             if (PathSegments.IsUnderNodeModules(path, file))
             {
