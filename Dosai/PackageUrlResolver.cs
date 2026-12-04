@@ -644,7 +644,7 @@ public sealed partial class PackageUrlResolver
         {
             boundVersion = TryReadBoundVersion(assembly, out var fromAssembly) ? fromAssembly
                 : TryReadBoundVersion(module, out var fromModule) ? fromModule
-                : _kept?.FrameworkVersion(AssemblyCandidate(assembly).IsEmpty ? AssemblyCandidate(module) : AssemblyCandidate(assembly));
+                : _kept?.FrameworkVersion(AssemblyCandidate(assembly).IsEmpty ? AssemblyCandidate(module) : AssemblyCandidate(assembly), FamilyOf(location));
         }
 
         if (boundToTreeAssembly && (TryResolveRestoredAssembly(project, AssemblyCandidate(assembly), boundVersion, out purl) || TryResolveRestoredAssembly(project, AssemblyCandidate(module), boundVersion, out purl)))
@@ -827,8 +827,54 @@ public sealed partial class PackageUrlResolver
     /// </summary>
     internal void RegisterKeptReferences(IEnumerable<CompilationReferenceSet> sets) => Register(KeptReferences.From(sets));
 
+    /// <summary>Records one target family's references (its plan's moniker), so a record of that family's files is judged against them alone.</summary>
+    internal void RegisterKeptReferences(CompilationReferenceSet set, string? family) => Register(KeptReferences.From([(family, set)]));
+
     /// <summary>Records a registry built elsewhere (the <c>methods</c> source stage builds one for its enrichment).</summary>
     internal void RegisterKeptReferences(KeptReferences kept) => Register(kept);
+
+    private Dictionary<string, string>? _familyByFile;
+
+    /// <summary>
+    ///     Records which family (the plan's moniker) each source file compiles in, by full path.
+    ///     Called once before any record resolves; the kept-reference checks then judge a record
+    ///     against its own family's references.
+    /// </summary>
+    internal void RegisterFamilyHomes(IEnumerable<KeyValuePair<string, string?>> homes)
+    {
+        var map = new Dictionary<string, string>(SafeFileRead.PathComparer);
+        foreach (var (file, family) in homes)
+        {
+            if (family is not null)
+            {
+                map[file] = family;
+            }
+        }
+
+        lock (this)
+        {
+            _familyByFile = map.Count == 0 ? null : map;
+        }
+    }
+
+    /// <summary>The family a record's file compiles in; null when the tree has one family or the file is not a source file of the plan.</summary>
+    private string? FamilyOf(string? location)
+    {
+        if (_familyByFile is not { } map || string.IsNullOrEmpty(location))
+        {
+            return null;
+        }
+
+        try
+        {
+            var full = Path.IsPathFullyQualified(location) ? location : Path.Combine(_root, location);
+            return map.TryGetValue(full, out var family) || map.TryGetValue(Path.GetFullPath(full), out family) ? family : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Records tree files by simple name and path, each with the version its file holds (a test hook; see <see cref="RegisterKeptReferences" />).</summary>
     internal void RegisterTreeBindings(IEnumerable<(string Name, string Path)> bindings) => Register(KeptReferences.FromTreeFiles(bindings));
@@ -848,7 +894,7 @@ public sealed partial class PackageUrlResolver
     ///     when no compilation registered its references (an assembly-only run) or the record
     ///     names no assembly.
     /// </summary>
-    internal bool IsFrameworkBound(string? assembly, string? module) => _kept?.IsFrameworkBound(assembly, module) ?? false;
+    internal bool IsFrameworkBound(string? assembly, string? module, string? location = null) => _kept?.IsFrameworkBound(assembly, module, FamilyOf(location)) ?? false;
 
     /// <summary>
     ///     Whether an IL callee bound the framework's copy of its assembly because no tree copy
@@ -989,6 +1035,8 @@ public sealed partial class PackageUrlResolver
                     continue;
                 }
 
+                var sharedFrameworks = SharedFrameworksOf(document.RootElement, target.Name);
+
                 foreach (var library in target.Value.EnumerateObject())
                 {
                     if (!packagePurls.TryGetValue(library.Name, out var purl))
@@ -997,8 +1045,8 @@ public sealed partial class PackageUrlResolver
                     }
 
                     libraryPaths.TryGetValue(library.Name, out var relativePath);
-                    AddAssets(tables, library.Value, "compile", purl, relativePath, packageFolders, target.Name);
-                    AddAssets(tables, library.Value, "runtime", purl, relativePath, packageFolders, target.Name);
+                    AddAssets(tables, library.Value, "compile", purl, relativePath, packageFolders, target.Name, sharedFrameworks);
+                    AddAssets(tables, library.Value, "runtime", purl, relativePath, packageFolders, target.Name, sharedFrameworks);
                 }
             }
         }
@@ -1424,7 +1472,7 @@ public sealed partial class PackageUrlResolver
         return null;
     }
 
-    private void AddAssets(PackageTables tables, JsonElement libraryElement, string propertyName, string purl, string? libraryPath, IReadOnlyList<string>? packageFolders, string targetName)
+    private void AddAssets(PackageTables tables, JsonElement libraryElement, string propertyName, string purl, string? libraryPath, IReadOnlyList<string>? packageFolders, string targetName, IReadOnlyCollection<string>? sharedFrameworks = null)
     {
         if (!libraryElement.TryGetProperty(propertyName, out var assets) || assets.ValueKind != JsonValueKind.Object)
         {
@@ -1443,7 +1491,7 @@ public sealed partial class PackageUrlResolver
             var assemblyName = WithoutAssemblyExtension(fileName).ToString();
             if (!string.IsNullOrWhiteSpace(assemblyName))
             {
-                var version = AssetVersionOf(asset, libraryPath, packageFolders, purl, targetName);
+                var version = AssetVersionOf(asset, libraryPath, packageFolders, purl, targetName, sharedFrameworks);
                 _tree.AddAssembly(assemblyName, purl, version);
                 tables.AddAssembly(assemblyName, purl, version);
             }
@@ -1463,7 +1511,7 @@ public sealed partial class PackageUrlResolver
     ///     which keeps the asset as the evidence. The answer then never depends on the cache of
     ///     the machine that scans.
     /// </summary>
-    private Lazy<Version?> AssetVersionOf(JsonProperty asset, string? libraryPath, IReadOnlyList<string>? packageFolders, string purl, string targetName)
+    private Lazy<Version?> AssetVersionOf(JsonProperty asset, string? libraryPath, IReadOnlyList<string>? packageFolders, string purl, string targetName, IReadOnlyCollection<string>? sharedFrameworks)
     {
         if (asset.Value.ValueKind == JsonValueKind.Object && asset.Value.TryGetProperty("assemblyVersion", out var declared) && declared.ValueKind == JsonValueKind.String
             && Version.TryParse(declared.GetString(), out var declaredVersion))
@@ -1481,12 +1529,44 @@ public sealed partial class PackageUrlResolver
                 return read;
             }
 
-            return SupersededByFramework(purl, targetName) ? new Version(0, 0, 0, 0) : null;
+            return SupersededByFramework(purl, targetName, sharedFrameworks) ? new Version(0, 0, 0, 0) : null;
         }, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
+    /// <summary>
+    ///     The shared frameworks a restored project uses for one target: the names under
+    ///     <c>project.frameworks.&lt;tfm&gt;.frameworkReferences</c> (restore writes the SDK's
+    ///     implied ones too, Microsoft.AspNetCore.App for a Web project). Null when the file names none.
+    /// </summary>
+    private static List<string>? SharedFrameworksOf(JsonElement root, string targetName)
+    {
+        var slash = targetName.IndexOf('/', StringComparison.Ordinal);
+        var key = slash >= 0 ? targetName[..slash] : targetName;
+        if (!root.TryGetProperty("project", out var project) || project.ValueKind != JsonValueKind.Object
+            || !project.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (var framework in frameworks.EnumerateObject())
+        {
+            if (!string.Equals(framework.Name, key, StringComparison.OrdinalIgnoreCase)
+                && !(framework.Value.ValueKind == JsonValueKind.Object && framework.Value.TryGetProperty("targetAlias", out var alias) && string.Equals(alias.GetString(), key, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            if (framework.Value.ValueKind == JsonValueKind.Object && framework.Value.TryGetProperty("frameworkReferences", out var references) && references.ValueKind == JsonValueKind.Object)
+            {
+                return references.EnumerateObject().Select(reference => reference.Name).ToList();
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Whether the target's framework supersedes the package of this purl, or cannot be asked (the asset then loses).</summary>
-    private static bool SupersededByFramework(string purl, string targetName)
+    private static bool SupersededByFramework(string purl, string targetName, IReadOnlyCollection<string>? sharedFrameworks)
     {
         const string Prefix = "pkg:nuget/";
         var at = purl.LastIndexOf('@');
@@ -1495,7 +1575,7 @@ public sealed partial class PackageUrlResolver
             return true;
         }
 
-        return FrameworkPackageOverrides.Supersedes(major, Uri.UnescapeDataString(purl[Prefix.Length..at]), Uri.UnescapeDataString(purl[(at + 1)..])) ?? true;
+        return FrameworkPackageOverrides.Supersedes(major, Uri.UnescapeDataString(purl[Prefix.Length..at]), Uri.UnescapeDataString(purl[(at + 1)..]), sharedFrameworks) ?? true;
     }
 
     /// <summary>A project's tables have read its whole package closure; the tree-wide and outside-every-project tables never are one project's.</summary>

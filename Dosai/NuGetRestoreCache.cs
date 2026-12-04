@@ -173,11 +173,12 @@ public static class NuGetRestoreCache
     ///     in <c>project.restore.projectPath</c>, which holds under every layout; the folder
     ///     holding <c>obj</c> is only right for the default one (an artifacts layout or a redirected
     ///     <c>BaseIntermediateOutputPath</c> puts the file elsewhere). The recorded path is used only
-    ///     when it names an existing directory inside the scan root; a restore done on another machine
+    ///     when it names a directory inside the scan root (checked by path before the
+    ///     directory is looked up, so tree content cannot make Dosai probe any other location) that exists; a restore done on another machine
     ///     records a location that is not here, and then the one project file of that name in the tree
     ///     stands for it.
     /// </summary>
-    private static string? OwningProjectDirectory(string assetsFile, string? restoredProjectPath, string scanRoot)
+    internal static string? OwningProjectDirectory(string assetsFile, string? restoredProjectPath, string scanRoot)
     {
         if (!string.IsNullOrWhiteSpace(restoredProjectPath))
         {
@@ -187,8 +188,11 @@ public static class NuGetRestoreCache
                 var named = Path.GetDirectoryName(recorded);
                 if (!string.IsNullOrEmpty(named) && Path.IsPathRooted(named))
                 {
+                    // The containment decision is lexical and comes first: a recorded path is tree
+                    // content, and a path outside the scan root (another drive included) must not
+                    // be probed at all.
                     var full = Path.GetFullPath(named);
-                    if (Directory.Exists(full) && !Path.GetRelativePath(scanRoot, full).StartsWith("..", StringComparison.Ordinal))
+                    if (SafeFileRead.IsWithinRoot(full, scanRoot) && Directory.Exists(full))
                     {
                         return full;
                     }

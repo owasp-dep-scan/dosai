@@ -2173,6 +2173,7 @@ public static partial class DataFlowAnalyzer
         }
 
         var familySets = new List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)>();
+        purlResolver.RegisterFamilyHomes(partition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
         foreach (var plan in partition.Families)
         {
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
@@ -2193,7 +2194,7 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
-            purlResolver.RegisterKeptReferences([references]);
+            purlResolver.RegisterKeptReferences(references, plan.Moniker);
             foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings(), directory => partition.OffersProject(plan, directory))).OfType<string>())
             {
                 AddDiagnostic(diagnostic);
@@ -6082,7 +6083,7 @@ public static partial class DataFlowAnalyzer
         // only when it is the symbol the node names.
         private string? ResolvePurl(SyntaxNode syntax, SemanticModel model, IMethodSymbol? method, string? symbol, string? typeName, string sourceFilePath)
         {
-            if (symbol is not null && FrameworkBoundCallee(syntax, model, symbol) is { } callee)
+            if (symbol is not null && FrameworkBoundCallee(syntax, model, symbol, sourceFilePath) is { } callee)
             {
                 return purlResolver.Resolve(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
             }
@@ -6090,7 +6091,7 @@ public static partial class DataFlowAnalyzer
             return purlResolver.Resolve(method?.ContainingAssembly?.ToDisplayString(), method?.ContainingModule?.ToDisplayString(), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
         }
 
-        private ISymbol? FrameworkBoundCallee(SyntaxNode syntax, SemanticModel model, string symbol)
+        private ISymbol? FrameworkBoundCallee(SyntaxNode syntax, SemanticModel model, string symbol, string sourceFilePath)
         {
             ISymbol? callee;
             try
@@ -6104,7 +6105,7 @@ public static partial class DataFlowAnalyzer
 
             if (callee is not { Kind: SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event, ContainingType: { } containingType }
                 || !callee.Locations.Any(location => location.IsInMetadata)
-                || !purlResolver.IsFrameworkBound(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString()))
+                || !purlResolver.IsFrameworkBound(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), sourceFilePath))
             {
                 return null;
             }

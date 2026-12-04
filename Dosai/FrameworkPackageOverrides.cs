@@ -10,11 +10,16 @@ namespace Depscan;
 ///     which is how System.Net.Http 4.3.0 loses to the 8.0.0.0 copy in a net8.0 app without any
 ///     file being read. The list is a fact about the target framework, so it decides a restored
 ///     asset whose file is not in this machine's NuGet cache the way it decides it on the machine
-///     that restored the tree. Read from the highest installed pack of the target's major.
+///     that restored the tree. Read from the highest installed pack of the target's major, for
+///     every shared framework the project uses: the ASP.NET Core and Windows Desktop packs carry
+///     lists of their own (Microsoft.Extensions.Logging.Abstractions is superseded by
+///     Microsoft.AspNetCore.App, not by Microsoft.NETCore.App).
 /// </summary>
 internal static class FrameworkPackageOverrides
 {
-    private static readonly ConcurrentDictionary<int, Dictionary<string, Version>?> ByMajor = new();
+    private const string BaseFramework = "Microsoft.NETCore.App";
+
+    private static readonly ConcurrentDictionary<(string Pack, int Major), Dictionary<string, Version>?> ByMajor = new();
 
     /// <summary>
     ///     The major version of a modern .NET target (<c>net8.0</c>, <c>net8.0-windows7.0</c>, a
@@ -53,25 +58,59 @@ internal static class FrameworkPackageOverrides
     }
 
     /// <summary>
-    ///     Whether the framework of this major supersedes the package: true when its list names
-    ///     the package at the version or above, false when it does not, null when there is no
-    ///     list to ask (no Microsoft.NETCore.App.Ref pack is installed at all). When the target's
-    ///     own major has no pack on this machine, the nearest installed major's list answers,
-    ///     a higher one before a lower one: the lists of neighbouring majors name the same
-    ///     packages, so the answer stays the tree's rather than the host's.
+    ///     The reference pack that carries a shared framework's override list, or null for a
+    ///     framework that has none (the Windows Desktop sub-frameworks share the one pack).
     /// </summary>
-    public static bool? Supersedes(int major, string packageId, string packageVersion)
+    internal static string? PackOf(string framework) => framework switch
     {
-        var overrides = ByMajor.GetOrAdd(major, Load);
-        if (overrides is null)
+        BaseFramework => "Microsoft.NETCore.App.Ref",
+        "Microsoft.AspNetCore.App" => "Microsoft.AspNetCore.App.Ref",
+        "Microsoft.WindowsDesktop.App" or "Microsoft.WindowsDesktop.App.WPF" or "Microsoft.WindowsDesktop.App.WindowsForms" => "Microsoft.WindowsDesktop.App.Ref",
+        _ => null,
+    };
+
+    /// <summary>
+    ///     Whether the frameworks of this major supersede the package: true when any of their
+    ///     lists names the package at the version or above, false when none does, null when there
+    ///     is no list to ask (none of the frameworks' reference packs is installed at all).
+    ///     <paramref name="frameworks" /> are the project's shared frameworks (the
+    ///     <c>frameworkReferences</c> of its restore output); Microsoft.NETCore.App is always
+    ///     asked. When the target's own major has no pack of a framework on this machine, the
+    ///     nearest installed major's list answers, a higher one before a lower one: the lists of
+    ///     neighbouring majors name the same packages, so the answer stays the tree's rather than
+    ///     the host's. Only a framework with no installed pack of any major is skipped.
+    /// </summary>
+    public static bool? Supersedes(int major, string packageId, string packageVersion, IReadOnlyCollection<string>? frameworks = null)
+    {
+        var packs = new List<string> { PackOf(BaseFramework)! };
+        if (frameworks is not null)
         {
-            return null;
+            foreach (var framework in frameworks.Order(StringComparer.Ordinal))
+            {
+                if (PackOf(framework) is { } pack && !packs.Contains(pack))
+                {
+                    packs.Add(pack);
+                }
+            }
         }
 
-        return overrides.TryGetValue(packageId, out var superseded) && ParseCore(packageVersion) is { } version && version <= superseded;
+        var asked = false;
+        var superseded = false;
+        foreach (var pack in packs)
+        {
+            if (ByMajor.GetOrAdd((pack, major), static key => Load(key.Pack, key.Major)) is not { } overrides)
+            {
+                continue;
+            }
+
+            asked = true;
+            superseded |= overrides.TryGetValue(packageId, out var listed) && ParseCore(packageVersion) is { } version && version <= listed;
+        }
+
+        return asked ? superseded : null;
     }
 
-    private static Dictionary<string, Version>? Load(int major)
+    private static Dictionary<string, Version>? Load(string packName, int major)
     {
         try
         {
@@ -79,7 +118,7 @@ internal static class FrameworkPackageOverrides
             Version? bestVersion = null;
             foreach (var packs in FrameworkReferences.PackDirectories())
             {
-                var pack = Path.Combine(packs, "Microsoft.NETCore.App.Ref");
+                var pack = Path.Combine(packs, packName);
                 if (!Directory.Exists(pack))
                 {
                     continue;

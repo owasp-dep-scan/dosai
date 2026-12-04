@@ -1197,7 +1197,7 @@ public static partial class Dosai
         // tree names may be credited with its call. IL records describe code in a tree file, so
         // the check applies to the source evidence kinds only; dependency rows are
         // declarations, not bindings, and keep the package tables.
-        bool BoundToTreeOutput(string? assembly, string? module) => treeBoundAssemblyNames.IsFrameworkBound(assembly, module);
+        bool BoundToTreeOutput(string? assembly, string? module, string? location) => resolver.IsFrameworkBound(assembly, module, location);
 
         static bool IsSourceEvidence(AnalysisEvidenceKind kind) => kind
             is AnalysisEvidenceKind.SourceRoslynDirect
@@ -1221,7 +1221,7 @@ public static partial class Dosai
             // application does not itself declare.
             var treeDeclared = call.IsInternal
                 || (call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && IsDeclaredType(call.Namespace, call.ClassName));
-            var frameworkBound = !treeDeclared && IsSourceEvidence(call.EvidenceKind) && BoundToTreeOutput(call.Assembly, call.Module);
+            var frameworkBound = !treeDeclared && IsSourceEvidence(call.EvidenceKind) && BoundToTreeOutput(call.Assembly, call.Module, call.Path);
             call.Purl = treeDeclared
                 ? null
                 : resolver.Resolve(call.Assembly, call.Module, call.TargetId ?? call.CalledMethod, call.Namespace, call.ClassName, call.Path, boundToTreeAssembly: frameworkBound);
@@ -1234,10 +1234,10 @@ public static partial class Dosai
                 call.Purl = WithoutNamespaceGuess(call.Purl, call.Namespace);
             }
         });
-        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path, boundToTreeAssembly: BoundToTreeOutput(property.Assembly, property.Module)));
-        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path, boundToTreeAssembly: BoundToTreeOutput(field.Assembly, field.Module)));
-        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path, boundToTreeAssembly: BoundToTreeOutput(@event.Assembly, @event.Module)));
-        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path, boundToTreeAssembly: BoundToTreeOutput(constructor.Assembly, constructor.Module)));
+        ForEachItem(properties, property => property.Purl = resolver.Resolve(property.Assembly, property.Module, property.TypeFullName, property.Namespace, property.ClassName, property.Path, boundToTreeAssembly: BoundToTreeOutput(property.Assembly, property.Module, property.Path)));
+        ForEachItem(fields, field => field.Purl = resolver.Resolve(field.Assembly, field.Module, field.TypeFullName, field.Namespace, field.ClassName, field.Path, boundToTreeAssembly: BoundToTreeOutput(field.Assembly, field.Module, field.Path)));
+        ForEachItem(events, @event => @event.Purl = resolver.Resolve(@event.Assembly, @event.Module, @event.TypeFullName, @event.Namespace, @event.ClassName, @event.Path, boundToTreeAssembly: BoundToTreeOutput(@event.Assembly, @event.Module, @event.Path)));
+        ForEachItem(constructors, constructor => constructor.Purl = resolver.Resolve(constructor.Assembly, constructor.Module, constructor.Name, constructor.Namespace, constructor.ClassName, constructor.Path, boundToTreeAssembly: BoundToTreeOutput(constructor.Assembly, constructor.Module, constructor.Path)));
         ForEachItem(assemblyInformation, assembly => assembly.Purl = IsTreeDeclared(assembly.Name, null, treeAssemblyNames)
             ? null
             : resolver.Resolve(assembly.Name, assembly.Name, assembly.Name, assembly.Name, assembly.Name));
@@ -1282,7 +1282,7 @@ public static partial class Dosai
             // output's assembly evidence, never through the name fallback (issue #148). A node
             // shared by projects that disagree on the version keeps the tree-wide answer,
             // because the restore evidence is tree-wide too (issue #81).
-            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location, boundToTreeAssembly: BoundToTreeOutput(node.Assembly, node.Module))
+            var purl = resolver.Resolve(node.Assembly, node.Module, node.Id, node.Namespace, node.ClassName, location, boundToTreeAssembly: BoundToTreeOutput(node.Assembly, node.Module, location))
             // Unresolved-target nodes carry no assembly identity; the namespace recovered from
             // syntax is the one fact that still maps them to a package (same rule as calls).
             ?? (node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(node.Namespace) ? resolver.Resolve(namespaceName: node.Namespace, location: location) : null);
@@ -3208,6 +3208,8 @@ public static partial class Dosai
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
                 familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References), plan)));
             }
+
+            purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
         }
 
         CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family)
@@ -4690,7 +4692,7 @@ public static partial class Dosai
         {
             AddMapping(method, "Method");
         }
-        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => family.Set)), new Frameworks.SourceCompilations
+        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set))), new Frameworks.SourceCompilations
         {
             CSharp = csharpCompilations.FirstOrDefault(),
             CSharpAll = csharpCompilations,
@@ -4704,7 +4706,7 @@ public static partial class Dosai
         // credit a package the tree merely names. The tree's copies are keyed by version, not
         // unioned by name across families, so one family's package copy of System.Memory does
         // not make another family's call into the framework's System.Memory look tree-bound.
-        static KeptReferences TreeBoundAssemblyNames(IEnumerable<CompilationReferenceSet> sets) => KeptReferences.From(sets);
+        static KeptReferences TreeBoundAssemblyNames(IEnumerable<(string? Family, CompilationReferenceSet Set)> sets) => KeptReferences.From(sets);
 
         void AddNode(string id, string name, string? className, string? namespaceName, string? file, string? assembly, string? module, string kind, int lineNumber, int columnNumber, bool isExternal)
         {
