@@ -321,9 +321,12 @@ public class SourceFamiliesTests : IDisposable
 
         var partition = Partition(oldLib, newLib, modernFile, legacyFile);
 
-        var standard = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.NetStandard);
-        Assert.Equal([oldLib, newLib], standard.CSharpFiles);
-        Assert.Equal("netstandard2.1", standard.Moniker);
+        // Both libraries join the netstandard family, which binds the most modern netstandard set;
+        // they build at different C# versions (7.3 and 8), so the family holds one plan per version.
+        var standard = partition.Families.Where(family => family.Kind == SourceFamilies.FamilyKind.NetStandard).ToList();
+        Assert.Equal(2, standard.Count);
+        Assert.All(standard, plan => Assert.Equal("netstandard2.1", plan.Moniker));
+        Assert.Equal(new[] { oldLib, newLib }.Order(StringComparer.Ordinal), standard.SelectMany(plan => plan.CSharpFiles).Order(StringComparer.Ordinal));
         // The 1.x library reaches every other family; the 2.1 one never the net4x family.
         var net4x = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.NetFramework);
         var modern = Assert.Single(partition.Families, family => family.Kind == SourceFamilies.FamilyKind.ModernNet);

@@ -296,8 +296,10 @@ internal static class DispatchResolver
 
             // The same member of another family's compilation is found without rendering a display
             // string per member per call site (the render cache keys one run's symbols): a source
-            // method by its declaring syntax, which the compilations share, and a metadata method
-            // by name and arity, rendered only when overloads of that shape remain.
+            // method by its declaring file and span (a bridged tree is parsed again for each
+            // compilation at its language version, so the tree instances differ while the text and
+            // spans do not), and a metadata method by name and arity, rendered only when overloads
+            // of that shape remain.
             var definition = method.OriginalDefinition;
             var sameShape = containing.GetMembers(method.Name).OfType<IMethodSymbol>()
                 .Where(candidate => candidate.MethodKind == method.MethodKind && candidate.Parameters.Length == method.Parameters.Length)
@@ -306,7 +308,8 @@ internal static class DispatchResolver
             if (definition.DeclaringSyntaxReferences.Length > 0)
             {
                 mapped = sameShape.FirstOrDefault(candidate => candidate.OriginalDefinition.DeclaringSyntaxReferences.Any(reference =>
-                    definition.DeclaringSyntaxReferences.Any(wanted => wanted.SyntaxTree == reference.SyntaxTree && wanted.Span == reference.Span)));
+                    definition.DeclaringSyntaxReferences.Any(wanted => wanted.Span == reference.Span
+                        && string.Equals(wanted.SyntaxTree.FilePath, reference.SyntaxTree.FilePath, StringComparison.Ordinal))));
             }
             else if (sameShape.Count <= 1)
             {
