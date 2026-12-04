@@ -1,0 +1,43 @@
+AGENTS.md
+  s_a08a80753acc74::t_2ee749e2fe2f21 361-375
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_a08a80753acc74::t_e3d0de7d490392 12-14,173,248-541
+Dosai.Tests/SourceFamiliesTests.cs
+  s_a08a80753acc74::t_068c1fa709d977 101,115-118,120-121,123-124,126-128,132,136,142-216
+Dosai/CryptoAnalysis.cs
+  s_a08a80753acc74::t_ab64aa920017c9 624,674,1950-1951,1956,1958-1961
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_4c456d4fe35bfe 529,587,607-608,2179,2193-2194,2199,2201-2204,2207
+Dosai/DispatchResolver.cs
+  s_a08a80753acc74::t_ffe6b3c124157b 22-23,31,34-35,116,159-308
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_c3bc9a27012b39 944,3205,3215,3219,3225-3227,3230-3234,3238-3245,3247-3261,3277,3279-3295,3392,3464,3525-3569,4435,4700-4701,4987,5192-5193,5234,5293-5298,5315,5318-5348,5660
+Dosai/Frameworks/FrameworkContext.cs
+  s_a08a80753acc74::t_559680c6ed4d8f 24-30,236-237,297,335,358,364-365,367-370,401-402,417-431,437-438
+Dosai/Frameworks/Providers/MinimalApiProvider.cs
+  s_a08a80753acc74::t_6cfb04c16f4315 238,510
+Dosai/NuGetRestoreCache.cs
+  s_a08a80753acc74::t_29a75c6200c655 84-156
+Dosai/PackageUrlResolver.cs
+  s_a08a80753acc74::t_f0794e25e75aee 329-333,335-338,353
+Dosai/SourceFamilies.cs
+  s_a08a80753acc74::t_c35c105de76f05 17-25,31,71-116,129-140,147-148,162-164,183-194,203-206,218,242,255-261,263,265-268,270-271,276,285-294,297,304,306,315-316,319-320,322,324
+docs/compiler-engineering.md
+  s_a08a80753acc74::t_0d79fb9272d4bf 109-136,140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87a4c3d199af64ae78c1d711e3006cbf3ea1cd49",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
