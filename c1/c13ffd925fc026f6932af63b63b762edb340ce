@@ -1,0 +1,39 @@
+Dosai/CSharpSourceParser.cs
+  s_bf34b69e7b5008::t_aea7729f89bf6e 446-450,452,454,456-458,460
+  s_bf34b69e7b5008::t_5f3b97a0da9b82 494,503,508
+  s_bf34b69e7b5008::t_3e94aef2cc192f 393-405
+  s_bf34b69e7b5008::t_46c64ecdc3b95d 493
+docs/compiler-engineering.md
+  s_bf34b69e7b5008::t_a969bbee7b17fc 205-209,224-233
+Dosai/McpServer.cs
+  s_bf34b69e7b5008::t_2338e55c5398da 152
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_c2d1826e2249f4 949-951
+  s_bf34b69e7b5008::t_35867b88048dd7 3095-3098
+  s_bf34b69e7b5008::t_b948541bd83234 3074
+Dosai/LanguageVersionDetection.cs
+  s_bf34b69e7b5008::t_4cbd6e4c9d0f9a 58-62
+  s_bf34b69e7b5008::t_0d9fd8d9a4d303 41-42,67-72,88,163-164,170-171,178,215,230-232,237,242,247-253,255-260,262,265,267,277-279,293,327,329-344,366-367
+  s_bf34b69e7b5008::t_069766384ff9b6 1-36,38-40,43-57,63-66,73-87,89-162,165-169,172-177,179-214,216-229,233-236,238-241,243-246,254,261,263-264,266,268-276,280-292,294-326,328,345-365,368-370
+  s_bf34b69e7b5008::t_e85d46b6642ecb 37
+Dosai.Tests/Issue149LanguageVersionTests.cs
+  s_bf34b69e7b5008::t_7ea9bbe99e211b 1-194,208,211-241
+  s_bf34b69e7b5008::t_62641a31334074 195-207
+  s_bf34b69e7b5008::t_30d42f995085e1 209-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1c13ffd925fc026f6932af63b63b762edb340ce",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
