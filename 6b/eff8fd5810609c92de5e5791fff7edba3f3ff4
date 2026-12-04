@@ -1,0 +1,25 @@
+Dosai.Tests/Issue154NetStandardBindingTests.cs
+  s_a08a80753acc74::t_c7fd5b609e9d7e 14-15,181-394
+Dosai/FrameworkReferences.cs
+  s_a08a80753acc74::t_60b59a65a3588f 209-215,239-243,246,249,373,386-398,401-412,460-463,473-481,484,489,491,515-517,640-700,710-712,726-728,768-821
+Dosai/TreeFrameworks.cs
+  s_a08a80753acc74::t_4fc8e8d67682f3 24-32,41,101-105
+docs/compiler-engineering.md
+  s_a08a80753acc74::t_6a37dd172bb5d5 86,92-99,104-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6beff8fd5810609c92de5e5791fff7edba3f3ff4",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
