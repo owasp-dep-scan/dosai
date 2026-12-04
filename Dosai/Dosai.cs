@@ -911,7 +911,7 @@ public static partial class Dosai
         CallGraph CallGraph,
         List<SourceAssemblyMapping> SourceAssemblyMappings,
         bool SourceMode,
-        HashSet<string> TreeBoundAssemblyNames,
+        KeptReferences TreeBoundAssemblyNames,
         List<string> Diagnostics,
         Frameworks.FrameworkAnalysisResult FrameworkResult,
         List<ApiEndpoint> LegacyEndpoints,
@@ -965,7 +965,7 @@ public static partial class Dosai
     ///     inside this helper instead of forcing GetMethodsSlice to pre-declare every element
     ///     just to scope a phase around the call.
     /// </summary>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, HashSet<string> TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, KeptReferences TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         using var phase = DebugLog.Phase("methods.source-analysis");
         return GetSourceMethods(path, assemblyMethods, purlResolver);
@@ -1147,8 +1147,11 @@ public static partial class Dosai
         CallGraph callGraph,
         List<AssemblyInformation> assemblyInformation,
         List<SourceAssemblyMapping> sourceAssemblyMappings,
-        HashSet<string> treeBoundAssemblyNames)
+        KeptReferences treeBoundAssemblyNames)
     {
+        // Registered before the workers start: a framework-bound record with no version of its
+        // own is judged against the framework reference the compilations kept for its name.
+        resolver.RegisterKeptReferences(treeBoundAssemblyNames);
         // The tree's own names: source methods carry a source signature, the assemblies built
         // from source (and the sibling projects' assemblies a build output copies in) carry an
         // application assembly name, and a call whose target is the application's own code is
@@ -1194,16 +1197,7 @@ public static partial class Dosai
         // tree names may be credited with its call. IL records describe code in a tree file, so
         // the check applies to the source evidence kinds only; dependency rows are
         // declarations, not bindings, and keep the package tables.
-        bool BoundToTreeOutput(string? assembly, string? module)
-        {
-            var candidate = PackageUrlResolver.SimpleAssemblyName(module);
-            if (candidate.Length == 0)
-            {
-                candidate = PackageUrlResolver.SimpleAssemblyName(assembly);
-            }
-
-            return candidate.Length > 0 && !treeBoundAssemblyNames.Contains(candidate);
-        }
+        bool BoundToTreeOutput(string? assembly, string? module) => treeBoundAssemblyNames.IsFrameworkBound(assembly, module);
 
         static bool IsSourceEvidence(AnalysisEvidenceKind kind) => kind
             is AnalysisEvidenceKind.SourceRoslynDirect
@@ -3117,7 +3111,7 @@ public static partial class Dosai
     /// <param name="path">Filesystem path to C# source file or directory containing C# source files</param>
     /// <param name="assemblyMethods">List of assembly methods</param>
     /// <returns>Tuple of List of source methods and using directives</returns>
-    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, HashSet<string> TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
+    private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, KeptReferences TreeBoundAssemblyNames, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         var assembliesToInspect = GetFilesToInspect(path, Constants.AssemblyExtension, Constants.ExeExtension);
         var sourcesToInspect = GetFilesToInspect(path, Constants.CSharpSourceExtension);
@@ -4705,13 +4699,12 @@ public static partial class Dosai
             CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
         }, mergedDiagnostics);
 
-        // The simple names the source compilations kept from the tree's build or restore output
-        // (issue #148): a record whose bound assembly name is outside this set but present
-        // binds a framework reference, and must not credit a package the tree merely names.
-        // One union for the whole tree, because a name any family's set bound tree-wide is not
-        // a framework reference in any of them.
-        static HashSet<string> TreeBoundAssemblyNames(IEnumerable<CompilationReferenceSet> sets) =>
-            [.. sets.SelectMany(set => set.TreeBindings()).Select(binding => binding.Name).Where(name => name.Length > 0)];
+        // What the source compilations kept (issue #148), by name and version: a record whose
+        // bound assembly is not one the tree supplied binds a framework reference, and must not
+        // credit a package the tree merely names. The tree's copies are keyed by version, not
+        // unioned by name across families, so one family's package copy of System.Memory does
+        // not make another family's call into the framework's System.Memory look tree-bound.
+        static KeptReferences TreeBoundAssemblyNames(IEnumerable<CompilationReferenceSet> sets) => KeptReferences.From(sets);
 
         void AddNode(string id, string name, string? className, string? namespaceName, string? file, string? assembly, string? module, string kind, int lineNumber, int columnNumber, bool isExternal)
         {

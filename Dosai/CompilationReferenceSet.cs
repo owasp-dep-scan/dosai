@@ -151,6 +151,15 @@ internal sealed class CompilationReferenceSet
         _slots.Where(entry => entry.Origin != Origin.Framework).Select(entry => (SimpleName(entry.Key), entry.Key));
 
     /// <summary>
+    ///     Every kept reference by simple name with whether it came from the framework packs and
+    ///     its assembly version, read on first use (issue #148): the version a name binds is the
+    ///     kept copy's, which is what a record's own bound version must be compared with.
+    /// </summary>
+    internal IEnumerable<(string Name, bool IsFramework, Lazy<Version?> Version)> KeptVersions() =>
+        _slots.Select(entry => (SimpleName(entry.Key), entry.Origin == Origin.Framework,
+            new Lazy<Version?>(() => ReadVersion(entry.Reference) ?? ReadVersion(entry.Key, entry.Origin), LazyThreadSafetyMode.ExecutionAndPublication)));
+
+    /// <summary>
     ///     The slice diagnostics: framework references a newer tree copy replaced, and older build
     ///     output copies that were left out. Equal-version copies (the same assembly) and older
     ///     restore-cache copies (the cache was always deduplicated against the rest) only reach

@@ -2156,7 +2156,7 @@ public static partial class DataFlowAnalyzer
                 AddDiagnostic(diagnostic);
             }
 
-            purlResolver.RegisterTreeBindings(references.TreeBindings());
+            purlResolver.RegisterKeptReferences([references]);
             foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings())).OfType<string>())
             {
                 AddDiagnostic(diagnostic);
@@ -2193,7 +2193,7 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
-            purlResolver.RegisterTreeBindings(references.TreeBindings());
+            purlResolver.RegisterKeptReferences([references]);
             foreach (var diagnostic in references.Diagnostics().Append(purlResolver.UnionBindingDiagnostic(references.TreeBindings(), directory => partition.OffersProject(plan, directory))).OfType<string>())
             {
                 AddDiagnostic(diagnostic);

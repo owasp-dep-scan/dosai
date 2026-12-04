@@ -4772,15 +4772,16 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        // A callee whose assembly reference names something the source compilations did not keep
-        // from the tree's build or restore output bound the framework's copy, so no package the
-        // tree merely names may be credited with the call (issue #148). Records with no callee
-        // assembly keep the old answer.
+        // A callee whose assembly name the source compilations did not keep from the tree's build
+        // or restore output bound the framework's copy, so no package the tree merely names may
+        // be credited with the call (issue #148). The version it bound is the one of the
+        // reference the compilations kept for the name, never the callee's AssemblyRef version:
+        // that is what the dependency was compiled against, and the app unifies it to the
+        // framework copy. Records with no callee assembly keep the old answer.
         private string? ResolvePurl(AssemblyMethodInfo method, string assemblyPath, string? symbol, string? typeName, string? referencedAssembly)
         {
-            var frameworkBound = referencedAssembly is not null && _purlResolver.IsFrameworkBound(referencedAssembly, null);
-            return frameworkBound
-                ? _purlResolver.Resolve(referencedAssembly, null, symbol, method.Namespace, typeName, assemblyPath, boundToTreeAssembly: true)
+            return _purlResolver.TryGetFrameworkBoundName(referencedAssembly, out var boundName)
+                ? _purlResolver.Resolve(boundName, null, symbol, method.Namespace, typeName, assemblyPath, boundToTreeAssembly: true)
                 : _purlResolver.Resolve(method.AssemblyName, Path.GetFileName(assemblyPath), symbol, method.Namespace, typeName, assemblyPath);
         }
 

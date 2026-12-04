@@ -399,9 +399,11 @@ public partial class DosaiTests
     [Fact]
     public void GetMethods_NodeCalledFromProjectsThatDisagree_KeepsTheTreeWideAnswerAndEachSiteItsOwn()
     {
+        // 99.0.0 is a version the framework does not supersede (its PackageOverrides.txt stops far
+        // below), so the asset that cannot be read stays the evidence (issue #148).
         using var tempDirectory = new TemporaryDirectory();
         var root = tempDirectory.Path;
-        WriteRestoredProject(root, "OldLib", packages: [("System.Text.Json", "4.7.2")]);
+        WriteRestoredProject(root, "OldLib", packages: [("System.Text.Json", "99.0.0")]);
         WriteRestoredProject(root, "WebApp", packages: [("Serilog", "3.1.1")]);
         File.WriteAllText(Path.Combine(root, "OldLib", "Class1.cs"), string.Format(System.Globalization.CultureInfo.InvariantCulture, Issue82JoinSource, "OldJoin"));
         File.WriteAllText(Path.Combine(root, "WebApp", "Program.cs"), string.Format(System.Globalization.CultureInfo.InvariantCulture, Issue82JoinSource, "WebEndpoint"));
@@ -409,7 +411,7 @@ public partial class DosaiTests
         var slice = Depscan.Dosai.GetMethodsSlice(root);
 
         static string Portable(string? path) => (path ?? string.Empty).Replace('\\', '/');
-        const string old = "pkg:nuget/System.Text.Json@4.7.2";
+        const string old = "pkg:nuget/System.Text.Json@99.0.0";
         var serializeCalls = (slice.MethodCalls ?? []).Where(call => call.CalledMethod?.StartsWith("System.Text.Json.JsonSerializer.Serialize", StringComparison.Ordinal) == true).ToList();
         Assert.Equal(old, Assert.Single(serializeCalls, call => Portable(call.Path).StartsWith("OldLib/", StringComparison.Ordinal)).Purl);
         Assert.Equal("pkg:nuget/System.Text.Json", Assert.Single(serializeCalls, call => Portable(call.Path).StartsWith("WebApp/", StringComparison.Ordinal)).Purl);

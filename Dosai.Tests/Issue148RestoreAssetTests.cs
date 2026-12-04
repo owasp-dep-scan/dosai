@@ -73,7 +73,7 @@ public class Issue148RestoreAssetTests
 {{targetJson}}
   },
   "libraries": { "{{packageId}}/{{packageVersion}}": { "type": "package", "path": "{{libraryPath}}" } },
-  "packageFolders": { "{{Escape(System.IO.Path.Combine(root, "pkgs"))}}{{System.IO.Path.DirectorySeparatorChar}}": {} },
+  "packageFolders": { "{{Escape(System.IO.Path.Combine(root, "pkgs") + System.IO.Path.DirectorySeparatorChar)}}": {} },
   "project": { "restore": { "projectPath": "{{Escape(System.IO.Path.Combine(root, "Proj", "Proj.csproj"))}}" }, "frameworks": { {{frameworkJson}} } }
 }
 """);
@@ -121,15 +121,60 @@ public class Issue148RestoreAssetTests
     }
 
     [Fact]
-    public void Resolve_AssetWithNoCachedFile_KeepsTheRestoreEvidence()
+    public void Resolve_AssetWithNoCachedFileOfAPackageTheFrameworkDoesNotSupersede_KeepsTheRestoreEvidence()
     {
         using var fixture = new TempDir();
-        // Nothing to read the version from, so the restore output stays the evidence it was.
-        WriteAssets(fixture.Path, "System.Text.Json", "8.0.3", ["net8.0"], ("net8.0", "lib/net8.0/System.Text.Json.dll"));
+        // Nothing to read the version from, and net11.0's PackageOverrides.txt lists
+        // System.Text.Json only up to 11.0.0: 99.0.0 is not superseded, so the asset may have won.
+        WriteAssets(fixture.Path, "System.Text.Json", "99.0.0", ["net11.0"], ("net11.0", "lib/net11.0/System.Text.Json.dll"));
         var resolver = PackageUrlResolver.Create(fixture.Path);
 
-        Assert.Equal("pkg:nuget/System.Text.Json@8.0.3", resolver.Resolve(assembly: "System.Text.Json, Version=8.0.0.0, Culture=neutral", module: "System.Text.Json.dll", symbol: "System.Text.Json.JsonSerializer.Serialize()", location: Location, boundToTreeAssembly: true));
+        Assert.Equal("pkg:nuget/System.Text.Json@99.0.0", resolver.Resolve(assembly: "System.Text.Json, Version=11.0.0.0, Culture=neutral", module: "System.Text.Json.dll", symbol: "System.Text.Json.JsonSerializer.Serialize()", location: Location, boundToTreeAssembly: true));
     }
+
+    [Fact]
+    public void Resolve_AssetWithNoCachedFileOfAPackageTheFrameworkSupersedes_KeepsTheVersionlessPurl()
+    {
+        using var fixture = new TempDir();
+        // The same tree on a machine whose NuGet cache lacks System.Net.Http 4.3.0 (restored in a
+        // container, say): the framework pack lists the package at 4.3.4, so the asset loses
+        // whether or not its file can be read, and the answer matches the machine with the cache.
+        WriteAssets(fixture.Path, "System.Net.Http", "4.3.0", ["net11.0"], ("net11.0", "ref/netstandard1.3/System.Net.Http.dll"));
+        var withoutCache = PackageUrlResolver.Create(fixture.Path);
+        var bound = "System.Net.Http, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a";
+
+        Assert.Equal("pkg:nuget/System.Net.Http", withoutCache.Resolve(assembly: bound, module: "System.Net.Http.dll", symbol: "System.Net.Http.HttpClient.get_Timeout()", location: Location, boundToTreeAssembly: true));
+
+        using var withCache = new TempDir();
+        EmitAsset(withCache.Path, "system.net.http/4.3.0", "ref/netstandard1.3/System.Net.Http.dll", "System.Net.Http", "4.1.1.0");
+        WriteAssets(withCache.Path, "System.Net.Http", "4.3.0", ["net11.0"], ("net11.0", "ref/netstandard1.3/System.Net.Http.dll"));
+        Assert.Equal("pkg:nuget/System.Net.Http", PackageUrlResolver.Create(withCache.Path).Resolve(assembly: bound, module: "System.Net.Http.dll", symbol: "System.Net.Http.HttpClient.get_Timeout()", location: Location, boundToTreeAssembly: true));
+    }
+
+    [Fact]
+    public void Resolve_AssetWithNoCachedFileOnANetFrameworkTarget_DoesNotCreditThePackage()
+    {
+        using var fixture = new TempDir();
+        // No override list exists for .NET Framework, so nothing shows the asset beat the bound copy.
+        WriteAssets(fixture.Path, "System.Net.Http", "4.3.0", ["net48"], ("net48", "ref/net46/System.Net.Http.dll"));
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+
+        Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(assembly: "System.Net.Http, Version=4.2.0.0, Culture=neutral", module: "System.Net.Http.dll", symbol: "System.Net.Http.HttpClient.get_Timeout()", location: Location, boundToTreeAssembly: true));
+    }
+
+    [Theory]
+    [InlineData("net8.0", 8)]
+    [InlineData("net8.0-windows7.0", 8)]
+    [InlineData("net11.0/osx-arm64", 11)]
+    [InlineData(".NETCoreApp,Version=v9.0", 9)]
+    public void MajorOf_ReadsTheModernTargetMajor(string target, int major) => Assert.Equal(major, FrameworkPackageOverrides.MajorOf(target));
+
+    [Theory]
+    [InlineData("netcoreapp3.1")]
+    [InlineData("net48")]
+    [InlineData(".NETFramework,Version=v4.6.2")]
+    [InlineData("netstandard2.0")]
+    public void MajorOf_HasNoAnswerForOlderTargets(string target) => Assert.Null(FrameworkPackageOverrides.MajorOf(target));
 
     [Fact]
     public void Resolve_MultiTargetProject_ReadsOnlyTheRepresentativeTargetsAssets()
@@ -236,5 +281,100 @@ public static class Program
         Assert.NotEmpty(rows);
         Assert.All(rows, call => Assert.Equal("pkg:nuget/System.Net.Http", call.Purl));
         Assert.DoesNotContain(result.PackageReachability ?? [], package => package.Purl.Contains("@4.3.0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void IsFrameworkBound_KeysTheTreeCopiesByVersion()
+    {
+        using var fixture = new TempDir();
+        // One family keeps a package's System.Memory 4.0.1.2; another family's call into the
+        // framework's System.Memory 8.0.0.0 is not bound to that copy (issue #148).
+        EmitAsset(fixture.Path, "system.memory/4.5.5", "lib/net461/System.Memory.dll", "System.Memory", "4.0.1.2");
+        var file = System.IO.Path.Combine(fixture.Path, "pkgs", "system.memory/4.5.5", "lib/net461/System.Memory.dll");
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+        resolver.RegisterTreeBindings([("System.Memory", file)]);
+
+        Assert.False(resolver.IsFrameworkBound("System.Memory, Version=4.0.1.2, Culture=neutral", "System.Memory.dll"));
+        Assert.True(resolver.IsFrameworkBound("System.Memory, Version=8.0.0.0, Culture=neutral", "System.Memory.dll"));
+        Assert.False(resolver.IsFrameworkBound(null, "System.Memory.dll"));
+    }
+
+    [Fact]
+    public void FrameworkBoundName_JudgesTheAssetByTheKeptFrameworkCopyNotTheCalleesAssemblyRef()
+    {
+        using var fixture = new TempDir();
+        Directory.CreateDirectory(fixture.Path);
+        // A dependency compiled against System.Net.Http 4.1.1.0 calls HttpClient; the app binds the
+        // framework's copy. The restored 4.3.0 package's 4.1.1.0 asset equals the AssemblyRef
+        // version, and must still lose to the copy the compilation kept (issue #148).
+        EmitAsset(fixture.Path, "system.net.http/4.3.0", "ref/netstandard1.3/System.Net.Http.dll", "System.Net.Http", "4.1.1.0");
+        WriteAssets(fixture.Path, "System.Net.Http", "4.3.0", ["net11.0"], ("net11.0", "ref/netstandard1.3/System.Net.Http.dll"));
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+        var references = new CompilationReferenceSet(FrameworkReferences.ForTree(fixture.Path).References);
+        resolver.RegisterKeptReferences([references]);
+
+        Assert.True(resolver.TryGetFrameworkBoundName("System.Net.Http, Version=4.1.1.0", out var name));
+        Assert.Equal("System.Net.Http", name);
+        Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(name, null, "System.Net.Http.HttpClient.GetStringAsync(string)", "System.Net.Http", "System.Net.Http.HttpClient", Location, boundToTreeAssembly: true));
+
+        // A name nothing kept has no bound version, so the asset cannot be shown to have won.
+        EmitAsset(fixture.Path, "system.net.http.unlisted/4.3.0", "lib/net46/System.Net.Http.Unlisted.dll", "System.Net.Http.Unlisted", "99.0.0.0");
+        Assert.True(resolver.TryGetFrameworkBoundName("System.Net.Http.Unlisted, Version=4.1.1.0", out var unlisted));
+        Assert.Null(resolver.Resolve(unlisted, null, null, null, null, Location, boundToTreeAssembly: true));
+    }
+
+    [Fact]
+    public void Resolve_RestoreTargetsKeyedInTheLongForm_ReadsOnlyTheRepresentativeTarget()
+    {
+        using var fixture = new TempDir();
+        // The project lists netcoreapp3.1 while its targets key is .NETCoreApp,Version=v3.1; the
+        // net462 target's asset would win if every target were merged, as when no key matched.
+        EmitAsset(fixture.Path, "system.net.http/4.3.0", "ref/net46/System.Net.Http.dll", "System.Net.Http", "99.0.0.0");
+        WriteAssets(fixture.Path, "System.Net.Http", "4.3.0", ["netcoreapp3.1", "net462"], (".NETFramework,Version=v4.6.2", "ref/net46/System.Net.Http.dll"), (".NETCoreApp,Version=v3.1", "ref/netstandard1.3/_._"));
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+
+        Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(assembly: "System.Net.Http, Version=4.2.0.0, Culture=neutral", module: "System.Net.Http.dll", symbol: "System.Net.Http.HttpClient.get_Timeout()", location: Location, boundToTreeAssembly: true));
+    }
+
+    [Fact]
+    public void Resolve_RestoreTargetWithAPlatformVersion_IsTheProjectsPlatformFramework()
+    {
+        using var fixture = new TempDir();
+        EmitAsset(fixture.Path, "system.net.http/4.3.0", "ref/net46/System.Net.Http.dll", "System.Net.Http", "99.0.0.0");
+        WriteAssets(fixture.Path, "System.Net.Http", "4.3.0", ["net8.0-windows", "net48"], ("net48", "ref/net46/System.Net.Http.dll"), ("net8.0-windows7.0", "ref/netstandard1.3/_._"));
+        var resolver = PackageUrlResolver.Create(fixture.Path);
+
+        Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(assembly: "System.Net.Http, Version=8.0.0.0, Culture=neutral", module: "System.Net.Http.dll", symbol: "System.Net.Http.HttpClient.get_Timeout()", location: Location, boundToTreeAssembly: true));
+    }
+
+    [Fact]
+    public void Dataflows_FrameworkBoundCallOnAConstructedGenericType_CarriesNoReferencedPackagesPurl()
+    {
+        using var fixture = new TempDir();
+        // The callee's containing type is a constructed generic, whose display form differs from
+        // the node's fully qualified symbol; the framework-bound decision must still apply.
+        EmitAsset(fixture.Path, "system.collections.concurrent/4.3.0", "lib/netstandard1.3/System.Collections.Concurrent.dll", "System.Collections.Concurrent", "4.0.12.0");
+        WriteAssets(fixture.Path, "System.Collections.Concurrent", "4.3.0", ["net11.0"], ("net11.0", "lib/netstandard1.3/System.Collections.Concurrent.dll"));
+        Write(System.IO.Path.Combine(fixture.Path, "Proj"), "Program.cs", """
+public static class Program
+{
+    public static void Main(string[] args)
+    {
+        var text = System.Console.ReadLine();
+        var map = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        map.TryAdd(text, 1);
+        System.Diagnostics.Process.Start(text);
+    }
+}
+""");
+
+        var patterns = System.IO.Path.Combine(fixture.Path, "patterns.json");
+        File.WriteAllText(patterns, """{ "sinks": [ { "kind": "Method", "match": "Contains", "pattern": "ConcurrentDictionary", "category": "sql" } ] }""");
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Path, patterns);
+
+        var sink = Assert.Single(result.Nodes, node => node.IsSink && node.Symbol is not null && node.Symbol.Contains("ConcurrentDictionary", StringComparison.Ordinal));
+        Assert.Equal("pkg:nuget/System.Collections", sink.Purl);
+        Assert.DoesNotContain(result.Nodes, node => node.Purl is not null && node.Purl.Contains("System.Collections.Concurrent@", StringComparison.Ordinal));
     }
 }

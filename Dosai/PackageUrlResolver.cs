@@ -637,8 +637,17 @@ public sealed partial class PackageUrlResolver
         // that ships no assembly of the bound name for the target must not take the call.
         // The version the record bound is the display name's; a bare module file name carries
         // none, so both lookups are judged by the identity that has one.
-        var boundIdentity = TryReadBoundVersion(assembly, out _) ? assembly : module;
-        if (boundToTreeAssembly && (TryResolveRestoredAssembly(project, AssemblyCandidate(assembly), boundIdentity, out purl) || TryResolveRestoredAssembly(project, AssemblyCandidate(module), boundIdentity, out purl)))
+        // When neither carries a version, the framework reference the compilations kept for the
+        // name is what the record bound.
+        Version? boundVersion = null;
+        if (boundToTreeAssembly)
+        {
+            boundVersion = TryReadBoundVersion(assembly, out var fromAssembly) ? fromAssembly
+                : TryReadBoundVersion(module, out var fromModule) ? fromModule
+                : _kept?.FrameworkVersion(AssemblyCandidate(assembly).IsEmpty ? AssemblyCandidate(module) : AssemblyCandidate(assembly));
+        }
+
+        if (boundToTreeAssembly && (TryResolveRestoredAssembly(project, AssemblyCandidate(assembly), boundVersion, out purl) || TryResolveRestoredAssembly(project, AssemblyCandidate(module), boundVersion, out purl)))
         {
             return purl;
         }
@@ -673,7 +682,7 @@ public sealed partial class PackageUrlResolver
     ///     <see cref="TryResolveAssembly" />. A _._ placeholder adds nothing here, so a package
     ///     that provides no assembly for the target never answers.
     /// </summary>
-    private bool TryResolveRestoredAssembly(PackageTables? project, ReadOnlySpan<char> candidate, string? boundIdentity, out string? purl)
+    private bool TryResolveRestoredAssembly(PackageTables? project, ReadOnlySpan<char> candidate, Version? boundVersion, out string? purl)
     {
         purl = null;
         if (candidate.IsEmpty)
@@ -683,12 +692,12 @@ public sealed partial class PackageUrlResolver
 
         if (project is not null && project.TryGetAssemblyFromRestoreOutput(candidate, out purl, out var version))
         {
-            return AssetWins(version, boundIdentity);
+            return AssetWins(version, boundVersion);
         }
 
         if ((project is not { HasPackageClosure: true } || project.IsDirectReference(candidate)) && _tree.TryGetAssemblyFromRestoreOutput(candidate, out purl, out version))
         {
-            return AssetWins(version, boundIdentity);
+            return AssetWins(version, boundVersion);
         }
 
         return false;
@@ -699,21 +708,30 @@ public sealed partial class PackageUrlResolver
     ///     the record's identity names (issue #148). The compiler takes the higher assembly
     ///     version of a name offered twice, so a package asset older than the framework copy
     ///     (System.Net.Http 4.3.0's 4.1.1.0 beside the 8.0.0.0 pack) lost the binding, and an
-    ///     equal one is the same assembly. An unknown version on either side keeps the asset as
-    ///     the evidence, which is what a restore output with no cached package can give.
+    ///     equal one is the same assembly. A record whose bound version is unknown gives no
+    ///     evidence that the asset beat the framework copy, so the asset does not win. An asset
+    ///     whose version could not be read was decided when the table was filled
+    ///     (<see cref="AssetVersionOf" />): it is the version 0.0.0.0 when the framework
+    ///     supersedes its package, and unknown, which keeps the asset, only when it does not.
+    ///     An assembly the project references by file has no asset version and is kept.
     /// </summary>
-    private static bool AssetWins(Lazy<Version?>? assetVersion, string? boundIdentity)
+    private static bool AssetWins(Lazy<Version?>? assetVersion, Version? bound)
     {
-        if (assetVersion is null || !TryReadBoundVersion(boundIdentity, out var bound))
+        if (assetVersion is null)
         {
             return true;
+        }
+
+        if (bound is null)
+        {
+            return false;
         }
 
         return assetVersion.Value is not { } asset || asset >= bound;
     }
 
     /// <summary>The <c>Version=</c> of an assembly display name, parsed from the span; false for a file name or a name without one.</summary>
-    private static bool TryReadBoundVersion(string? identity, out Version version)
+    internal static bool TryReadBoundVersion(string? identity, out Version version)
     {
         version = null!;
         if (string.IsNullOrEmpty(identity))
@@ -799,54 +817,59 @@ public sealed partial class PackageUrlResolver
         return false;
     }
 
-    private HashSet<string>? _treeBoundNames;
+    private KeptReferences? _kept;
 
     /// <summary>
-    ///     Records the assemblies the source compilations kept from the tree's build or restore
-    ///     output (<see cref="CompilationReferenceSet.TreeBindings" />), so
+    ///     Records the references the source compilations kept (<see cref="KeptReferences" />), so
     ///     <see cref="IsFrameworkBound" /> can tell a call that bound the framework's copy from
     ///     one that bound the tree's. Called while the references are built, before any record
-    ///     resolves: resolution only reads the set.
+    ///     resolves: resolution only reads the registry.
     /// </summary>
-    internal void RegisterTreeBindings(IEnumerable<(string Name, string Path)> bindings)
+    internal void RegisterKeptReferences(IEnumerable<CompilationReferenceSet> sets) => Register(KeptReferences.From(sets));
+
+    /// <summary>Records a registry built elsewhere (the <c>methods</c> source stage builds one for its enrichment).</summary>
+    internal void RegisterKeptReferences(KeptReferences kept) => Register(kept);
+
+    /// <summary>Records tree files by simple name and path, each with the version its file holds (a test hook; see <see cref="RegisterKeptReferences" />).</summary>
+    internal void RegisterTreeBindings(IEnumerable<(string Name, string Path)> bindings) => Register(KeptReferences.FromTreeFiles(bindings));
+
+    private void Register(KeptReferences kept)
     {
         lock (this)
         {
-            var names = _treeBoundNames is null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : new HashSet<string>(_treeBoundNames, StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, _) in bindings)
-            {
-                if (name.Length > 0)
-                {
-                    names.Add(name);
-                }
-            }
-
-            _treeBoundNames = names;
+            _kept = _kept is null ? kept : _kept.Merge(kept);
         }
     }
 
     /// <summary>
-    ///     Whether a record's bound assembly names something the compilations did not keep from
-    ///     the tree, so it bound a framework reference (issue #148): the decision
+    ///     Whether a record's bound assembly is one the compilations did not keep from the tree,
+    ///     by name and version, so it bound a framework reference (issue #148): the decision
     ///     <c>methods</c> makes for its source records, shared with the data-flow passes. False
-    ///     when no compilation registered its bindings (an assembly-only run) or the record
+    ///     when no compilation registered its references (an assembly-only run) or the record
     ///     names no assembly.
     /// </summary>
-    internal bool IsFrameworkBound(string? assembly, string? module)
+    internal bool IsFrameworkBound(string? assembly, string? module) => _kept?.IsFrameworkBound(assembly, module) ?? false;
+
+    /// <summary>
+    ///     Whether an IL callee bound the framework's copy of its assembly because no tree copy
+    ///     of the name was kept, and the callee's simple assembly name when it did. The callee's
+    ///     own AssemblyRef version is deliberately dropped: it is what the dependency was
+    ///     compiled against, and the app unifies it to the framework copy, so
+    ///     <see cref="Resolve" /> judges the restored asset by the version of the reference the
+    ///     compilations kept for the name, and refuses it when none was kept (issue #148).
+    ///     False when a tree copy exists or nothing was registered.
+    /// </summary>
+    internal bool TryGetFrameworkBoundName(string? referencedAssembly, out string name)
     {
-        var names = _treeBoundNames;
-        if (names is null)
+        name = string.Empty;
+        var candidate = AssemblyCandidate(referencedAssembly);
+        if (_kept is not { } kept || candidate.IsEmpty || kept.HasTreeCopy(candidate))
         {
             return false;
         }
 
-        var candidate = AssemblyCandidate(module);
-        if (candidate.IsEmpty)
-        {
-            candidate = AssemblyCandidate(assembly);
-        }
-
-        return !candidate.IsEmpty && !names.GetAlternateLookup<ReadOnlySpan<char>>().Contains(candidate);
+        name = new string(candidate);
+        return true;
     }
 
     /// <summary>The simple assembly name of a display name or file name, as a string (see <see cref="AssemblyCandidate" />).</summary>
@@ -974,8 +997,8 @@ public sealed partial class PackageUrlResolver
                     }
 
                     libraryPaths.TryGetValue(library.Name, out var relativePath);
-                    AddAssets(tables, library.Value, "compile", purl, relativePath, packageFolders);
-                    AddAssets(tables, library.Value, "runtime", purl, relativePath, packageFolders);
+                    AddAssets(tables, library.Value, "compile", purl, relativePath, packageFolders, target.Name);
+                    AddAssets(tables, library.Value, "runtime", purl, relativePath, packageFolders, target.Name);
                 }
             }
         }
@@ -1010,21 +1033,66 @@ public sealed partial class PackageUrlResolver
             return null;
         }
 
+        // The targets key and the project's framework name are one framework in two spellings in
+        // older and platform-specific restores (netcoreapp3.1 beside .NETCoreApp,Version=v3.1;
+        // net8.0-windows beside net8.0-windows7.0), so both are compared canonically.
+        var wanted = CanonicalTarget(representative);
         string? ridSpecific = null;
         foreach (var target in targets.EnumerateObject())
         {
-            if (string.Equals(target.Name, representative, StringComparison.OrdinalIgnoreCase))
+            var key = target.Name;
+            var slash = key.IndexOf('/', StringComparison.Ordinal);
+            var canonical = CanonicalTarget(slash >= 0 ? key[..slash] : key);
+            if (string.Equals(canonical, wanted, StringComparison.Ordinal))
             {
-                return target.Name;
-            }
+                if (slash < 0)
+                {
+                    return target.Name;
+                }
 
-            if (ridSpecific is null && target.Name.StartsWith(representative + "/", StringComparison.OrdinalIgnoreCase))
-            {
-                ridSpecific = target.Name;
+                ridSpecific ??= target.Name;
             }
         }
 
         return ridSpecific;
+    }
+
+    /// <summary>
+    ///     A framework name in one spelling for comparison: the long form (<c>.NETCoreApp,Version=v8.0</c>,
+    ///     <c>.NETFramework,Version=v4.6.2</c>, <c>.NETStandard,Version=v2.0</c>) as its short
+    ///     folder name, and a platform's version dropped (<c>net8.0-windows7.0</c> is
+    ///     <c>net8.0-windows</c>), lower-cased.
+    /// </summary>
+    private static string CanonicalTarget(string name)
+    {
+        var value = name.Trim();
+        var at = value.IndexOf(",Version=v", StringComparison.OrdinalIgnoreCase);
+        if (at > 0)
+        {
+            var family = value[..at];
+            var version = value[(at + ",Version=v".Length)..];
+            var dash = version.IndexOf(',', StringComparison.Ordinal);
+            if (dash >= 0)
+            {
+                version = version[..dash];
+            }
+
+            value = family.ToLowerInvariant() switch
+            {
+                ".netcoreapp" => (Version.TryParse(version, out var core) && core.Major >= 5 ? "net" : "netcoreapp") + version,
+                ".netframework" => "net" + version.Replace(".", string.Empty, StringComparison.Ordinal),
+                ".netstandard" => "netstandard" + version,
+                _ => value,
+            };
+        }
+
+        var platform = value.IndexOf('-', StringComparison.Ordinal);
+        if (platform > 0)
+        {
+            value = value[..(platform + 1)] + value[(platform + 1)..].TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.');
+        }
+
+        return value.ToLowerInvariant();
     }
 
     private void ReadDepsJson(string filePath)
@@ -1083,8 +1151,8 @@ public sealed partial class PackageUrlResolver
                         continue;
                     }
 
-                    AddAssets(tables, library.Value, "runtime", purl, null, null);
-                    AddAssets(tables, library.Value, "compile", purl, null, null);
+                    AddAssets(tables, library.Value, "runtime", purl, null, null, target.Name);
+                    AddAssets(tables, library.Value, "compile", purl, null, null, target.Name);
                 }
             }
         }
@@ -1356,7 +1424,7 @@ public sealed partial class PackageUrlResolver
         return null;
     }
 
-    private void AddAssets(PackageTables tables, JsonElement libraryElement, string propertyName, string purl, string? libraryPath, IReadOnlyList<string>? packageFolders)
+    private void AddAssets(PackageTables tables, JsonElement libraryElement, string propertyName, string purl, string? libraryPath, IReadOnlyList<string>? packageFolders, string targetName)
     {
         if (!libraryElement.TryGetProperty(propertyName, out var assets) || assets.ValueKind != JsonValueKind.Object)
         {
@@ -1375,7 +1443,7 @@ public sealed partial class PackageUrlResolver
             var assemblyName = WithoutAssemblyExtension(fileName).ToString();
             if (!string.IsNullOrWhiteSpace(assemblyName))
             {
-                var version = AssetVersionOf(asset, libraryPath, packageFolders);
+                var version = AssetVersionOf(asset, libraryPath, packageFolders, purl, targetName);
                 _tree.AddAssembly(assemblyName, purl, version);
                 tables.AddAssembly(assemblyName, purl, version);
             }
@@ -1385,9 +1453,17 @@ public sealed partial class PackageUrlResolver
     /// <summary>
     ///     How an asset's assembly version is known: the <c>assemblyVersion</c> a deps.json
     ///     runtime entry carries, else the metadata of the file the restore output names in the
-    ///     package folders (read on first use). Null when neither is available.
+    ///     package folders (read on first use). When neither is available - a tree restored in a
+    ///     container or on another machine, whose packages are not in this machine's cache - the
+    ///     target framework decides (issue #148): a package its <c>PackageOverrides.txt</c> lists
+    ///     at this version or higher is superseded and its asset is the version 0.0.0.0, which
+    ///     loses to every bound copy; a target with no list to ask (no pack of that major, a
+    ///     .NET Framework or .NET Standard target) gives the same, because nothing shows the asset
+    ///     beat the framework copy. Only a package the framework does not supersede stays unknown,
+    ///     which keeps the asset as the evidence. The answer then never depends on the cache of
+    ///     the machine that scans.
     /// </summary>
-    private Lazy<Version?>? AssetVersionOf(JsonProperty asset, string? libraryPath, IReadOnlyList<string>? packageFolders)
+    private Lazy<Version?> AssetVersionOf(JsonProperty asset, string? libraryPath, IReadOnlyList<string>? packageFolders, string purl, string targetName)
     {
         if (asset.Value.ValueKind == JsonValueKind.Object && asset.Value.TryGetProperty("assemblyVersion", out var declared) && declared.ValueKind == JsonValueKind.String
             && Version.TryParse(declared.GetString(), out var declaredVersion))
@@ -1395,14 +1471,31 @@ public sealed partial class PackageUrlResolver
             return new Lazy<Version?>(declaredVersion);
         }
 
-        if (libraryPath is null || packageFolders is null || packageFolders.Count == 0 || string.IsNullOrEmpty(_root))
-        {
-            return null;
-        }
-
         var root = _root;
         var assetName = asset.Name;
-        return new Lazy<Version?>(() => NuGetRestoreCache.ReadAssetAssemblyVersion(root, packageFolders, libraryPath, assetName), LazyThreadSafetyMode.ExecutionAndPublication);
+        return new Lazy<Version?>(() =>
+        {
+            if (libraryPath is not null && packageFolders is { Count: > 0 } && !string.IsNullOrEmpty(root)
+                && NuGetRestoreCache.ReadAssetAssemblyVersion(root, packageFolders, libraryPath, assetName) is { } read)
+            {
+                return read;
+            }
+
+            return SupersededByFramework(purl, targetName) ? new Version(0, 0, 0, 0) : null;
+        }, LazyThreadSafetyMode.ExecutionAndPublication);
+    }
+
+    /// <summary>Whether the target's framework supersedes the package of this purl, or cannot be asked (the asset then loses).</summary>
+    private static bool SupersededByFramework(string purl, string targetName)
+    {
+        const string Prefix = "pkg:nuget/";
+        var at = purl.LastIndexOf('@');
+        if (!purl.StartsWith(Prefix, StringComparison.Ordinal) || at <= Prefix.Length || FrameworkPackageOverrides.MajorOf(targetName) is not { } major)
+        {
+            return true;
+        }
+
+        return FrameworkPackageOverrides.Supersedes(major, Uri.UnescapeDataString(purl[Prefix.Length..at]), Uri.UnescapeDataString(purl[(at + 1)..])) ?? true;
     }
 
     /// <summary>A project's tables have read its whole package closure; the tree-wide and outside-every-project tables never are one project's.</summary>
