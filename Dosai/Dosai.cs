@@ -3367,22 +3367,13 @@ public static partial class Dosai
 
             csharpCompilations = [];
             csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
+            // One compilation per (family, language version): a bridged tree is parsed again at
+            // the receiving plan's version (issue #149), so a path can name several tree
+            // instances, one per compilation, and only the home compilation's is analyzed.
+            var planTrees = new SourceFamilies.PlanTrees(keptByPath, globalUsings.Tree);
             foreach (var (plan, _, set) in familyReferenceSets)
             {
-                var trees = new List<CSharpSyntaxTree>();
-                if (globalUsings.Tree is { } implicitUsingsTree)
-                {
-                    trees.Add(implicitUsingsTree);
-                }
-
-                foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
-                {
-                    if (keptByPath.TryGetValue(file, out var tree))
-                    {
-                        trees.Add(tree);
-                    }
-                }
-
+                var trees = planTrees.For(plan);
                 if (trees.Count == 0)
                 {
                     continue;
@@ -3487,9 +3478,18 @@ public static partial class Dosai
 
         // Keyed lookups: a linear search per file was quadratic in the file count.
         var csharpTreesByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
-        foreach (var tree in csharpCompilations.SelectMany(compilation => compilation.SyntaxTrees).OfType<CSharpSyntaxTree>())
+        foreach (var compilation in csharpCompilations)
         {
-            csharpTreesByPath.TryAdd(tree.FilePath, tree);
+            foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
+            {
+                // The tree a file is analyzed from is its home compilation's own instance: a
+                // bridged copy in another compilation (another language version, or family) is
+                // bound against, never read here.
+                if (!csharpHomeByPath.TryGetValue(tree.FilePath, out var treeHome) || ReferenceEquals(treeHome, compilation))
+                {
+                    csharpTreesByPath.TryAdd(tree.FilePath, tree);
+                }
+            }
         }
         var vbTreesByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
         foreach (var tree in vbCompilations.SelectMany(compilation => compilation.SyntaxTrees).OfType<VisualBasicSyntaxTree>())

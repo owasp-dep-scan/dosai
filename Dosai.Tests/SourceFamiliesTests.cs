@@ -51,7 +51,7 @@ public class SourceFamiliesTests : IDisposable
     {
         var modern = Write("app", "app.csproj", Csproj("net8.0"));
         var first = Write("app", "A.cs", "class A { }");
-        var second = Write("lib", "lib.csproj", Csproj("net10.0"));
+        var second = Write("lib", "lib.csproj", Csproj("net8.0-windows"));
         var third = Write("lib", "B.cs", "class B { }");
 
         var partition = Partition(first, third);
@@ -59,9 +59,56 @@ public class SourceFamiliesTests : IDisposable
         Assert.True(partition.IsSingleFamily);
         var family = Assert.Single(partition.Families);
         Assert.Equal(SourceFamilies.FamilyKind.ModernNet, family.Kind);
-        Assert.Equal("net10.0", family.Moniker);
         Assert.Equal([first, third], family.CSharpFiles);
         Assert.Empty(partition.Diagnostics);
+    }
+
+    [Fact]
+    public void AModernTreeAtTwoLanguageVersionsIsOnePlanPerVersionAndEachBridgesIntoTheOther()
+    {
+        // net8.0 builds C# 12 and net10.0 C# 14, and one compilation holds one language version.
+        Write("app", "app.csproj", Csproj("net8.0"));
+        var first = Write("app", "A.cs", "class A { }");
+        Write("lib", "lib.csproj", Csproj("net10.0"));
+        var third = Write("lib", "B.cs", "class B { }");
+
+        var partition = Partition(first, third);
+
+        Assert.False(partition.IsSingleFamily);
+        Assert.Equal(2, partition.Families.Count);
+        Assert.All(partition.Families, plan => Assert.Equal(SourceFamilies.FamilyKind.ModernNet, plan.Kind));
+        // Highest version first: the version the tree used to parse at as a whole leads.
+        Assert.Equal(14, partition.Families[0].Version!.Value.Major);
+        Assert.Equal([third], partition.Families[0].CSharpFiles);
+        Assert.Equal([first], partition.Families[0].BridgeCSharpFiles);
+        Assert.Equal(12, partition.Families[1].Version!.Value.Major);
+        Assert.Equal([first], partition.Families[1].CSharpFiles);
+        Assert.Equal([third], partition.Families[1].BridgeCSharpFiles);
+        Assert.Contains(partition.Diagnostics, note => note.Contains("several C# language versions", StringComparison.Ordinal) && note.Contains("C# 12", StringComparison.Ordinal) && note.Contains("C# 14", StringComparison.Ordinal));
+        // One family: either plan takes the family's offers.
+        Assert.True(partition.OffersProject(partition.Families[0], Path.Combine(_root, "app")));
+    }
+
+    [Fact]
+    public void AFileBasedAppBesideAProjectIsItsOwnPlanAndIsNeverBridged()
+    {
+        Write("app", "app.csproj", Csproj("net8.0"));
+        var library = Write("app", "A.cs", "class A { }");
+        var script = Write("tools", "report.cs", "#!/usr/bin/env dotnet\nSystem.Console.WriteLine(1);\n");
+
+        var partition = Partition(library, script);
+
+        Assert.Equal(2, partition.Families.Count);
+        var projectPlan = partition.HomeByFile[library];
+        var scriptPlan = partition.HomeByFile[script];
+        Assert.NotSame(projectPlan, scriptPlan);
+        Assert.True(scriptPlan.FileBasedOnly);
+        Assert.False(projectPlan.FileBasedOnly);
+        Assert.True(scriptPlan.Version!.Value.IsPreview);
+        Assert.Equal(12, projectPlan.Version!.Value.Major);
+        // Nothing references an app, and nothing an app calls is a project of the tree.
+        Assert.Empty(projectPlan.BridgeCSharpFiles);
+        Assert.Empty(scriptPlan.BridgeCSharpFiles);
     }
 
     [Fact]

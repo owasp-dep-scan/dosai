@@ -272,35 +272,38 @@ public sealed class FrameworkContext
 
         var implicitUsingsTree = CSharpSourceParser.TryCreateImplicitUsingsTree(basePath);
         var csharpCompilations = new List<CSharpCompilation>();
+        var csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
+        var planTrees = new SourceFamilies.PlanTrees(keptByPath, implicitUsingsTree);
         foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
         {
-            var trees = new List<CSharpSyntaxTree>();
-            if (implicitUsingsTree is not null)
-            {
-                trees.Add(implicitUsingsTree);
-            }
-
-            foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
-            {
-                if (keptByPath.TryGetValue(file, out var tree))
-                {
-                    trees.Add(tree);
-                }
-            }
-
+            // One compilation per (family, language version, issue #149): a bridged file is a
+            // second tree of the same path, so the home map says which one a provider walks.
+            var trees = planTrees.For(plan);
             if (trees.Count == 0)
             {
                 continue;
             }
 
-            csharpCompilations.Add(CSharpCompilation.Create(
+            var compilation = CSharpCompilation.Create(
                 "Dosai.FrameworkAnalysis.CSharp",
                 syntaxTrees: trees,
                 references: set,
-                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            csharpCompilations.Add(compilation);
+            foreach (var file in plan.CSharpFiles)
+            {
+                if (keptByPath.ContainsKey(file))
+                {
+                    csharpHomeByPath[file] = compilation;
+                }
+            }
         }
 
         context.CSharpAll = csharpCompilations;
+        if (!partition.IsSingleFamily)
+        {
+            context._csharpHomeByPath = csharpHomeByPath;
+        }
 
         var vbTrees = context.SourceFiles
             .Where(file => file.EndsWith(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
@@ -445,14 +448,46 @@ public sealed class FrameworkContext
     {
         get
         {
-            var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
+            if (_csharpHomeByPath is not { } home)
+            {
+                var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
+                foreach (var compilation in CSharpAll)
+                {
+                    foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
+                    {
+                        if (seen.Add(tree))
+                        {
+                            yield return tree;
+                        }
+                    }
+                }
+
+                yield break;
+            }
+
+            // A bridged file is one tree per compilation that holds it (a compilation holds one
+            // language version, so each parses its own copy, issue #149): the path is the
+            // identity, and the tree a provider walks is the home compilation's own.
+            var homeTrees = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
             foreach (var compilation in CSharpAll)
             {
                 foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
                 {
-                    if (seen.Add(tree))
+                    if (home.TryGetValue(tree.FilePath, out var homeCompilation) && ReferenceEquals(homeCompilation, compilation))
                     {
-                        yield return tree;
+                        homeTrees[tree.FilePath] = tree;
+                    }
+                }
+            }
+
+            var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var compilation in CSharpAll)
+            {
+                foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
+                {
+                    if (seenPaths.Add(tree.FilePath))
+                    {
+                        yield return homeTrees.GetValueOrDefault(tree.FilePath) ?? tree;
                     }
                 }
             }
