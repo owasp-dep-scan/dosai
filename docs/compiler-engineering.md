@@ -83,23 +83,40 @@ scan root so it is deterministic across the run.
 A net4x tree reads the .NET Framework reference assemblies from the NuGet cache (issue #127):
 restore auto-fetches `microsoft.netframework.referenceassemblies.<tfm>`, and the exact package
 (highest version, layout `build/.NETFramework/v<Major.Minor[.Patch]>/` plus its `Facades/`, no
-cross-TFM substitution; a lower package version serves when the highest lacks the target's folder) owns the whole set the way a base reference pack owns the corlib, only
+a lower package version serves when the highest lacks the target's folder) owns the whole set the way a base reference pack owns the corlib, only
 stronger: mscorlib is the corlib, the process-wide runtime set fills nothing beside it, and the
 modern shared frameworks the tree declares (WindowsDesktop via `UseWindowsForms`) are not layered
 either, because the net4x pack already carries their types and the skip is reported. The net461 to net471 packs ship no
 `Facades/netstandard.dll`, so the SDK's `Microsoft.NET.Build.Extensions` netstandard facades
 (or, without an SDK, the process-wide `netstandard` facade for that name alone) are added with a
-diagnostic, and a call into a netstandard2.0 library binds. Without the
-package the tree degrades to the process-wide set under a diagnostic naming the package and the
-runtime base actually used. A netstandard2.0 tree reads the netstandard reference assemblies
+diagnostic, and a call into a netstandard2.0 library binds. When the exact
+package is not cached, the nearest cached net4x package stands in (the lowest version above the
+target, so net462 serves net452, else the highest below it) and the diagnostic names both the
+missing package and the substitute. With no net4x package at all, a net4x family of a mixed tree
+binds the base of the tree's representative target, and a single-family net4x tree degrades to
+the process-wide set; either way the diagnostic names the package and the base actually used. In a
+mixed tree, a family's shared-framework notes (the "was not layered" lines) consider only the
+projects that declare a target of that family. A netstandard2.0 tree reads the netstandard reference assemblies
 the same way (issue #154): the NETStandard.Library package's `build/netstandard2.0/ref/` set
 (highest version) owns the whole set, because binding a netstandard library against a modern
 runtime shadows the package assemblies its build compiles against - System.Memory resolved
 through a runtime facade, Microsoft.Bcl.AsyncInterfaces colliding with the runtime's own copy.
-netstandard2.1 keeps the process-wide base: its code type-forwards the 2.1-only surface to
-netstandard, and no 2.1 contract assembly ships in the package or the SDK. netcoreapp,
-netstandard1.x and undetectable targets keep the process-wide set with a diagnostic naming
-that base instead of silence.
+netstandard1.x binds the same 2.0 set (a 1.x library's surface fits within it, and a restored
+package assembly then wins over a runtime assembly of the same name). netstandard2.1 binds its
+own 2.1 contract set from the NETStandard.Library.Ref package (the NuGet cache, else the .NET
+`packs` folder, layout `ref/netstandard2.1/`), because the 2.0 set lacks the types 2.1 code uses
+(`IAsyncEnumerable<T>` and friends). netcoreapp and undetectable targets keep the process-wide set
+with a diagnostic naming that base instead of silence. Without the NETStandard.Library package, or
+the NETStandard.Library.Ref package for 2.1, a netstandard tree degrades to the process-wide set
+under a diagnostic.
+
+One consequence of the netstandard base to know about: an unrestored netstandard2.0 tree (no
+`project.assets.json`, no build output) no longer gets the bindings the modern process-wide base
+used to give for packages the project merely names. A `System.Text.Json` or `System.Memory`
+call that bound through the runtime now stays `Unresolved:` with no package purl, because the
+netstandard contract set carries neither and nothing was restored to supply them; the
+"Semantic binding failed" diagnostic counts the sites. Restoring the tree (`dotnet restore`)
+restores the bindings, and they then carry the package purls.
 
 A mixed tree does not bind one base at all: it compiles one Roslyn compilation per
 reference-pack family (issue #146). The files are partitioned by the family of the target each
