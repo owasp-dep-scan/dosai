@@ -1,0 +1,32 @@
+docs/compiler-engineering.md
+  s_bf34b69e7b5008::t_054f2205fa971b 103-107
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_bf34b69e7b5008::t_96fc63ffbaa007 1-168,173-175
+  s_bf34b69e7b5008::t_049459fbc607be 172
+  s_bf34b69e7b5008::t_64b34590fec43a 169-171
+Dosai/FrameworkReferences.cs
+  s_bf34b69e7b5008::t_0c3bea8bfa7b8d 68
+  s_bf34b69e7b5008::t_3dfc50768bc50f 62,67,69
+  s_bf34b69e7b5008::t_e48129e5171fe2 63-66,561
+  s_bf34b69e7b5008::t_b0b77ce9a8c78f 401
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_96a129900dc0ec 854-856,867-869
+Dosai.Tests/Issue127FrameworkBindingTests.cs
+  s_bf34b69e7b5008::t_19960acf8cc24c 212-214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08c67838d9d383323a6e05e36a239522fc64cf7e",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
