@@ -1,0 +1,43 @@
+AGENTS.md
+  s_a08a80753acc74::t_facfcbbe5c9535 42-58
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_a08a80753acc74::t_08538c49497515 525,747
+Dosai.Tests/Issue149LanguageVersionTests.cs
+  s_a08a80753acc74::t_bb772f5cc2ff87 12-17,164,171-172,175-181,192-193,224,232-233,266-267,516,520,524,526-527,534-536,538-632,634-688
+Dosai.Tests/SourceFamiliesTests.cs
+  s_a08a80753acc74::t_a226fd380dbf71 44-45,67,69-70,78-122,126,130-132,134,140-142,145-146,148-149,363-367
+Dosai/CSharpSourceParser.cs
+  s_a08a80753acc74::t_cc1847db23f712 400-405,448-450,452-470,477
+Dosai/CryptoAnalysis.cs
+  s_a08a80753acc74::t_e6fa9625b5e36b 559,582,603,606
+Dosai/DataFlow.cs
+  s_a08a80753acc74::t_80814ef45f1b6a 449,482,507,510
+Dosai/Dosai.cs
+  s_a08a80753acc74::t_b4f0e36a7a2d01 3134-3135,3308,3338,3363-3367,3370
+Dosai/Frameworks/FrameworkContext.cs
+  s_a08a80753acc74::t_b701d82421b9a9 265,276,281
+Dosai/GlobalUsings.cs
+  s_a08a80753acc74::t_e85da285a3c8cd 461,463,468,501-504,512
+Dosai/LanguageVersionDetection.cs
+  s_a08a80753acc74::t_260d3da260b04a 20-31,92,98,100-107,119-121,144-159,162,169-176,185,285,291-292,294,307,309,333-334,338-341,352-378
+Dosai/SourceFamilies.cs
+  s_a08a80753acc74::t_24cfa207a2d8a0 36-56,84,86,88-92,111-117,121,195-201,212-221,254,256-257,286,294,298,300,309-312,314,323,328,333-335,338,343-344,354-402,404,423-427,429-435,437-441,443,445-446,448,451-452,454,456,460-462,464-468,471-502,504-507,510-511,513-514,517-518,520,523-525,527-538,541,543-548,551-552,559-561,563,565-569,571-587,591,593,596,599,602,606
+docs/compiler-engineering.md
+  s_a08a80753acc74::t_c755622727c2dd 292-294,298-336,341
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2567a7b3a9f7daf6d4d7763d156f1d7e32f7f1ec",
+  "prompts": {},
+  "sessions": {
+    "s_a08a80753acc74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "07d2f25b-8ded-4581-8429-16f312bd58f6",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
