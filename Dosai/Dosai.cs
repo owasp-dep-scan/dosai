@@ -851,8 +851,9 @@ public static partial class Dosai
     ///     The diagnostic for unresolved source call sites, choosing the advice that matches why
     ///     binding failed: no framework references at all, missing installed packs, a net4x or
     ///     netstandard tree whose reference-assemblies package the NuGet cache lacks (the cases a
-    ///     restore fixes, because restore auto-fetches those packages), else the generic
-    ///     missing-or-conflicting message.
+    ///     restore fixes, because restore auto-fetches those packages), a mixed tree whose net4x
+    ///     projects bind the root-wide base (the one case scanning a project on its own fixes),
+    ///     else the generic missing-or-conflicting message.
     /// </summary>
     internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences)
         => FrameworkReferences.Current.References.Count == 0
@@ -863,7 +864,9 @@ public static partial class Dosai
                     ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the .NET Framework reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
                     : treeReferences.Diagnostic is { } netStandardNote && netStandardNote.Contains(FrameworkReferences.NetStandardPackAbsentMarker, StringComparison.Ordinal)
                         ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the netstandard reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
-                        : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+                        : treeReferences.Diagnostic is { } mixedNote && mixedNote.Contains(FrameworkReferences.NetFrameworkProjectNoteMarker, StringComparison.Ordinal)
+                            ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the tree's base follows its representative target, and the net4x projects named in the framework-reference diagnostics bind against that base, which no restore or build changes; scanning a net4x project on its own (--path the project directory) binds its .NET Framework reference assemblies from the NuGet cache.")
+                            : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
     {

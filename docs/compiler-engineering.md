@@ -100,7 +100,11 @@ colliding with the runtime's own copy. netcoreapp, netstandard1.x and undetectab
 the process-wide set with a diagnostic naming that base instead of silence, and a net4x
 project on a tree whose root-wide base is something else is named in a diagnostic and in
 `Metadata.ProjectGuardTargetFrameworks` (one base per scan root; per-project bases would need
-per-project compilations).
+per-project compilations). The mixed-tree note names the cost and the remedy, and the
+unresolved-call message picks it up (issue #146): where a net4x project binds a base its build
+does not use, a call the net4x build makes can come back unresolved or bind an overload the
+net4x build does not call, no restore or build changes that, and scanning the project on its
+own binds its .NET Framework reference assemblies.
 
 The tree's own assemblies (build output under the scan root) and the restore output's package
 assemblies join those framework references through `CompilationReferenceSet`, still one reference

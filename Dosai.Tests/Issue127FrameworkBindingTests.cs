@@ -209,6 +209,9 @@ public static class Probe
 
         var netStandard = set("The tree's representative target 'netstandard2.0' has no reference pack; the base framework references come from Dosai's own runtime.");
         Assert.Contains("framework references come from installed packs", Depscan.Dosai.UnresolvedCallDiagnostic(3, netStandard), StringComparison.Ordinal);
+        // The mixed tree (a net4x project beside a non-net4x base) names the per-project scan,
+        // the one remedy no restore or build can replace (issue #146).
+        Assert.Contains("scanning a net4x project on its own", Depscan.Dosai.UnresolvedCallDiagnostic(3, set($"Base framework references follow the root's representative target 'netstandard2.0'; 1 net4x project targeting net48 binds {FrameworkReferences.NetFrameworkProjectNoteMarker}, so a call the net4x build makes can come back unresolved.")), StringComparison.Ordinal);
         Assert.Contains("restoring or building the tree does not", Depscan.Dosai.UnresolvedCallDiagnostic(3, set("No reference pack for 'X' ...")), StringComparison.Ordinal);
         using (FrameworkReferences.OverrideForTesting(new FrameworkReferenceSet([], FrameworkReferences.NoneSource, null, [])))
         {

@@ -59,6 +59,14 @@ internal static class FrameworkReferences
     /// <summary>Marks the diagnostic of a netstandard target whose NETStandard.Library package is missing from the cache; restore auto-fetches that one too.</summary>
     internal const string NetStandardPackAbsentMarker = "reference assemblies (package NETStandard.Library)";
 
+    /// <summary>
+    ///     The phrase of the mixed-tree note (a net4x project beside a tree whose root-wide base
+    ///     is something else) that the unresolved-call message keys on, to name the one remedy
+    ///     that works there: scanning the net4x project on its own, because no restore, build or
+    ///     pack install changes a per-tree base (issue #146).
+    /// </summary>
+    internal const string NetFrameworkProjectNoteMarker = "against that base too";
+
     private const string FrameworkNamesResource = "Dosai.framework-assemblies.txt";
 
     /// <summary>The runtime's implementation assemblies (<c>System.Private.CoreLib</c> and friends), which the reference packs expose only through facades.</summary>
@@ -390,6 +398,7 @@ internal static class FrameworkReferences
         }
 
         AddBuiltFromSourceNote(notes, collector.BuiltFromSource);
+        AddNetFrameworkProjectNote(notes, root, moniker);
 
         if (collector.References.Count == 0 || collector.PackOrigins.Count == 0)
         {
@@ -549,7 +558,7 @@ internal static class FrameworkReferences
 
         var distinct = netFrameworkTargets.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
         notes.Add(string.Create(CultureInfo.InvariantCulture,
-            $"Base framework references follow the root's representative target '{moniker ?? "<none>"}'; {netFrameworkTargets.Count} net4x project{(netFrameworkTargets.Count == 1 ? "" : "s")} targeting {string.Join(", ", distinct.Take(5))}{(distinct.Count > 5 ? ", ..." : string.Empty)} bind{(netFrameworkTargets.Count == 1 ? "s" : "")} against that base too (Metadata.ProjectGuardTargetFrameworks lists every project's target)."));
+            $"Base framework references follow the root's representative target '{moniker ?? "<none>"}'; {netFrameworkTargets.Count} net4x project{(netFrameworkTargets.Count == 1 ? "" : "s")} targeting {string.Join(", ", distinct.Take(5))}{(distinct.Count > 5 ? ", ..." : string.Empty)} bind{(netFrameworkTargets.Count == 1 ? "s" : "")} against that base too, so a call the net4x build makes can come back unresolved or bind an overload the net4x build does not call (Metadata.ProjectGuardTargetFrameworks lists every project's target; scanning the project on its own binds its .NET Framework reference assemblies)."));
     }
 
     private static string? JoinNotes(List<string> notes) => notes.Count == 0 ? null : string.Join(" | ", notes);
