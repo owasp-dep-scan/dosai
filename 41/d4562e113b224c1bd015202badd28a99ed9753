@@ -1,0 +1,38 @@
+Dosai/PackageUrlResolver.cs
+  s_bf34b69e7b5008::t_88e0fe43ea8a6e 675-679
+  s_bf34b69e7b5008::t_e43a5eda3ee8b9 564-573,582,585,595,597
+  s_bf34b69e7b5008::t_45ca9e208c99cd 602-610
+  s_a8c523594712b9::t_6d1f002a6a964e 680-681
+Dosai/Dosai.cs
+  s_bf34b69e7b5008::t_b5f6cdcd4052f8 671,902,920,947,956,1137-1138,1180-1202,1218,1221-1222,1231-1234,1274-1277,3106,4400-4406
+docs/supply-chain-purl.md
+  s_bf34b69e7b5008::t_a37bb1856ce4d7 80-81
+Dosai.Tests/Issue148FrameworkPurlTests.cs
+  s_bf34b69e7b5008::t_8c0f0637174b6c 162-164
+  s_bf34b69e7b5008::t_1fd8509163e4cd 1-130,133-161,165-166
+  s_bf34b69e7b5008::t_72a842275d383d 131-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41d4562e113b224c1bd015202badd28a99ed9753",
+  "prompts": {},
+  "sessions": {
+    "s_a8c523594712b9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_d34d3dbd-39ce-4029-9f79-5cf9a757f54c",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
