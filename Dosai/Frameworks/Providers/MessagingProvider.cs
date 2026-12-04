@@ -51,7 +51,7 @@ foreach (var tree in ctx.CSharpTrees)
                 continue;
             }
 
-            var model = ctx.CSharp!.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
             var root = tree.GetCompilationUnitRoot();
             var rawUrls = ctx.RawUrlsFor(tree);
 
@@ -339,7 +339,7 @@ foreach (var tree in ctx.CSharpTrees)
                 continue;
             }
 
-            var model = ctx.CSharp!.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
             var root = tree.GetCompilationUnitRoot();
 
             foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
@@ -466,7 +466,7 @@ foreach (var tree in ctx.CSharpTrees)
                 continue;
             }
 
-            var model = ctx.CSharp!.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
             var root = tree.GetCompilationUnitRoot();
             var rawUrls = ctx.RawUrlsFor(tree);
 

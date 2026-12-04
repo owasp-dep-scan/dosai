@@ -1,20 +1,19 @@
 using Depscan;
 using Xunit;
-using Xunit.Sdk;
 
 namespace Depscan.Tests;
 
 /// <summary>
-///     Issue #146: a tree that mixes a net4x project with a netstandard or modern one binds the
-///     net4x project against the root-wide base. One compilation cannot hold two framework
-///     bases, so the analysis names what the reader is looking at instead of pretending: the
-///     mixed-tree note says which projects bind against which base and what that costs (calls
-///     the net4x build makes come back unresolved or bind an overload it does not call), and
-///     the unresolved-call message names the one remedy that works there - scanning the net4x
-///     project on its own, which binds its .NET Framework reference assemblies - instead of
-///     advising a restore that cannot help. Scanning the project alone resolves every handler
-///     call the whole-tree scan left unresolved. The net4x reference assemblies and the
-///     NETStandard.Library package must be in the NuGet cache for the binding assertions.
+///     Issue #146: a tree that mixes a net4x project with a netstandard or modern one used to
+///     bind every file against the root-wide base, so the net4x project's framework calls came
+///     back unresolved or bound an overload its build does not call. Source analysis now
+///     partitions the tree's files by reference-pack family and compiles one compilation per
+///     family, each against its own base (net4x the .NET Framework reference assemblies, modern
+///     .NET its packs); netstandard files analyze with the most modern family present and also
+///     compile into every other family so calls into them bind. The whole-tree scan therefore
+///     binds what previously needed scanning the net4x project alone. The net4x reference
+///     assemblies and the NETStandard.Library package must be in the NuGet cache for the
+///     binding assertions.
 /// </summary>
 public class Issue146MixedTreeTests
 {
@@ -94,6 +93,35 @@ namespace WebApp
 }
 """;
 
+    private const string BridgeSource = """
+namespace Bridge
+{
+    public class Validator
+    {
+        public bool IsValid(string value) => value.Length > 0;
+    }
+}
+""";
+
+    private const string Net4xCallsBridgeSource = """
+namespace WebApp
+{
+    public class EntryCheck
+    {
+        public bool Check(string value) => new Bridge.Validator().IsValid(value);
+    }
+}
+""";
+
+    private const string ModernCallsBridgeSource = """
+namespace Modern;
+
+public class Screening
+{
+    public bool Check(string value) => new Bridge.Validator().IsValid(value);
+}
+""";
+
     private static string BuildFixture(TempDir fixture)
     {
         Write(System.IO.Path.Combine(fixture.Path, "WebApp"), "WebApp.csproj", """
@@ -111,8 +139,11 @@ namespace WebApp
 """);
         Write(System.IO.Path.Combine(fixture.Path, "WebApp"), "Handler.cs", HandlerSource);
         Write(System.IO.Path.Combine(fixture.Path, "WebApp"), "Splitter.cs", SplitterSource);
-        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Modern.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n");
-        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "C.cs", "namespace Modern { public class C { public int M() => 1; } }\n");
+        Write(System.IO.Path.Combine(fixture.Path, "WebApp"), "EntryCheck.cs", Net4xCallsBridgeSource);
+        Write(System.IO.Path.Combine(fixture.Path, "Bridge"), "Bridge.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Bridge"), "Validator.cs", BridgeSource);
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Modern.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n");
+        Write(System.IO.Path.Combine(fixture.Path, "Modern"), "Screening.cs", ModernCallsBridgeSource);
         return fixture.Path;
     }
 
@@ -125,7 +156,7 @@ namespace WebApp
     }
 
     [SkippableFact]
-    public void Methods_MixedTree_NamesThePerProjectRemedyInTheUnresolvedCallDiagnostic()
+    public void Methods_MixedTree_BindsTheNet4xProjectAgainstItsOwnBase()
     {
         SkipUnlessReferenceAssembliesAreAvailable();
         using var fixture = new TempDir();
@@ -133,22 +164,28 @@ namespace WebApp
 
         var result = Depscan.Dosai.GetMethodsSlice(root);
 
-        // The net4x note names the projects, the consequence and the remedy; the unresolved-call
-        // message picks the branch that names the remedy that works here, not a restore.
+        // The per-family note names the families and where the netstandard files compile.
         Assert.Contains(result.Diagnostics ?? [], diagnostic =>
-            diagnostic.Contains("1 net4x project targeting net48", StringComparison.Ordinal)
-            && diagnostic.Contains("bind an overload the net4x build does not call", StringComparison.Ordinal)
-            && diagnostic.Contains("scanning the project on its own", StringComparison.Ordinal));
-        Assert.Contains(result.Diagnostics ?? [], diagnostic =>
-            diagnostic.Contains("Semantic binding failed for", StringComparison.Ordinal)
-            && diagnostic.Contains("scanning a net4x project on its own (--path the project directory)", StringComparison.Ordinal));
+            diagnostic.Contains("source analysis compiles each against its own base", StringComparison.Ordinal)
+            && diagnostic.Contains("'net8.0'", StringComparison.Ordinal)
+            && diagnostic.Contains("'net48'", StringComparison.Ordinal)
+            && diagnostic.Contains("compile into 'net48'", StringComparison.Ordinal)
+            && diagnostic.Contains("Metadata.ProjectGuardTargetFrameworks lists every project's target", StringComparison.Ordinal));
+
+        // Every handler call the old root-wide base left unresolved now binds: HttpContext,
+        // ConfigurationManager, SqlClient and Process all live in the net4x reference assemblies.
         var handlerRows = (result.MethodCalls ?? []).Where(call => (call.Path ?? string.Empty).Replace('\\', '/').EndsWith("Handler.cs", StringComparison.Ordinal)).ToList();
         Assert.NotEmpty(handlerRows);
-        Assert.Contains(handlerRows, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.DoesNotContain(handlerRows, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+
+        // The net4x project's own overload: its build declares Split(char[]), and the whole-tree
+        // scan binds exactly that, not whatever a modern base would pick.
+        var split = Assert.Single((result.MethodCalls ?? []).Where(call => call.TargetId!.Contains(".Split(", StringComparison.Ordinal)));
+        Assert.Contains("char[]", split.TargetId, StringComparison.Ordinal);
     }
 
     [SkippableFact]
-    public void Methods_Net4xProjectAlone_BindsWhatTheWholeTreeLeftUnresolved()
+    public void Methods_MixedTree_BindsLikeTheNet4xProjectScannedAlone()
     {
         SkipUnlessReferenceAssembliesAreAvailable();
         using var fixture = new TempDir();
@@ -157,19 +194,54 @@ namespace WebApp
         var whole = Depscan.Dosai.GetMethodsSlice(root);
         var alone = Depscan.Dosai.GetMethodsSlice(System.IO.Path.Combine(root, "WebApp"));
 
-        var wholeHandler = (whole.MethodCalls ?? []).Where(call => (call.Path ?? string.Empty).Replace('\\', '/').EndsWith("Handler.cs", StringComparison.Ordinal)).ToList();
-        var aloneHandler = (alone.MethodCalls ?? []).Where(call => (call.Path ?? string.Empty).Replace('\\', '/').EndsWith("Handler.cs", StringComparison.Ordinal)).ToList();
+        static List<string> HandlerTargets(MethodsSlice slice) =>
+            (slice.MethodCalls ?? [])
+                .Where(call => (call.Path ?? string.Empty).Replace('\\', '/').EndsWith("Handler.cs", StringComparison.Ordinal))
+                .Select(call => call.TargetId ?? string.Empty)
+                .Order(StringComparer.Ordinal)
+                .ToList();
 
-        // The project's own scan binds every handler call the whole-tree scan left unresolved:
-        // its .NET Framework reference assemblies are the base there.
-        Assert.NotEmpty(wholeHandler.Where(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved));
-        Assert.DoesNotContain(aloneHandler, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
-        Assert.True(aloneHandler.Count > wholeHandler.Count);
+        // The whole-tree scan and the project's own scan bind the same handler calls: the
+        // net4x family compiles against the same base either way, which is the fix (the
+        // whole-tree scan used to leave four of these unresolved).
+        var wholeTargets = HandlerTargets(whole);
+        var aloneTargets = HandlerTargets(alone);
+        Assert.NotEmpty(aloneTargets);
+        Assert.Equal(aloneTargets, wholeTargets);
+    }
 
-        // The net4x project's own scan binds the params char[] overload its build declares;
-        // the whole-tree scan binds whatever the root-wide base declares, which the note names
-        // as the cost of the shared base.
-        var aloneSplit = Assert.Single((alone.MethodCalls ?? []).Where(call => call.TargetId!.Contains(".Split(", StringComparison.Ordinal)));
-        Assert.Contains("char[]", aloneSplit.TargetId, StringComparison.Ordinal);
+    [SkippableFact]
+    public void Methods_MixedTree_BindsCallsIntoTheNetStandardBridgeFromBothFamilies()
+    {
+        SkipUnlessReferenceAssembliesAreAvailable();
+        using var fixture = new TempDir();
+        var root = BuildFixture(fixture);
+
+        var result = Depscan.Dosai.GetMethodsSlice(root);
+
+        // The bridge library's source compiles into both families, so the net48 project's call
+        // and the net8.0 project's call both bind its source symbol; neither is unresolved, and
+        // the bridge file's own inventory declares the target they name.
+        var bridgeCalls = (result.MethodCalls ?? []).Where(call => call.TargetId!.Contains("Bridge.Validator.IsValid", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, bridgeCalls.Count);
+        Assert.DoesNotContain(bridgeCalls, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.Contains((result.Methods ?? []), method => method.Name == "IsValid" && (method.FileName ?? string.Empty).EndsWith("Validator.cs", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public void DataFlows_MixedTree_BindsTheNet4xSink()
+    {
+        SkipUnlessReferenceAssembliesAreAvailable();
+        using var fixture = new TempDir();
+        var root = BuildFixture(fixture);
+
+        var result = DataFlowAnalyzer.Analyze(root);
+
+        // The SQL sinks under the SqlClient calls the net4x build makes bind through the net4x
+        // family (the SqlCommand constructor argument and ExecuteReader), so the flows appear
+        // in the whole-tree scan instead of vanishing as unresolved calls.
+        var sqlSlices = (result.Slices ?? []).Where(slice => slice.SinkCategory == "sql").ToList();
+        Assert.NotEmpty(sqlSlices);
+        Assert.Contains(sqlSlices, slice => (slice.Summary ?? string.Empty).Contains("ExecuteReader", StringComparison.Ordinal));
     }
 }

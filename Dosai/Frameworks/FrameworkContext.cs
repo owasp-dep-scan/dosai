@@ -8,9 +8,18 @@ namespace Depscan.Frameworks;
 /// <summary>The compilations built during source analysis, handed to framework providers for reuse.</summary>
 public sealed class SourceCompilations
 {
+    /// <summary>The first C# compilation: the only one on a single-family tree, the first family's on a mixed tree.</summary>
     public CSharpCompilation? CSharp { get; init; }
 
+    /// <summary>
+    ///     Every C# compilation, one per reference-pack family on a mixed tree (issue #146) and
+    ///     exactly one on a single-family tree, where it holds <see cref="CSharp" /> itself.
+    /// </summary>
+    public IReadOnlyList<CSharpCompilation> CSharpAll { get; init; } = [];
+
     public VisualBasicCompilation? VisualBasic { get; init; }
+
+    public IReadOnlyList<VisualBasicCompilation> VisualBasicAll { get; init; } = [];
 
     public static readonly SourceCompilations Empty = new();
 }
@@ -29,9 +38,20 @@ public sealed class FrameworkContext
 
     public string BasePath { get; }
 
-    public CSharpCompilation? CSharp { get; private set; }
+    /// <summary>The first C# compilation; null when the tree compiled none. Providers gate on this, walk <see cref="CSharpTrees" />.</summary>
+    public CSharpCompilation? CSharp => CSharpAll.Count > 0 ? CSharpAll[0] : null;
 
-    public VisualBasicCompilation? VisualBasic { get; private set; }
+    /// <summary>
+    ///     Every C# compilation of the tree: one per reference-pack family on a mixed tree
+    ///     (issue #146), in family order (modern .NET, .NET Framework, netstandard). Bridge
+    ///     trees (a netstandard library compiled into two families) appear in the first family
+    ///     that holds them, and every tree-facing helper dedupes on that order.
+    /// </summary>
+    public IReadOnlyList<CSharpCompilation> CSharpAll { get; private set; } = [];
+
+    public VisualBasicCompilation? VisualBasic => VisualBasicAll.Count > 0 ? VisualBasicAll[0] : null;
+
+    public IReadOnlyList<VisualBasicCompilation> VisualBasicAll { get; private set; } = [];
 
     public PackageUrlResolver PurlResolver { get; private set; } = null!;
 
@@ -109,7 +129,7 @@ public sealed class FrameworkContext
     /// </summary>
     private Dictionary<SyntaxTree, string> MaterializeTreeTexts()
     {
-        var trees = (CSharp?.SyntaxTrees ?? []).Concat(VisualBasic?.SyntaxTrees ?? []).ToArray();
+        var trees = CSharpTrees.Concat(VisualBasicAll.SelectMany(compilation => compilation.SyntaxTrees)).Distinct().ToArray();
         var texts = new string[trees.Length];
         DedicatedStack.ForEach("Dosai framework tree text", Math.Max(1, Dosai.MaxSymbolAnalysisWorkers), trees.Length,
             index => texts[index] = trees[index].ToString());
@@ -185,10 +205,27 @@ public sealed class FrameworkContext
     /// </summary>
     public static FrameworkContext FromCompilations(string basePath, CSharpCompilation? csharp, VisualBasicCompilation? visualBasic, PackageUrlResolver purlResolver)
     {
-        var context = new FrameworkContext(basePath)
+        var compilations = new SourceCompilations
         {
             CSharp = csharp,
+            CSharpAll = csharp is null ? [] : [csharp],
             VisualBasic = visualBasic,
+            VisualBasicAll = visualBasic is null ? [] : [visualBasic]
+        };
+        return FromCompilations(basePath, compilations, purlResolver);
+    }
+
+    /// <summary>
+    ///     Builds a context over every compilation of the tree, one per reference-pack family on
+    ///     a mixed tree (issue #146): providers see each tree once (family order decides which
+    ///     compilation answers a bridged tree's semantic model) and stay family-agnostic.
+    /// </summary>
+    public static FrameworkContext FromCompilations(string basePath, SourceCompilations compilations, PackageUrlResolver purlResolver)
+    {
+        var context = new FrameworkContext(basePath)
+        {
+            CSharpAll = compilations.CSharpAll,
+            VisualBasicAll = compilations.VisualBasicAll,
             PurlResolver = purlResolver
         };
         context.DiscoverFiles();
@@ -197,13 +234,21 @@ public sealed class FrameworkContext
 
     /// <summary>
     ///     Builds a context with fresh compilations. Used when framework analysis runs standalone
-    ///     (e.g. from the dataflows command). Reference resolution mirrors Dosai's source pipeline.
+    ///     (e.g. from the dataflows command). Reference resolution mirrors Dosai's source
+    ///     pipeline, including the per-family compilations of a mixed tree (issue #146).
     /// </summary>
     public static FrameworkContext Create(string basePath)
     {
         var context = new FrameworkContext(basePath) { PurlResolver = PackageUrlResolver.Create(basePath) };
         context.DiscoverFiles();
-        var references = BuildMetadataReferences(basePath);
+        var partition = SourceFamilies.PartitionSources(basePath, context.SourceFiles
+            .Where(file => file.EndsWith(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase)
+                || file.EndsWith(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
+            .ToArray());
+        foreach (var diagnostic in partition.Diagnostics)
+        {
+            context.Diagnostics.Add(new FrameworkDiagnostic("context", diagnostic));
+        }
 
         var csharpTrees = context.SourceFiles
             .Where(file => file.EndsWith(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
@@ -211,18 +256,43 @@ public sealed class FrameworkContext
             .Where(read => read.Text is not null)
             .Select(read => CSharpSourceParser.Parse(read.Text!, read.Path, basePath))
             .ToList();
-        if (CSharpSourceParser.TryCreateImplicitUsingsTree(basePath) is { } implicitUsingsTree)
+        var keptByPath = new Dictionary<string, CSharpSyntaxTree>(StringComparer.Ordinal);
+        foreach (var tree in csharpTrees)
         {
-            csharpTrees.Insert(0, implicitUsingsTree);
+            keptByPath.TryAdd(tree.FilePath, tree);
         }
-        if (csharpTrees.Count > 0)
+
+        var implicitUsingsTree = CSharpSourceParser.TryCreateImplicitUsingsTree(basePath);
+        var csharpCompilations = new List<CSharpCompilation>();
+        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
         {
-            context.CSharp = CSharpCompilation.Create(
-                "Dosai.FrameworkAnalysis.CSharp",
-                syntaxTrees: csharpTrees,
-                references: references,
-                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var trees = new List<CSharpSyntaxTree>();
+            if (implicitUsingsTree is not null)
+            {
+                trees.Add(implicitUsingsTree);
+            }
+
+            foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
+            {
+                if (keptByPath.TryGetValue(file, out var tree))
+                {
+                    trees.Add(tree);
+                }
+            }
+
+            if (trees.Count == 0)
+            {
+                continue;
+            }
+
+            csharpCompilations.Add(CSharpCompilation.Create(
+                partition.IsSingleFamily ? "Dosai.FrameworkAnalysis.CSharp" : $"Dosai.FrameworkAnalysis.CSharp.{plan.Moniker}",
+                syntaxTrees: trees,
+                references: set,
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
         }
+
+        context.CSharpAll = csharpCompilations;
 
         var vbTrees = context.SourceFiles
             .Where(file => file.EndsWith(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
@@ -230,16 +300,69 @@ public sealed class FrameworkContext
             .Where(read => read.Text is not null)
             .Select(read => (VisualBasicSyntaxTree)VisualBasicSyntaxTree.ParseText(read.Text!, path: read.Path))
             .ToList();
-        if (vbTrees.Count > 0)
+        var vbByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
+        foreach (var tree in vbTrees)
         {
-            context.VisualBasic = VisualBasicCompilation.Create(
-                "Dosai.FrameworkAnalysis.VisualBasic",
-                syntaxTrees: vbTrees,
-                references: references,
-                options: new VisualBasicCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            vbByPath.TryAdd(tree.FilePath, tree);
         }
 
+        var vbCompilations = new List<VisualBasicCompilation>();
+        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
+        {
+            var trees = new List<VisualBasicSyntaxTree>();
+            foreach (var file in plan.VbFiles.Concat(plan.BridgeVbFiles))
+            {
+                if (vbByPath.TryGetValue(file, out var tree))
+                {
+                    trees.Add(tree);
+                }
+            }
+
+            if (trees.Count == 0)
+            {
+                continue;
+            }
+
+            vbCompilations.Add(VisualBasicCompilation.Create(
+                partition.IsSingleFamily ? "Dosai.FrameworkAnalysis.VisualBasic" : $"Dosai.FrameworkAnalysis.VisualBasic.{plan.Moniker}",
+                syntaxTrees: trees,
+                references: set,
+                options: new VisualBasicCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+        }
+
+        context.VisualBasicAll = vbCompilations;
+
         return context;
+    }
+
+    /// <summary>
+    ///     One reference list per family, each built like <see cref="Dosai.GetSourceMethods" />
+    ///     builds the single set: the family's framework references with the tree's build output
+    ///     and restore-cache offers replayed into it (one reference per assembly name, highest
+    ///     version first, issue #81).
+    /// </summary>
+    private static List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)> FamilyReferenceSets(string basePath, SourceFamilies.PartitionPlan partition)
+    {
+        var sets = new List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)>();
+        foreach (var plan in partition.Families)
+        {
+            var references = new CompilationReferenceSet(FrameworkReferences.ForFamily(basePath, plan.Moniker).References);
+            foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension))
+            {
+                references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
+            }
+
+            // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
+            // the shared packages folder is never locked.
+            foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(basePath))
+            {
+                references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            sets.Add((plan, [.. references.References()]));
+        }
+
+        return sets;
     }
 
     /// <summary>Reads a source file for the standalone compilation, skipping unreadable files with a diagnostic instead of failing the run.</summary>
@@ -256,10 +379,57 @@ public sealed class FrameworkContext
         }
     }
 
-    public SemanticModel? GetSemanticModel(SyntaxTree tree) => CSharp?.GetSemanticModel(tree) ?? VisualBasic?.GetSemanticModel(tree);
+    public SemanticModel? GetSemanticModel(SyntaxTree tree)
+    {
+        _treeCompilation ??= IndexTreesByCompilation();
+        return _treeCompilation.TryGetValue(tree, out var compilation) ? compilation.GetSemanticModel(tree) : null;
+    }
 
-    /// <summary>Every C# syntax tree in the compilation.</summary>
-    public IEnumerable<CSharpSyntaxTree> CSharpTrees => CSharp?.SyntaxTrees.OfType<CSharpSyntaxTree>() ?? [];
+    /// <summary>
+    ///     Every tree of every compilation, keyed by tree reference: a bridge tree lives in two
+    ///     compilations and the first family in <see cref="CSharpAll" /> order (its analysis
+    ///     home) answers, so every caller of one tree sees one model. Built once because
+    ///     <c>Compilation.ContainsSyntaxTree</c> scans the tree list, which is quadratic when
+    ///     every provider asks per tree.
+    /// </summary>
+    private Dictionary<SyntaxTree, Compilation> IndexTreesByCompilation()
+    {
+        var byTree = new Dictionary<SyntaxTree, Compilation>(ReferenceEqualityComparer.Instance);
+        foreach (var compilation in CSharpAll.Concat<Compilation>(VisualBasicAll))
+        {
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                byTree.TryAdd(tree, compilation);
+            }
+        }
+
+        return byTree;
+    }
+
+    private Dictionary<SyntaxTree, Compilation>? _treeCompilation;
+
+    /// <summary>
+    ///     Every C# syntax tree, each exactly once: family order, then tree order within a
+    ///     family, with bridge trees kept at their first (home) family so no provider walks a
+    ///     tree twice (issue #146).
+    /// </summary>
+    public IEnumerable<CSharpSyntaxTree> CSharpTrees
+    {
+        get
+        {
+            var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
+            foreach (var compilation in CSharpAll)
+            {
+                foreach (var tree in compilation.SyntaxTrees.OfType<CSharpSyntaxTree>())
+                {
+                    if (seen.Add(tree))
+                    {
+                        yield return tree;
+                    }
+                }
+            }
+        }
+    }
 
     // Providers each walked every tree of the compilation for their node kinds - a dozen full
     // walks of the source, one thread, most of the framework phase on a large tree. The two
@@ -314,7 +484,7 @@ public sealed class FrameworkContext
     /// <summary>The distinct invocation names of every C# tree, gathered once, one tree per worker.</summary>
     private Dictionary<SyntaxTree, string[]> IndexInvocationNames()
     {
-        var trees = CSharp?.SyntaxTrees.ToArray() ?? [];
+        var trees = CSharpTrees.ToArray();
         var names = new string[trees.Length][];
         DedicatedStack.ForEach("Dosai framework invocation names", Math.Max(1, Dosai.MaxSymbolAnalysisWorkers), trees.Length, index =>
         {
@@ -346,7 +516,7 @@ public sealed class FrameworkContext
             if (_importedNamespaces is null)
             {
                 var set = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var tree in CSharp?.SyntaxTrees ?? [])
+                foreach (var tree in CSharpTrees)
                 {
                     foreach (var usingDirective in Declarations<UsingDirectiveSyntax>(tree))
                     {
@@ -355,7 +525,7 @@ public sealed class FrameworkContext
                     }
                 }
 
-                foreach (var tree in VisualBasic?.SyntaxTrees ?? [])
+                foreach (var tree in VisualBasicAll.SelectMany(compilation => compilation.SyntaxTrees))
                 {
                     foreach (var imports in ((VisualBasicSyntaxTree)tree).GetCompilationUnitRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleImportsClauseSyntax>())
                     {
@@ -435,27 +605,6 @@ public sealed class FrameworkContext
         }
 
         return false;
-    }
-
-    private static List<MetadataReference> BuildMetadataReferences(string basePath)
-    {
-        // One reference per assembly name, highest version first, as in Dosai's source pipeline
-        // (issue #81): a second copy of a name - a package's copy of a framework assembly, two
-        // projects' outputs, a cache copy of a framework facade - makes calls into it ambiguous.
-        var references = new CompilationReferenceSet(FrameworkReferences.Current.References);
-        foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension))
-        {
-            references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
-        }
-
-        // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
-        // the shared packages folder is never locked.
-        foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(basePath))
-        {
-            references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
-        }
-
-        return [.. references.References()];
     }
 
     private void DiscoverFiles()

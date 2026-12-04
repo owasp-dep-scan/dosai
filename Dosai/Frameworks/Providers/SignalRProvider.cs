@@ -49,7 +49,7 @@ public sealed class SignalRProvider : IFrameworkProvider
 
             foreach (var tree in ctx.CSharpTrees)
             {
-                var model = ctx.CSharp!.GetSemanticModel(tree);
+                var model = ctx.GetSemanticModel(tree)!;
                 var root = tree.GetCompilationUnitRoot();
                 var fileText = ctx.TextFor(tree);
                 var rawUrls = ProviderHelpers.ExtractRawUrls(fileText);

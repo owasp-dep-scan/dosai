@@ -203,20 +203,22 @@ public static class Probe
 
         // The net4x-absent note selects the restore advice; the netstandard and pack notes do not.
         var absent = set("No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache; the base framework references come from Dosai's own runtime (trusted-platform-assemblies, .NET 11), so APIs that differ. Restoring the tree fetches the package.");
-        var message = Depscan.Dosai.UnresolvedCallDiagnostic(3, absent);
+        var message = Depscan.Dosai.UnresolvedCallDiagnostic(3, absent, []);
         Assert.Contains("the .NET Framework reference assemblies are missing from the NuGet cache", message, StringComparison.Ordinal);
         Assert.Contains("restoring the tree fetches them", message, StringComparison.Ordinal);
         Assert.DoesNotContain("framework references come from installed packs", message, StringComparison.Ordinal);
 
         var netStandard = set("The tree's representative target 'netstandard2.0' has no reference pack; the base framework references come from Dosai's own runtime.");
-        Assert.Contains("framework references come from installed packs", Depscan.Dosai.UnresolvedCallDiagnostic(3, netStandard), StringComparison.Ordinal);
-        // The mixed tree (a net4x project beside a non-net4x base) names the per-project scan,
-        // the one remedy no restore or build can replace (issue #146).
-        Assert.Contains("scanning a net4x project on its own", Depscan.Dosai.UnresolvedCallDiagnostic(3, set($"Base framework references follow the root's representative target 'netstandard2.0'; 1 net4x project targeting net48 binds {FrameworkReferences.NetFrameworkProjectNoteMarker}, so a call the net4x build makes can come back unresolved.")), StringComparison.Ordinal);
-        Assert.Contains("restoring or building the tree does not", Depscan.Dosai.UnresolvedCallDiagnostic(3, set("No reference pack for 'X' ...")), StringComparison.Ordinal);
+        Assert.Contains("framework references come from installed packs", Depscan.Dosai.UnresolvedCallDiagnostic(3, netStandard, []), StringComparison.Ordinal);
+        // A mixed tree's net4x family carries its own base note in the source diagnostics (the
+        // root set names only the representative family, issue #146); the family note selects
+        // the restore advice exactly as the root note does.
+        var familyAbsent = set("Base framework references for target 'net48' come from Dosai's own runtime (trusted-platform-assemblies, .NET 11). No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache.");
+        Assert.Contains("restoring the tree fetches them", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null), [$"No .NET Framework 4.8 reference assemblies (package Microsoft.NETFramework.ReferenceAssemblies.net48) were found in the NuGet cache; the family diagnostic carries it."]), StringComparison.Ordinal);
+        Assert.Contains("restoring or building the tree does not", Depscan.Dosai.UnresolvedCallDiagnostic(3, set("No reference pack for 'X' ..."), []), StringComparison.Ordinal);
         using (FrameworkReferences.OverrideForTesting(new FrameworkReferenceSet([], FrameworkReferences.NoneSource, null, [])))
         {
-            Assert.Contains("Dosai resolved no framework metadata references", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null)), StringComparison.Ordinal);
+            Assert.Contains("Dosai resolved no framework metadata references", Depscan.Dosai.UnresolvedCallDiagnostic(3, set(null), []), StringComparison.Ordinal);
         }
     }
 
@@ -312,7 +314,7 @@ public static class Probe
             Assert.Contains(FrameworkReferences.NetStandardPackAbsentMarker, tree.Diagnostic, StringComparison.Ordinal);
             // The unresolved-call message names restore as the fix, the one thing that fetches
             // the package.
-            Assert.Contains("restoring the tree fetches them", Depscan.Dosai.UnresolvedCallDiagnostic(3, tree), StringComparison.Ordinal);
+            Assert.Contains("restoring the tree fetches them", Depscan.Dosai.UnresolvedCallDiagnostic(3, tree, []), StringComparison.Ordinal);
         }
     }
 
@@ -368,7 +370,7 @@ public static class Probe
     }
 
     [Fact]
-    public void Methods_MixedTree_NamesTheNet4xProjectsThatBindAgainstTheModernBase()
+    public void Methods_MixedTree_CompilesEachFamilyAgainstItsOwnBase()
     {
         using var fixture = new TempDir();
         Directory.CreateDirectory(System.IO.Path.Combine(fixture.Path, "modern"));
@@ -379,9 +381,12 @@ public static class Probe
         Write(System.IO.Path.Combine(fixture.Path, "legacy"), "Probe.cs", ProbeSource);
 
         var result = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        // The per-family note (issue #146): the tree holds two families and each compiles
+        // against its own base, so no project binds a foreign framework set.
         Assert.Contains(result.Diagnostics ?? [], diagnostic =>
-            diagnostic.Contains("Base framework references follow the root's representative target 'net10.0'", StringComparison.Ordinal)
-            && diagnostic.Contains("1 net4x project targeting net48 binds against that base too", StringComparison.Ordinal)
+            diagnostic.Contains("source analysis compiles each against its own base", StringComparison.Ordinal)
+            && diagnostic.Contains("'net10.0'", StringComparison.Ordinal)
+            && diagnostic.Contains("'net48'", StringComparison.Ordinal)
             && diagnostic.Contains("Metadata.ProjectGuardTargetFrameworks lists every project's target", StringComparison.Ordinal));
     }
 

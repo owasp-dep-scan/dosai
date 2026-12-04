@@ -460,7 +460,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
                 continue;
             }
 
-            var symbolInfo = ctx.CSharp.GetSemanticModel(invocation.SyntaxTree).GetSymbolInfo(argument.Expression);
+            var symbolInfo = ctx.GetSemanticModel(invocation.SyntaxTree)!.GetSymbolInfo(argument.Expression);
             // When the Map* overloads come from an unresolved framework reference, the method-group
             // conversion cannot complete and Symbol comes back null; the candidate set still names
             // the group's methods, so fall back to the unique candidate with this handler's name.
@@ -525,7 +525,7 @@ public sealed class MinimalApiProvider : IFrameworkProvider
                     return (LambdaSymbol(ctx, simple), ProviderHelpers.AttributesOf(simple.AttributeLists).ToList());
                 case IdentifierNameSyntax or MemberAccessExpressionSyntax when ctx.CSharp is not null:
                 {
-                    var symbolInfo = ctx.CSharp.GetSemanticModel(invocation.SyntaxTree).GetSymbolInfo(argument.Expression);
+                    var symbolInfo = ctx.GetSemanticModel(invocation.SyntaxTree)!.GetSymbolInfo(argument.Expression);
                     var name = argument.Expression is IdentifierNameSyntax identifier ? identifier.Identifier.Text : ((MemberAccessExpressionSyntax)argument.Expression).Name.Identifier.Text;
                     var method = symbolInfo.Symbol as IMethodSymbol ??
                                  symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().Where(candidate => candidate.Name == name).GroupBy(candidate => candidate.ToDisplayString()).Select(group => group.First()).FirstOrDefault();

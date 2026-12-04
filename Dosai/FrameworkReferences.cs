@@ -60,12 +60,12 @@ internal static class FrameworkReferences
     internal const string NetStandardPackAbsentMarker = "reference assemblies (package NETStandard.Library)";
 
     /// <summary>
-    ///     The phrase of the mixed-tree note (a net4x project beside a tree whose root-wide base
-    ///     is something else) that the unresolved-call message keys on, to name the one remedy
-    ///     that works there: scanning the net4x project on its own, because no restore, build or
-    ///     pack install changes a per-tree base (issue #146).
+    ///     The phrase of the mixed-tree note (a tree whose projects build for several target
+    ///     families) that the unresolved-call message keys on: source analysis compiles each
+    ///     family against its own base, so a mixed tree's unresolved calls are not caused by the
+    ///     base and the message says what the note means for binding (issue #146).
     /// </summary>
-    internal const string NetFrameworkProjectNoteMarker = "against that base too";
+    internal const string MixedFamilyNoteMarker = "source analysis compiles each against its own base";
 
     private const string FrameworkNamesResource = "Dosai.framework-assemblies.txt";
 
@@ -77,12 +77,16 @@ internal static class FrameworkReferences
     private static readonly Lock TreeResolveLock = new();
     private static readonly Dictionary<string, FrameworkReferenceSet> TreeResolvedByRoot = new(SafeFileRead.PathComparer);
 
+    /// <summary>Family resolutions by root and moniker, one key per (root, moniker) pair.</summary>
+    private static readonly Dictionary<string, FrameworkReferenceSet> FamilyResolvedByRoot = new(SafeFileRead.PathComparer);
+
     /// <summary>Forgets every per-root reference decision (see <see cref="TargetFrameworkDetection.ResetCaches" />). The process-wide <see cref="Current" /> set is immutable and stays.</summary>
     internal static void ResetTreeCache()
     {
         lock (TreeResolveLock)
         {
             TreeResolvedByRoot.Clear();
+            FamilyResolvedByRoot.Clear();
         }
     }
 
@@ -157,15 +161,69 @@ internal static class FrameworkReferences
         }
     }
 
-    private static FrameworkReferenceSet ResolveForTree(string root)
+    /// <summary>
+    ///     The framework references for one family of a mixed tree (issue #146): the resolution
+    ///     <see cref="ForTree(string)" /> makes, evaluated for <paramref name="moniker" /> as the
+    ///     base target instead of the tree's representative. Cached per scan root and moniker,
+    ///     cleared with the tree cache. A null moniker is the representative resolution.
+    /// </summary>
+    internal static FrameworkReferenceSet ForFamily(string? scanRoot, string? moniker)
+    {
+        // The test override wins the whole decision: tests that pin a reference set mean it.
+        if (Override.Value is { } overridden)
+        {
+            return overridden;
+        }
+
+        if (string.IsNullOrWhiteSpace(scanRoot) || moniker is null)
+        {
+            return ForTree(scanRoot);
+        }
+
+        string root;
+        try
+        {
+            root = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(scanRoot));
+        }
+        catch (ArgumentException)
+        {
+            return Current;
+        }
+
+        lock (TreeResolveLock)
+        {
+            var key = root + "\u0000" + moniker;
+            if (FamilyResolvedByRoot.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            var resolved = ResolveForTree(root, moniker);
+            FamilyResolvedByRoot[key] = resolved;
+            return resolved;
+        }
+    }
+
+    private static FrameworkReferenceSet ResolveForTree(string root) => ResolveForTree(root, null);
+
+    /// <summary>
+    ///     The same resolution with the base target pinned to <paramref name="monikerOverride" />:
+    ///     the family resolution of a mixed tree (issue #146), where one family's compilation
+    ///     binds, say, the net48 reference assemblies while the tree's representative stays
+    ///     net8.0. The tree's detected shared frameworks still layer as
+    ///     <see cref="ForTree(string)" /> layers them, because they were detected tree-wide.
+    /// </summary>
+    private static FrameworkReferenceSet ResolveForTree(string root, string? monikerOverride)
     {
         var current = Current;
         var notes = new List<string>();
 
         var detected = TreeFrameworks.Detect(root);
-        var moniker = FrameworkPreprocessorDefines.TrySelectRepresentative(TargetFrameworkDetection.Detect(root), out var representative)
-            ? representative
-            : null;
+        var moniker = monikerOverride is not null
+            ? monikerOverride
+            : FrameworkPreprocessorDefines.TrySelectRepresentative(TargetFrameworkDetection.Detect(root), out var representative)
+                ? representative
+                : null;
         // The base follows the family of the tree's representative target (issue #127), whether
         // or not the tree declares a second shared framework: modern .NET resolves a
         // Microsoft.NETCore.App pack, net4x the .NET Framework reference assemblies,
@@ -203,7 +261,6 @@ internal static class FrameworkReferences
                         $"The tree's representative target '{moniker}' has no reference pack; the base framework references come from Dosai's own runtime ({current.Source}, .NET {Environment.Version.Major})."));
             }
 
-            AddNetFrameworkProjectNote(notes, root, moniker);
             return new FrameworkReferenceSet(current.References, current.Source, JoinNotes(notes), current.Warnings);
         }
 
@@ -276,8 +333,6 @@ internal static class FrameworkReferences
             collector.OriginByName.Add(name, (key, $"fallback ({current.Source})"));
             filled++;
         }
-
-        AddNetFrameworkProjectNote(notes, root, moniker);
 
         if (collector.References.Count == 0 || collector.PackOrigins.Count == 0)
         {
@@ -383,7 +438,6 @@ internal static class FrameworkReferences
         if (pack is null)
         {
             notes.Add($"No netstandard reference assemblies (package NETStandard.Library) were found in the NuGet cache; the base framework references come from Dosai's own runtime ({current.Source}, .NET {Environment.Version.Major}), so a package assembly the build compiles against may bind through a runtime facade of the same name instead. Restoring the tree fetches the package.");
-            AddNetFrameworkProjectNote(notes, root, moniker);
             return new FrameworkReferenceSet(current.References, current.Source, JoinNotes(notes), current.Warnings);
         }
 
@@ -397,8 +451,6 @@ internal static class FrameworkReferences
         }
 
         AddBuiltFromSourceNote(notes, collector.BuiltFromSource);
-        AddNetFrameworkProjectNote(notes, root, moniker);
-
         if (collector.References.Count == 0 || collector.PackOrigins.Count == 0)
         {
             // The package directory exists but holds no readable assembly: the set stays the
@@ -528,35 +580,6 @@ internal static class FrameworkReferences
 
         var distinct = builtFromSource.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
         notes.Add($"{distinct.Count} framework pack assembl{(distinct.Count == 1 ? "y was" : "ies were")} left out because the tree builds {(distinct.Count == 1 ? "it" : "them")} from source ({string.Join(", ", distinct.Take(10))}{(distinct.Count > 10 ? ", ..." : string.Empty)}): a metadata copy beside the source makes their extension methods ambiguous.");
-    }
-
-    /// <summary>
-    ///     The mixed-tree note (issue #127): a net4x project inside a tree whose root-wide base is
-    ///     something else binds against that base, and the reader should see it. Scoped to net4x
-    ///     projects on purpose: netstandard and netcoreapp targets sit below modern targets in the
-    ///     representative ranking by design, so a family comparison would fire for every ordinary
-    ///     solution holding a netstandard2.0 library beside a modern app.
-    /// </summary>
-    private static void AddNetFrameworkProjectNote(List<string> notes, string root, string? moniker)
-    {
-        var netFrameworkTargets = new List<string>();
-        foreach (var project in TargetFrameworkDetection.ProjectsUnder(root, ".csproj").Concat(TargetFrameworkDetection.ProjectsUnder(root, ".fsproj")))
-        {
-            if (FrameworkPreprocessorDefines.TrySelectRepresentative(project.TargetFrameworks, out var projectRepresentative)
-                && ClassifyTargetForReferencePacks(projectRepresentative, out _) == ReferencePackTargetFamily.NetFramework)
-            {
-                netFrameworkTargets.Add(projectRepresentative);
-            }
-        }
-
-        if (netFrameworkTargets.Count == 0)
-        {
-            return;
-        }
-
-        var distinct = netFrameworkTargets.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToList();
-        notes.Add(string.Create(CultureInfo.InvariantCulture,
-            $"Base framework references follow the root's representative target '{moniker ?? "<none>"}'; {netFrameworkTargets.Count} net4x project{(netFrameworkTargets.Count == 1 ? "" : "s")} targeting {string.Join(", ", distinct.Take(5))}{(distinct.Count > 5 ? ", ..." : string.Empty)} bind{(netFrameworkTargets.Count == 1 ? "s" : "")} against that base too, so a call the net4x build makes can come back unresolved or bind an overload the net4x build does not call (Metadata.ProjectGuardTargetFrameworks lists every project's target; scanning the project on its own binds its .NET Framework reference assemblies)."));
     }
 
     private static string? JoinNotes(List<string> notes) => notes.Count == 0 ? null : string.Join(" | ", notes);

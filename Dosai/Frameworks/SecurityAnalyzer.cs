@@ -394,7 +394,7 @@ public static class SecurityAnalyzer
 
         foreach (var tree in context.CSharpTrees)
         {
-            var model = context.CSharp.GetSemanticModel(tree);
+            var model = context.GetSemanticModel(tree)!;
             foreach (var invocation in context.InvocationsNamed(tree, IsCorsRegistrationName))
             {
                 var syntacticName = ProviderHelpers.InvocationName(invocation);
@@ -866,7 +866,7 @@ public static class MiddlewareSecurityAnalyzer
         foreach (var tree in context.CSharpTrees)
         {
             var fileName = Path.GetFileName(tree.FilePath);
-            var model = context.CSharp.GetSemanticModel(tree);
+            var model = context.GetSemanticModel(tree)!;
             foreach (var invocation in context.InvocationsNamed(tree, name => name is "UseDeveloperExceptionPage" or "UseHttpsRedirection" or "UseHsts" or "CreateBuilder" or "CreateSlimBuilder" or "CreateEmptyBuilder" or "Clear" or "UseForwardedHeaders" or "Configure"))
             {
                 var name = ProviderHelpers.InvocationName(invocation);

@@ -37,7 +37,7 @@ public sealed partial class LlmSdkProvider : IFrameworkProvider
             }
 
             var root = tree.GetCompilationUnitRoot();
-            var model = ctx.CSharp!.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
 
             foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {

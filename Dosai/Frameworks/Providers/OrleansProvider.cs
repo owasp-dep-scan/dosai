@@ -24,7 +24,7 @@ public sealed class OrleansProvider : IFrameworkProvider
     {
         foreach (var tree in ctx.CSharpTrees)
         {
-            var model = ctx.CSharp!.GetSemanticModel(tree);
+            var model = ctx.GetSemanticModel(tree)!;
             var rawUrls = ctx.RawUrlsFor(tree);
 
             // ---- Server-side grains ----
