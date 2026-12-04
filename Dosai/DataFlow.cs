@@ -2076,7 +2076,7 @@ public static partial class DataFlowAnalyzer
     ///     restore-cache offers replayed into it, so the per-name unification (one reference per
     ///     assembly name, highest version first, issue #81) picks the same copy per family it
     ///     picked when the tree compiled as one. A single-family tree keeps exactly the set and
-    ///     diagnostics order <see cref="GetMetadataReferences" /> produced.
+    ///     diagnostics order the previous single-set builder produced.
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition)
     {

@@ -1857,8 +1857,8 @@ public static partial class CryptoAnalyzer
     ///     One reference list per family of the tree's <see cref="SourceFamilies" /> partition
     ///     (issue #146), each with the tree's build-output and restore-cache offers replayed into
     ///     it (one reference per assembly name, highest version first, issue #81). A
-    ///     single-family tree keeps exactly the set and diagnostics order
-    ///     <see cref="GetMetadataReferences" /> produced.
+    ///     single-family tree keeps exactly the set and diagnostics order the previous
+    ///     single-set builder produced.
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition)
     {
