@@ -1,0 +1,19 @@
+Dosai.Tests/Issue146MixedTreeTests.cs
+  s_bf34b69e7b5008::t_8df10049360f21 183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d252e079b052c201a3673bec22bafa50ef3d8534",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
