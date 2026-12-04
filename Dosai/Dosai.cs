@@ -4432,7 +4432,11 @@ public static partial class Dosai
             // method calls / object creation / property access / event assignment
             if (model is not null)
             {
-                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], dispatchSiblingsByPath.TryGetValue(sourceFilePath, out var dispatchSiblings) ? dispatchSiblings : [], !familyPartition.IsSingleFamily, allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
+                bool IsBridgedInto(SyntaxTree tree, Compilation compilation)
+                    => (csharpHomeByPath.TryGetValue(tree.FilePath, out var csharpHome) && !ReferenceEquals(csharpHome, compilation))
+                       || (vbHomeByPath.TryGetValue(tree.FilePath, out var vbHome) && !ReferenceEquals(vbHome, compilation));
+
+                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], dispatchSiblingsByPath.TryGetValue(sourceFilePath, out var dispatchSiblings) ? dispatchSiblings : [], familyPartition.IsSingleFamily ? null : tree => IsBridgedInto(tree, model.Compilation), allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
                 var operationNodes = csRoot is not null
                     // A primary constructor's base-type arguments (`class D(int x) : B(x)`) are its
                     // constructor initializer.
@@ -4984,7 +4988,7 @@ public static partial class Dosai
         return string.Empty;
     }
 
-    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, bool recordOverloadFailures, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
+    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
@@ -5331,7 +5335,7 @@ public static partial class Dosai
             // net48 caller) fails overload resolution against methods that do exist. The call
             // stays on the graph as an unresolved site instead of vanishing; a single-family
             // tree keeps the rule above.
-            overloadFailure = recordOverloadFailures && IsOverloadFailureIntoSource(operation.Syntax);
+            overloadFailure = isBridgedTree is not null && IsOverloadFailureIntoSource(operation.Syntax);
             return overloadFailure;
         }
 
@@ -5345,7 +5349,11 @@ public static partial class Dosai
             };
             return info.CandidateReason == CandidateReason.OverloadResolutionFailure
                 && info.CandidateSymbols.Length > 0
-                && info.CandidateSymbols.All(candidate => candidate.Locations.Any(location => location.IsInSource));
+                && info.CandidateSymbols.All(candidate => candidate.Locations.Any(location => location.IsInSource))
+                // Only a candidate that another family's library brought into this compilation
+                // can fail for a signature the family's own references do not supply; a
+                // candidate in the family's own trees binds as it always did.
+                && info.CandidateSymbols.Any(candidate => candidate.Locations.Any(location => location.SourceTree is { } tree && isBridgedTree!(tree)));
         }
 
         /// <summary>

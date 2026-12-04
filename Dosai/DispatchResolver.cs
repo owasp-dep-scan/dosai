@@ -282,11 +282,30 @@ internal static class DispatchResolver
                 return null;
             }
 
-            var definition = method.OriginalDefinition.ToDisplayString();
-            var mapped = containing.GetMembers(method.Name).OfType<IMethodSymbol>().FirstOrDefault(candidate =>
-                candidate.MethodKind == method.MethodKind
-                && candidate.Parameters.Length == method.Parameters.Length
-                && string.Equals(candidate.OriginalDefinition.ToDisplayString(), definition, StringComparison.Ordinal));
+            // The same member of another family's compilation is found without rendering a display
+            // string per member per call site (the render cache keys one run's symbols): a source
+            // method by its declaring syntax, which the compilations share, and a metadata method
+            // by name and arity, rendered only when overloads of that shape remain.
+            var definition = method.OriginalDefinition;
+            var sameShape = containing.GetMembers(method.Name).OfType<IMethodSymbol>()
+                .Where(candidate => candidate.MethodKind == method.MethodKind && candidate.Parameters.Length == method.Parameters.Length)
+                .ToList();
+            IMethodSymbol? mapped;
+            if (definition.DeclaringSyntaxReferences.Length > 0)
+            {
+                mapped = sameShape.FirstOrDefault(candidate => candidate.OriginalDefinition.DeclaringSyntaxReferences.Any(reference =>
+                    definition.DeclaringSyntaxReferences.Any(wanted => wanted.SyntaxTree == reference.SyntaxTree && wanted.Span == reference.Span)));
+            }
+            else if (sameShape.Count <= 1)
+            {
+                mapped = sameShape.FirstOrDefault();
+            }
+            else
+            {
+                var rendered = definition.ToDisplayString();
+                mapped = sameShape.FirstOrDefault(candidate => string.Equals(candidate.OriginalDefinition.ToDisplayString(), rendered, StringComparison.Ordinal));
+            }
+
             if (mapped is null || method.TypeArguments.Length == 0)
             {
                 return mapped;
