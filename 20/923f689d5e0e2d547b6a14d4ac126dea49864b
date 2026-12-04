@@ -1,0 +1,25 @@
+Dosai/FrameworkReferences.cs
+  s_bf34b69e7b5008::t_0dcf1924001082 369-372,393,419-420,596-600,602
+docs/compiler-engineering.md
+  s_bf34b69e7b5008::t_fc3c6d22ea7e5f 94,96-101
+Dosai.Tests/Issue127FrameworkBindingTests.cs
+  s_bf34b69e7b5008::t_9db201e087e063 120,122-123,125
+Dosai.Tests/Issue154NetStandardBindingTests.cs
+  s_bf34b69e7b5008::t_fc3c6d22ea7e5f 12-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "20923f689d5e0e2d547b6a14d4ac126dea49864b",
+  "prompts": {},
+  "sessions": {
+    "s_bf34b69e7b5008": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_b8990d93-86b2-43ff-878c-2031ce6f8703",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
