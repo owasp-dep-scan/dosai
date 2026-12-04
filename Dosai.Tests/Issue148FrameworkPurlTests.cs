@@ -169,13 +169,15 @@ public static class Program
     {
         using var fixture = new TempDir();
         // OldLib's shape (issue #81's fixture): the closure evidences the assembly itself, so a
-        // record bound to the framework's copy of that name reports the project's own version.
-        Write(System.IO.Path.Combine(fixture.Path, "OldLib"), "OldLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+        // record bound to the framework's copy of that name reports the project's own version
+        // when no asset file can say it lost and the framework does not supersede the package
+        // (net11.0's override list stops far below 99.0.0).
+        Write(System.IO.Path.Combine(fixture.Path, "OldLib"), "OldLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>\n");
         Write(System.IO.Path.Combine(fixture.Path, "OldLib", "obj"), "project.assets.json", """
 {
   "version": 3,
-  "targets": { "net10.0": { "System.Text.Json/4.7.2": { "type": "package", "compile": { "lib/net8.0/System.Text.Json.dll": {} } } } },
-  "libraries": { "System.Text.Json/4.7.2": { "type": "package", "path": "system.text.json/4.7.2" } },
+  "targets": { "net11.0": { "System.Text.Json/99.0.0": { "type": "package", "compile": { "lib/net8.0/System.Text.Json.dll": {} } } } },
+  "libraries": { "System.Text.Json/99.0.0": { "type": "package", "path": "system.text.json/99.0.0" } },
   "project": { "restore": { "projectPath": "OldLib.csproj" } }
 }
 """);
@@ -193,7 +195,7 @@ public static class Program
         var resolver = PackageUrlResolver.Create(fixture.Path);
 
         var oldLibLocation = System.IO.Path.Combine("OldLib", "Class1.cs");
-        Assert.Equal("pkg:nuget/System.Text.Json@4.7.2", resolver.Resolve(assembly: "System.Text.Json, Version=8.0.0.0, Culture=neutral", symbol: "System.Text.Json.JsonSerializer.Serialize(object)", location: oldLibLocation, boundToTreeAssembly: true));
+        Assert.Equal("pkg:nuget/System.Text.Json@99.0.0", resolver.Resolve(assembly: "System.Text.Json, Version=8.0.0.0, Culture=neutral", symbol: "System.Text.Json.JsonSerializer.Serialize(object)", location: oldLibLocation, boundToTreeAssembly: true));
         var httpLocation = System.IO.Path.Combine("Http", "Program.cs");
         Assert.Equal("pkg:nuget/System.Net.Http", resolver.Resolve(assembly: "System.Net.Http, Version=11.0.0.0, Culture=neutral", symbol: "System.Net.Http.HttpClient.get_Timeout():System.TimeSpan", location: httpLocation, boundToTreeAssembly: true));
     }

@@ -1167,7 +1167,7 @@ internal static class FrameworkReferences
             : [];
     }
 
-    private static IEnumerable<string> PackDirectories()
+    internal static IEnumerable<string> PackDirectories()
     {
         var roots = new List<string>();
         foreach (var variable in new[] { "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64" })
