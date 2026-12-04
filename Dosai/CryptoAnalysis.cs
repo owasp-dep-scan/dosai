@@ -600,22 +600,10 @@ public static partial class CryptoAnalyzer
 
             csharpCompilations = [];
             csharpHomeByPath = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
+            var planTrees = new SourceFamilies.PlanTrees(keptByPath, implicitUsingsTree);
             foreach (var (plan, references) in familyReferences)
             {
-                var trees = new List<CSharpSyntaxTree>();
-                if (implicitUsingsTree is not null)
-                {
-                    trees.Add(implicitUsingsTree);
-                }
-
-                foreach (var file in plan.CSharpFiles.Concat(plan.BridgeCSharpFiles))
-                {
-                    if (keptByPath.TryGetValue(file, out var tree))
-                    {
-                        trees.Add(tree);
-                    }
-                }
-
+                var trees = planTrees.For(plan);
                 if (trees.Count == 0)
                 {
                     continue;

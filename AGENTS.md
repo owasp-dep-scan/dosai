@@ -39,7 +39,17 @@ dotnet test ./Dosai.sln
 - Prefer Roslyn `IOperation` over syntax-only analysis when semantic accuracy matters.
 - Parse C# only through `CSharpSourceParser.Parse`. Analyzed source may use a newer language
   version than the referenced compiler's default, and a parse error silently drops the file from
-  every result, so the accepted language version stays a single decision. The parser also
+  every result, so the accepted language version stays a single decision, made per file by
+  `LanguageVersionDetection.ForFile` (the nearest project's version; a file-based app or loose
+  top-level-statements snippet its own; anything else the tree's representative). Roslyn rejects
+  one compilation whose trees carry different language versions, so compilations are per
+  (family, version): `SourceFamilies.PartitionSources` makes one plan for each, a project's files
+  are bridged into the other versions' plans and parsed again at the receiving version
+  (`SourceFamilies.PlanTrees`, `CSharpSourceParser.AtLanguageVersion`), bridged trees are never
+  analyzed there, and a file-based app is never bridged. A path can therefore name several tree
+  instances: identify a file by path, never by tree reference, and read the analyzed tree from
+  the file's home compilation (`CSharpHomeByPath`). Under a confinement scope the
+  above-root `Directory.Build` lookup stops at the confined root. The parser also
   enables the `FileBasedProgram` feature so file-based app `#:` directives parse as trivia;
   `#:package` lines surface as dependencies in `GetSourceMethods`, and an exact
   `#:package Id@Version` (or F# `#r "nuget: Id, Version"`) pins its purl through

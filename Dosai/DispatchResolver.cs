@@ -20,7 +20,7 @@ internal static class DispatchResolver
         private static readonly AsyncLocal<Action<INamedTypeSymbol, IMethodSymbol>?> BeforeInterfaceResolution = new();
 
         private readonly Compilation _compilation;
-        private readonly HashSet<SyntaxTree> _trees;
+        private readonly Dictionary<string, SyntaxTree> _treesByPath;
         private readonly List<ConcreteTypeEntry> _concreteTypes;
         private readonly bool _hasInstantiationEvidence;
         private readonly Dictionary<ISymbol, List<ConcreteTypeEntry>> _typesByInterface;
@@ -32,7 +32,14 @@ internal static class DispatchResolver
             Dictionary<ISymbol, List<ConcreteTypeEntry>> typesByInterface, Dictionary<ISymbol, List<ConcreteTypeEntry>> typesByBaseType)
         {
             _compilation = compilation;
-            _trees = new HashSet<SyntaxTree>(compilation.SyntaxTrees, ReferenceEqualityComparer.Instance);
+            // By path: a file that several compilations hold is one tree per compilation when
+            // they parse at different language versions (issue #149), the same text each time.
+            _treesByPath = new Dictionary<string, SyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                _treesByPath.TryAdd(tree.FilePath, tree);
+            }
+
             _concreteTypes = concreteTypes;
             _hasInstantiationEvidence = hasInstantiationEvidence;
             _typesByInterface = typesByInterface;
@@ -229,9 +236,14 @@ internal static class DispatchResolver
             INamedTypeSymbol? mappedOriginal = null;
             foreach (var reference in original.DeclaringSyntaxReferences)
             {
-                if (_trees.Contains(reference.SyntaxTree))
+                if (_treesByPath.TryGetValue(reference.SyntaxTree.FilePath, out var ownTree))
                 {
-                    mappedOriginal = _compilation.GetSemanticModel(reference.SyntaxTree).GetDeclaredSymbol(reference.GetSyntax()) as INamedTypeSymbol;
+                    var declaration = ReferenceEquals(ownTree, reference.SyntaxTree)
+                        ? reference.GetSyntax()
+                        : ownTree.GetRoot().FindNode(reference.Span);
+                    mappedOriginal = declaration.RawKind == reference.GetSyntax().RawKind
+                        ? _compilation.GetSemanticModel(ownTree).GetDeclaredSymbol(declaration) as INamedTypeSymbol
+                        : null;
                     break;
                 }
             }

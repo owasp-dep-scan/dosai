@@ -398,9 +398,9 @@ internal static class FrameworkPreprocessorDefines
 ///     the newer way, and a net8.0 project parsed at C# 14 bound <c>names.Reverse()</c> to the
 ///     span extension and read a <c>field</c> identifier in an accessor as the synthesized
 ///     backing field, losing calls the project's own build makes (issue #149). A tree of
-///     projects building at different versions parses at one representative - the highest any
-///     project builds with, because one compilation holds one language version - with a
-///     diagnostic naming the disagreement. Scan roots with no project naming a C# version keep
+///     projects building at different versions parses each file at its own project's version,
+///     and the compilations are split by version (<see cref="SourceFamilies" />) because one
+///     compilation holds one language version, with a diagnostic naming the disagreement. Scan roots with no project naming a C# version keep
 ///     Preview, the historical newest-grammar parse, as does every target whose default the
 ///     referenced compiler cannot name (a net11.0 tree's C# 15).
 /// </remarks>
@@ -444,12 +444,28 @@ public static class CSharpSourceParser
             rootPath is null ? GetParseOptions(TryGetDirectory(path)) : GetParseOptionsForFile(rootPath, path), path);
 
     /// <summary>
-    ///     Parse options for one file under a scan root: the language version the tree builds at
-    ///     (one compilation holds one version) with the file's nearest project's preprocessor
-    ///     symbols, else the root's.
+    ///     Parse options for one file under a scan root: the language version the file's own
+    ///     project builds at (<see cref="LanguageVersionDetection.ForFile" />) with that
+    ///     project's preprocessor symbols, else the root's.
     /// </summary>
     internal static CSharpParseOptions GetParseOptionsForFile(string rootPath, string filePath) =>
-        OptionsForTargets(LanguageVersionDetection.ForRoot(rootPath).Choice, TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
+        OptionsForTargets(LanguageVersionDetection.ForFile(rootPath, filePath), TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
+
+    /// <summary>
+    ///     <paramref name="tree" /> at <paramref name="languageVersion" />: the same tree when it
+    ///     already parsed at that version, else its text parsed again with the same path and
+    ///     preprocessor symbols. A compilation holds one language version, so a tree that one
+    ///     compilation analyzes and another only binds against is parsed once for each
+    ///     (<see cref="SourceFamilies.PlanTrees" />). The text is the tree's own, so file-local
+    ///     usings written in and reference-source trimming carry over.
+    /// </summary>
+    internal static CSharpSyntaxTree AtLanguageVersion(CSharpSyntaxTree tree, LanguageVersion languageVersion)
+    {
+        var options = (CSharpParseOptions)tree.Options;
+        return options.SpecifiedLanguageVersion == languageVersion
+            ? tree
+            : (CSharpSyntaxTree)CSharpSyntaxTree.ParseText(tree.GetText(), options.WithLanguageVersion(languageVersion), tree.FilePath);
+    }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CSharpParseOptions> ParseOptionsByTargets = new(StringComparer.Ordinal);
 
