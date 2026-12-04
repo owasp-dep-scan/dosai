@@ -202,8 +202,11 @@ Dosai now creates per-language compilations from all source files in the inspect
 - C#: `CSharpCompilation.Create("Dosai.SourceAnalysis.CSharp", ...)`
 - VB.NET: `VisualBasicCompilation.Create("Dosai.SourceAnalysis.VisualBasic", ...)`
 
-All C# parsing goes through one helper (`CSharpSourceParser`), which parses with
-`LanguageVersion.Preview` - the widest grammar the referenced compiler accepts - plus the
+All C# parsing goes through one helper (`CSharpSourceParser`), which parses at the language
+version the analyzed project builds with - its `<LangVersion>` when set (read through the
+project's imports and the nearest `Directory.Build.props`/`targets`), else the target
+framework's documented default (net8.0 builds C# 12, netstandard2.0 C# 7.3, net4x C# 7.3; see
+`LanguageVersionDetection`) - plus the
 `FileBasedProgram` parser feature, so the `#:` directives of file-based apps
 (`dotnet run app.cs`) parse as trivia instead of reporting CS9298 on every directive line.
 The parse options also define the preprocessor symbols of the file's target framework (see the
@@ -218,9 +221,16 @@ compiler Dosai references, and source that fails to parse disappears from the in
 graph, and data-flow results without an error. C# 15 syntax - union declarations, `closed`
 hierarchies, extension indexers, collection expression arguments, labeled `break`/`continue`,
 the `unsafe(...)`/pointer-relaxation shapes, and the `safe` modifier on extern members and
-explicit-layout fields - is the current example; the Roslyn 5.9.0 line parses them only under
-`Preview`, because its `Default` is still C# 14. Preview only widens the accepted grammar; it
-does not change the meaning of source that already parsed.
+explicit-layout fields - is the current example; the Roslyn 5.9.0 line parses it only under
+`Preview`, because it names no CSharp15 value. A target whose default the compiler cannot name
+(net11.0's C# 15) therefore parses at `Preview`, and so does a tree where no project names a
+version. Parsing newer than the project builds with is not a pure widening: a construct that
+binds differently under the newer rules binds the newer way, which is why the per-target default
+matters (issue #149: a net8.0 project parsed at C# 14 bound `names.Reverse()` to the span
+extension and read a `field` identifier in an accessor as the synthesized backing field). One
+compilation cannot hold two language versions, so a tree of projects building at different
+versions parses at the highest any project builds with, and a diagnostic names the
+disagreement.
 
 File-based apps are analyzed like any other C# file: the `#:` directives become trivia, the
 top-level statements report the compiler-synthesized `<Main>$` entry point, and a `#:package

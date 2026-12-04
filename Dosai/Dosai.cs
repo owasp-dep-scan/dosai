@@ -946,9 +946,9 @@ public static partial class Dosai
     }
 
     /// <summary>
-    ///     <see cref="GetSourceMethods" /> wrapped in its debug phase. The pipeline's twelve-part
-    ///     tuple stays inside this helper instead of forcing GetMethodsSlice to pre-declare every
-    ///     element just to scope a phase around the call.
+    ///     <see cref="GetSourceMethods" /> wrapped in its debug phase. The pipeline's tuple stays
+    ///     inside this helper instead of forcing GetMethodsSlice to pre-declare every element
+    ///     just to scope a phase around the call.
     /// </summary>
     private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) AnalyzeSourcesWithDebugLogging(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
@@ -3071,7 +3071,7 @@ public static partial class Dosai
     /// </summary>
     /// <param name="path">Filesystem path to C# source file or directory containing C# source files</param>
     /// <param name="assemblyMethods">List of assembly methods</param>
-    /// <returns>Tuple with List of source methods and using directives</returns>
+    /// <returns>Tuple of List of source methods and using directives</returns>
     private static (List<Method> SourceMethods, List<Dependency> UsingDirectives, List<MethodCalls> MethodCalls, List<PropertyInfo> Properties, List<FieldInfo> Fields, List<EventInfo> Events, List<ConstructorInfo> Constructors, CallGraph CallGraph, List<SourceAssemblyMapping> SourceAssemblyMappings, bool SourceMode, Frameworks.SourceCompilations Compilations, List<string> Diagnostics) GetSourceMethods(string path, List<Method> assemblyMethods, PackageUrlResolver purlResolver)
     {
         var assembliesToInspect = GetFilesToInspect(path, Constants.AssemblyExtension, Constants.ExeExtension);
@@ -3092,6 +3092,10 @@ public static partial class Dosai
         // Per-symbol attribute-extraction failures (issue #56 containment) collect here and
         // surface in MethodsSlice.Diagnostics instead of aborting the scan.
         var mergedDiagnostics = new List<string>();
+        // The C# version every file parses at (issue #149): one compilation holds one language
+        // version, so a tree of projects building at different versions parses at the highest,
+        // and the reader sees which projects' own semantics are not analyzed.
+        mergedDiagnostics.AddRange(LanguageVersionDetection.ForRoot(path).Notes);
         var dispatchIndexes = new Dictionary<Compilation, DispatchResolver.SourceIndex>();
         // Framework references: the tree's reference packs (AspNetCore/WindowsDesktop for a web
         // or desktop tree, a target-matched base pack) on top of the process-wide set - the

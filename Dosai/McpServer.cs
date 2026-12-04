@@ -149,6 +149,7 @@ public static class McpServer
         // long-lived process; a tree restored, built or edited between two calls must be seen
         // fresh, exactly as a new CLI process would see it.
         TargetFrameworkDetection.ResetCaches();
+        LanguageVersionDetection.ResetCache();
         GlobalUsings.ResetCache();
         MsBuildImports.ResetCache();
         FrameworkReferences.ResetTreeCache();

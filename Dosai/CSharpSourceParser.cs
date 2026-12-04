@@ -390,14 +390,19 @@ internal static class FrameworkPreprocessorDefines
 ///     this helper so the accepted language version is decided in one spot.
 /// </summary>
 /// <remarks>
-///     Parsing uses <see cref="LanguageVersion.Preview" />, which is the widest grammar the
-///     referenced compiler accepts. Analyzed source is not ours to constrain: a project can
-///     target any language version, including one newer than the compiler Dosai references, and
-///     source that fails to parse silently disappears from the inventory, call graph, and
-///     data-flow results instead of reporting an error. C# 15 union declarations are the current
-///     example - the Roslyn 5.9.0 line parses them only under Preview, because its
-///     <see cref="LanguageVersion.Default" /> is still C# 14. Preview only widens the accepted
-///     grammar, it does not change the meaning of source that already parsed.
+///     Parsing uses the C# version the analyzed project builds with: its
+///     <c>&lt;LangVersion&gt;</c>, else the default of its target framework (see
+///     <see cref="LanguageVersionDetection" />). Parsing every file at
+///     <see cref="LanguageVersion.Preview" /> widened the accepted grammar, but a newer version
+///     does not stop at widening: a construct that binds differently under the newer rules binds
+///     the newer way, and a net8.0 project parsed at C# 14 bound <c>names.Reverse()</c> to the
+///     span extension and read a <c>field</c> identifier in an accessor as the synthesized
+///     backing field, losing calls the project's own build makes (issue #149). A tree of
+///     projects building at different versions parses at one representative - the highest any
+///     project builds with, because one compilation holds one language version - with a
+///     diagnostic naming the disagreement. Scan roots with no project naming a C# version keep
+///     Preview, the historical newest-grammar parse, as does every target whose default the
+///     referenced compiler cannot name (a net11.0 tree's C# 15).
 /// </remarks>
 /// <remarks>
 ///     The <c>FileBasedProgram</c> parser feature accepts the <c>#:</c> directives of file-based
@@ -438,17 +443,21 @@ public static class CSharpSourceParser
         (CSharpSyntaxTree)CSharpSyntaxTree.ParseText(content,
             rootPath is null ? GetParseOptions(TryGetDirectory(path)) : GetParseOptionsForFile(rootPath, path), path);
 
-    /// <summary>Parse options for one file under a scan root: its nearest project's targets, else the root's.</summary>
+    /// <summary>
+    ///     Parse options for one file under a scan root: the language version the tree builds at
+    ///     (one compilation holds one version) with the file's nearest project's preprocessor
+    ///     symbols, else the root's.
+    /// </summary>
     internal static CSharpParseOptions GetParseOptionsForFile(string rootPath, string filePath) =>
-        OptionsForTargets(TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
+        OptionsForTargets(LanguageVersionDetection.ForRoot(rootPath).Choice, TargetFrameworkDetection.ForFile(rootPath, filePath, ".csproj").TargetFrameworks);
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CSharpParseOptions> ParseOptionsByTargets = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CSharpParseOptions> ParseOptionsByTargets = new(StringComparer.Ordinal);
 
-    /// <summary>One options instance per distinct target set, shared by every tree that resolves to it.</summary>
-    private static CSharpParseOptions OptionsForTargets(IReadOnlyList<string> targetFrameworks) =>
-        targetFrameworks.Count == 0
+    /// <summary>One options instance per distinct language version and target set, shared by every tree that resolves to it.</summary>
+    private static CSharpParseOptions OptionsForTargets(LanguageVersionDetection.LanguageVersionChoice languageVersion, IReadOnlyList<string> targetFrameworks) =>
+        targetFrameworks.Count == 0 && languageVersion.IsPreview && languageVersion.Version == LanguageVersion.Preview && languageVersion.Major == 0
             ? DefaultParseOptions
-            : ParseOptionsByTargets.GetOrAdd(string.Join(';', targetFrameworks), _ => BuildParseOptions(targetFrameworks));
+            : ParseOptionsByTargets.GetOrAdd($"{languageVersion.Major}.{languageVersion.Minor}.{languageVersion.IsPreview};{string.Join(';', targetFrameworks)}", _ => BuildParseOptions(languageVersion, targetFrameworks));
 
     /// <summary>
     ///     Parse options for a scan root: the language-version and FileBasedProgram decisions
@@ -481,7 +490,8 @@ public static class CSharpSourceParser
                 return cached;
             }
 
-            var options = BuildParseOptions(TargetFrameworkDetection.Detect(root));
+            var (languageVersion, _) = LanguageVersionDetection.ForRoot(root);
+            var options = BuildParseOptions(languageVersion, TargetFrameworkDetection.Detect(root));
             ParseOptionsByRoot[root] = options;
             return options;
         }
@@ -490,12 +500,12 @@ public static class CSharpSourceParser
     private static readonly Lock ParseOptionsLock = new();
     private static readonly Dictionary<string, CSharpParseOptions> ParseOptionsByRoot = new(SafeFileRead.PathComparer);
 
-    private static CSharpParseOptions BuildParseOptions(IReadOnlyList<string>? detectedTargetFrameworks = null)
+    private static CSharpParseOptions BuildParseOptions(LanguageVersionDetection.LanguageVersionChoice? languageVersion = null, IReadOnlyList<string>? detectedTargetFrameworks = null)
     {
         var symbols = detectedTargetFrameworks is { Count: > 0 }
             ? FrameworkPreprocessorDefines.ForTargetFrameworks(detectedTargetFrameworks)
             : FrameworkPreprocessorDefines.ModernNet;
-        return new CSharpParseOptions(languageVersion: LanguageVersion.Preview)
+        return new CSharpParseOptions(languageVersion: languageVersion?.Version ?? LanguageVersion.Preview)
             .WithFeatures([new KeyValuePair<string, string>("FileBasedProgram", "true")])
             .WithPreprocessorSymbols(symbols);
     }
