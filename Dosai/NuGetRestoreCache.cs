@@ -288,6 +288,53 @@ public static class NuGetRestoreCache
     }
 
     /// <summary>
+    ///     The assembly version of one package asset a project.assets.json lists, read from the
+    ///     assembly's metadata under the same trust rules as <see cref="GetReferencePaths" />:
+    ///     only trusted package folders, only plain path segments, and an in-tree folder's
+    ///     asset must resolve back into the folder. Null when the file cannot be found or read
+    ///     (a package missing from the cache), which callers treat as unknown.
+    /// </summary>
+    internal static Version? ReadAssetAssemblyVersion(string scanRoot, IReadOnlyList<string> packageFolderEntries, string libraryPath, string assetName)
+    {
+        try
+        {
+            if (!TrySplitIntoSegments(libraryPath, out var librarySegments) || !TrySplitIntoSegments(assetName, out var assetSegments))
+            {
+                return null;
+            }
+
+            var trust = new PackageFolderTrust();
+            foreach (var entry in packageFolderEntries)
+            {
+                var (refusal, fullPath, inTree) = Classify(entry, scanRoot, trust.ConfiguredRoots);
+                if (refusal != PackageFolderRefusal.None || fullPath is null)
+                {
+                    continue;
+                }
+
+                var candidate = Path.Combine([fullPath, .. librarySegments, .. assetSegments]);
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (inTree && ResolvesOutsideTheFolder(candidate, fullPath))
+                {
+                    return null;
+                }
+
+                return CompilationReferenceSet.ReadRestoredVersion(candidate);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Best-effort: an unreadable asset has an unknown version.
+        }
+
+        return null;
+    }
+
+    /// <summary>
     ///     True when the candidate's physical location (every existing component resolved
     ///     through its links) leaves the package folder's physical location: an in-tree folder
     ///     is tree content, and a link inside it, or one on the way to it, can point anywhere.
@@ -343,7 +390,7 @@ public static class NuGetRestoreCache
     private static readonly System.Text.RegularExpressions.Regex TargetFrameworkRegex =
         new(@"^net(\d+)\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
-    private static List<string> ReadPackageFolderEntries(JsonElement root)
+    internal static List<string> ReadPackageFolderEntries(JsonElement root)
     {
         var folders = new List<string>();
         if (root.TryGetProperty("packageFolders", out var packageFolders))

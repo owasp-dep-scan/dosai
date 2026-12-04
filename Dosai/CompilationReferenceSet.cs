@@ -437,6 +437,9 @@ internal sealed class CompilationReferenceSet
     /// </summary>
     internal static Version? ReadVersion(string path) => ReadVersion(path, null);
 
+    /// <summary>The assembly version of a package assembly in the NuGet cache, opened with the trusted package roots allowed.</summary>
+    internal static Version? ReadRestoredVersion(string path) => ReadVersion(path, Origin.RestoreCache);
+
     private static Version? ReadVersion(string path, Origin? origin)
     {
         try
