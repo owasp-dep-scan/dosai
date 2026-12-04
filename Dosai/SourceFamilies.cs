@@ -14,21 +14,21 @@ namespace Depscan;
 /// </summary>
 /// <remarks>
 ///     <para>
-///         netstandard files are the one bridge between families: a net48 project and a net8.0
-///         project can both reference a netstandard2.0 library, so those files are analyzed in
-///         the most modern family present (they already bound its base when the tree compiled
-///         as one) and their trees are additionally compiled into every other family's
-///         compilation, without being analyzed there, so calls into them bind. A modern project
-///         cannot reference a net4x one, so no other cross-family bridging exists.
+///         Libraries that several families reference are the bridge between families: a net48
+///         project and a net8.0 project can both reference a netstandard2.0 library, or a library
+///         that declares both <c>net48</c> and <c>net8.0</c>. A file is analyzed in the family of
+///         its project's representative target (netstandard files in the netstandard family,
+///         against the netstandard reference assemblies), and its tree is additionally compiled
+///         into every other family one of its project's declared targets builds in (netstandard
+///         targets reach every family), without being analyzed there, so calls into it bind. A
+///         modern-only or net4x-only project is never bridged: a modern project cannot reference
+///         a net4x one.
 ///     </para>
 ///     <para>
 ///         A tree whose files all classify to one family keeps exactly the single compilation
 ///         it always had, with the root's <see cref="FrameworkReferences.ForTree" /> reference
 ///         set: per-family compilations exist only on mixed trees, and a single-family tree's
-///         output stays byte-identical to what one compilation produced. The one exception is
-///         netstandard files beside net4x projects with no modern family: they compile with the
-///         net4x family (its base already covers the netstandard surface they consume), which
-///         changes that tree's base from the netstandard pack the representative picked.
+///         output stays byte-identical to what one compilation produced.
 ///     </para>
 /// </remarks>
 internal static class SourceFamilies
@@ -68,7 +68,52 @@ internal static class SourceFamilies
         IReadOnlyList<FamilyPlan> Families,
         bool IsSingleFamily,
         IReadOnlyDictionary<string, FamilyPlan> HomeByFile,
-        List<string> Diagnostics);
+        List<string> Diagnostics,
+        IReadOnlyDictionary<string, FamilyPlan> FamilyByProjectDirectory)
+    {
+        /// <summary>
+        ///     Whether the family compiles against an assembly that lives at <paramref name="path" />:
+        ///     one under a project's directory (its own build output) belongs to that project's
+        ///     family only, anything else (a tree-level reference folder) to every family. A
+        ///     single-family tree offers everything to its one compilation.
+        /// </summary>
+        internal bool Offers(FamilyPlan family, string path)
+        {
+            if (IsSingleFamily || FamilyByProjectDirectory.Count == 0)
+            {
+                return true;
+            }
+
+            return OwnerOf(path) is not { } owner || ReferenceEquals(owner, family);
+        }
+
+        /// <summary>Whether the family compiles against the restore output of the project in <paramref name="projectDirectory" />.</summary>
+        internal bool OffersProject(FamilyPlan family, string projectDirectory)
+            => IsSingleFamily || !FamilyByProjectDirectory.TryGetValue(projectDirectory, out var owner) || ReferenceEquals(owner, family);
+
+        private FamilyPlan? OwnerOf(string path)
+        {
+            string? directory;
+            try
+            {
+                directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+
+            for (; !string.IsNullOrEmpty(directory); directory = Path.GetDirectoryName(directory))
+            {
+                if (FamilyByProjectDirectory.TryGetValue(directory, out var owner))
+                {
+                    return owner;
+                }
+            }
+
+            return null;
+        }
+    }
 
     /// <summary>
     ///     Partitions <paramref name="sourceFiles" /> (C# and Visual Basic, in the file order the
@@ -81,13 +126,26 @@ internal static class SourceFamilies
     {
         var diagnostics = new List<string>();
         var rootTargets = root is null ? [] : TargetFrameworkDetection.Detect(root);
+        string? contextRoot = null;
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            try
+            {
+                contextRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
         var hasRootRepresentative = FrameworkPreprocessorDefines.TrySelectRepresentative(rootTargets, out var rootRepresentative);
         var rootKind = MapClassified(FrameworkReferences.ClassifyTargetForReferencePacks(hasRootRepresentative ? rootRepresentative : null, out _));
 
         // Raw classification, file order preserved per bucket: the family lists below are built
         // by walking the input again, so their order is the file order a single pass kept.
         var rawKindByFile = new FamilyKind[sourceFiles.Count];
-        var representativeByFile = new string?[sourceFiles.Count];
+        var declaredKindsByFile = new HashSet<FamilyKind>[sourceFiles.Count];
+        var projectDirectoryByFile = new string?[sourceFiles.Count];
         var rawCounts = new int[4];
         var familyTargets = new List<string>[4];
         for (var kind = 0; kind < familyTargets.Length; kind++)
@@ -101,7 +159,9 @@ internal static class SourceFamilies
             var projectExtension = Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase)
                 ? ".vbproj"
                 : ".csproj";
-            var targets = TargetFrameworkDetection.ForFile(root, file, projectExtension).TargetFrameworks;
+            var projectTargets = TargetFrameworkDetection.ForFile(root, file, projectExtension);
+            var targets = projectTargets.TargetFrameworks;
+            projectDirectoryByFile[index] = projectTargets.ProjectFile is { } projectFile && contextRoot is not null ? Path.GetDirectoryName(Path.GetFullPath(Path.Combine(contextRoot, projectFile))) : null;
             string? representative = null;
             if (FrameworkPreprocessorDefines.TrySelectRepresentative(targets, out var fileRepresentative))
             {
@@ -120,8 +180,19 @@ internal static class SourceFamilies
                 kind = rootKind;
             }
 
+            // Every family one of the project's declared targets builds in: the bridge reads it.
+            var declared = new HashSet<FamilyKind> { kind };
+            foreach (var target in targets)
+            {
+                var declaredKind = MapClassified(FrameworkReferences.ClassifyTargetForReferencePacks(target, out _));
+                if (declaredKind != FamilyKind.None)
+                {
+                    declared.Add(declaredKind);
+                }
+            }
+
+            declaredKindsByFile[index] = declared;
             rawKindByFile[index] = kind;
-            representativeByFile[index] = representative;
             rawCounts[(int)kind]++;
             if (representative is not null)
             {
@@ -129,24 +200,10 @@ internal static class SourceFamilies
             }
         }
 
-        // netstandard files analyze with the most modern family present; they compile into every
-        // other family for call binding. With no other family they are their own, and with no
-        // netstandard files at all there is no home to pick (None never matches a file).
-        var netStandardHome = rawCounts[(int)FamilyKind.NetStandard] == 0
-            ? FamilyKind.None
-            : rawCounts[(int)FamilyKind.ModernNet] > 0
-                ? FamilyKind.ModernNet
-                : rawCounts[(int)FamilyKind.NetFramework] > 0
-                    ? FamilyKind.NetFramework
-                    : FamilyKind.NetStandard;
-        for (var index = 0; index < sourceFiles.Count; index++)
-        {
-            if (rawKindByFile[index] == FamilyKind.NetStandard)
-            {
-                rawKindByFile[index] = netStandardHome;
-            }
-        }
-
+        // A file's home is the family of its own representative target: netstandard files are
+        // their own family and analyze against the netstandard reference assemblies (issue
+        // #154), so a netstandard2.0 library beside a modern app binds what its own build binds.
+        // What the file declares beyond its representative decides where it also compiles.
         var kindsInOrder = new[]
         {
             FamilyKind.ModernNet,
@@ -158,23 +215,8 @@ internal static class SourceFamilies
         var homeByFile = new Dictionary<string, FamilyPlan>(SafeFileRead.PathComparer);
         foreach (var kind in kindsInOrder)
         {
-            if (kind != FamilyKind.NetStandard && kind != netStandardHome && rawCounts[(int)kind] == 0)
+            if (rawCounts[(int)kind] == 0)
             {
-                continue;
-            }
-
-            // The NetStandard family exists only when netstandard files are their own family;
-            // otherwise they were folded into the home kind above. The None family holds the
-            // files that follow the root's representative when that representative itself
-            // classifies to no family.
-            if (kind == FamilyKind.NetStandard && netStandardHome != FamilyKind.NetStandard)
-            {
-                continue;
-            }
-
-            if (kind == FamilyKind.None && rootKind != FamilyKind.None)
-            {
-                // Files that follow the representative were reassigned to the root's family.
                 continue;
             }
 
@@ -197,15 +239,7 @@ internal static class SourceFamilies
                 }
             }
 
-            var targets = familyTargets[(int)kind];
-            if (kind == FamilyKind.NetStandard)
-            {
-                // The home lists above folded netstandard files into the home kind, so the
-                // netstandard target list lives in its own bucket still.
-                targets = familyTargets[(int)FamilyKind.NetStandard];
-            }
-
-            var moniker = FrameworkPreprocessorDefines.TrySelectRepresentative(targets, out var familyRepresentative)
+            var moniker = FrameworkPreprocessorDefines.TrySelectRepresentative(familyTargets[(int)kind], out var familyRepresentative)
                 ? familyRepresentative
                 : hasRootRepresentative
                     ? rootRepresentative
@@ -218,32 +252,28 @@ internal static class SourceFamilies
             }
         }
 
-        // The bridge: netstandard trees join every other family's compilation so calls into them
-        // bind (a net48 and a net8.0 project can both reference one netstandard2.0 library).
-        if (netStandardHome != FamilyKind.NetStandard && rawCounts[(int)FamilyKind.NetStandard] > 0)
+        // The bridge: a file also compiles, for call binding alone, into every other family a
+        // project could reference it from. Which families those are follows from the targets
+        // its project declares, not from its representative alone: a library that targets
+        // net48 and net8.0 is analyzed with net8.0 and still referenced by a net48 project, and
+        // a netstandard library is referenced from every family. A modern project cannot
+        // reference a net4x-only library, so no other cross-family bridging exists.
+        if (families.Count > 1)
         {
-            foreach (var plan in families)
+            for (var index = 0; index < sourceFiles.Count; index++)
             {
-                if (plan.Kind == netStandardHome)
+                var declared = declaredKindsByFile[index];
+                var home = homeByFile[sourceFiles[index]];
+                var isVisualBasic = Path.GetExtension(sourceFiles[index]).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase);
+                foreach (var plan in families)
                 {
-                    continue;
-                }
-
-                for (var index = 0; index < sourceFiles.Count; index++)
-                {
-                    if (FrameworkReferences.ClassifyTargetForReferencePacks(representativeByFile[index], out _) != FrameworkReferences.ReferencePackTargetFamily.NetStandard)
+                    if (plan == home
+                        || !(declared.Contains(plan.Kind) || declared.Contains(FamilyKind.NetStandard)))
                     {
                         continue;
                     }
 
-                    if (Path.GetExtension(sourceFiles[index]).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
-                    {
-                        plan.BridgeVbFiles.Add(sourceFiles[index]);
-                    }
-                    else
-                    {
-                        plan.BridgeCSharpFiles.Add(sourceFiles[index]);
-                    }
+                    (isVisualBasic ? plan.BridgeVbFiles : plan.BridgeCSharpFiles).Add(sourceFiles[index]);
                 }
             }
         }
@@ -252,20 +282,28 @@ internal static class SourceFamilies
             && (families.Count == 0 || (families[0].Kind == rootKind && OrdinalEquals(families[0].Moniker, hasRootRepresentative ? rootRepresentative : null)));
         if (!isSingleFamily)
         {
-            diagnostics.Add(Describe(families, netStandardHome, rootRepresentative));
+            diagnostics.Add(Describe(families, rootRepresentative));
         }
 
-        return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics);
+        var familyByProjectDirectory = new Dictionary<string, FamilyPlan>(SafeFileRead.PathComparer);
+        for (var index = 0; index < sourceFiles.Count; index++)
+        {
+            if (projectDirectoryByFile[index] is { } projectDirectory)
+            {
+                familyByProjectDirectory.TryAdd(projectDirectory, homeByFile[sourceFiles[index]]);
+            }
+        }
+
+        return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics, familyByProjectDirectory);
     }
 
     private static bool OrdinalEquals(string? left, string? right) => (left is null && right is null) || string.Equals(left, right, StringComparison.Ordinal);
 
     /// <summary>
     ///     The mixed-tree note: which families the tree holds, how many files each analyzes, and
-    ///     where the netstandard bridge compiles. This replaces the old advice to rescan the
-    ///     net4x project alone, which the per-family compilations make unnecessary.
+    ///     which families a library's files also compile into so calls into them bind.
     /// </summary>
-    private static string Describe(IReadOnlyList<FamilyPlan> families, FamilyKind netStandardHome, string? rootRepresentative)
+    private static string Describe(IReadOnlyList<FamilyPlan> families, string? rootRepresentative)
     {
         var parts = families.Select(family => family.Kind switch
         {
@@ -274,18 +312,16 @@ internal static class SourceFamilies
             FamilyKind.NetStandard => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), netstandard reference assemblies)",
             _ => $"'{family.Moniker ?? "<none>"}' ({family.FileCount} file(s), Dosai's own runtime: the target has no reference pack)"
         }).ToList();
-        var bridgeReceivers = families.Where(family => family.BridgeCount > 0).Select(family => $"'{family.Moniker ?? "<none>"}'").ToList();
-        var homeMoniker = families.FirstOrDefault(family => family.Kind == netStandardHome)?.Moniker ?? "<none>";
+        var bridgeReceivers = families.Where(family => family.BridgeCount > 0)
+            .Select(family => $"'{family.Moniker ?? "<none>"}' ({family.BridgeCount} file(s))").ToList();
         var bridgeNote = bridgeReceivers.Count == 0
             ? string.Empty
-            : $" Netstandard files analyze with '{homeMoniker}' and also compile into {string.Join(", ", bridgeReceivers)} so calls into them bind.";
-        // A tree whose netstandard projects folded into the net4x family lists one family; the
-        // note names the fold instead of claiming several families.
-        return families.Count > 1
+            : $" Files of libraries that several families reference (netstandard projects, and projects that declare targets of more than one family) are analyzed in their own family and also compile into {string.Join(", ", bridgeReceivers)} so calls into them bind; a call whose signature needs a package no restore output supplies stays unresolved there, so restore the projects for the most accurate binding.";
+        return families.Count == 1
             ? string.Create(CultureInfo.InvariantCulture,
-                $"Projects under the tree build for several target families; source analysis compiles each against its own base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)")
+                $"The tree's representative target is '{rootRepresentative ?? "<none>"}', but its projects compile with the {parts[0]}. (Metadata.ProjectGuardTargetFrameworks lists every project's target.)")
             : string.Create(CultureInfo.InvariantCulture,
-                $"The tree's representative target is '{rootRepresentative ?? "<none>"}', but its netstandard projects compile with the {parts[0]}, whose base covers the netstandard surface. (Metadata.ProjectGuardTargetFrameworks lists every project's target.)");
+            $"Projects under the tree build for several target families; source analysis compiles each against its own base: {string.Join(", ", parts)}.{bridgeNote} (Metadata.ProjectGuardTargetFrameworks lists every project's target; the root's representative target is '{rootRepresentative ?? "<none>"}'.)");
     }
 
     private static FamilyKind MapClassified(FrameworkReferences.ReferencePackTargetFamily family) => family switch

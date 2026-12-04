@@ -19,6 +19,8 @@ internal static class DispatchResolver
 
         private static readonly AsyncLocal<Action<INamedTypeSymbol, IMethodSymbol>?> BeforeInterfaceResolution = new();
 
+        private readonly Compilation _compilation;
+        private readonly HashSet<SyntaxTree> _trees;
         private readonly List<ConcreteTypeEntry> _concreteTypes;
         private readonly bool _hasInstantiationEvidence;
         private readonly Dictionary<ISymbol, List<ConcreteTypeEntry>> _typesByInterface;
@@ -26,9 +28,11 @@ internal static class DispatchResolver
         private readonly ConcurrentDictionary<DispatchLookupKey, DispatchLookup> _lookups = new(new DispatchLookupKeyComparer());
         private int _loggedFailures;
 
-        private SourceIndex(List<ConcreteTypeEntry> concreteTypes, bool hasInstantiationEvidence,
+        private SourceIndex(Compilation compilation, List<ConcreteTypeEntry> concreteTypes, bool hasInstantiationEvidence,
             Dictionary<ISymbol, List<ConcreteTypeEntry>> typesByInterface, Dictionary<ISymbol, List<ConcreteTypeEntry>> typesByBaseType)
         {
+            _compilation = compilation;
+            _trees = new HashSet<SyntaxTree>(compilation.SyntaxTrees, ReferenceEqualityComparer.Instance);
             _concreteTypes = concreteTypes;
             _hasInstantiationEvidence = hasInstantiationEvidence;
             _typesByInterface = typesByInterface;
@@ -109,7 +113,7 @@ internal static class DispatchResolver
                 }
             }
 
-            return new SourceIndex(entries, hasInstantiationEvidence, typesByInterface, typesByBaseType);
+            return new SourceIndex(compilation, entries, hasInstantiationEvidence, typesByInterface, typesByBaseType);
         }
 
         /// <summary>
@@ -150,6 +154,156 @@ internal static class DispatchResolver
             }
 
             return _lookups.GetOrAdd(new DispatchLookupKey(targetMethod, receiverType), static (key, index) => index.ComputeLookup(key.Target, key.Receiver), this);
+        }
+
+        /// <summary>
+        ///     <see cref="Lookup" /> for a call site in a tree that other families' compilations
+        ///     also hold (a library referenced from several families, issue #146): the call's
+        ///     implementers can live in any of those families, and each one's index only knows
+        ///     its own types, so the target and receiver are carried into every sibling by their
+        ///     source declaration (the trees are shared) or their metadata name, and the
+        ///     candidates are merged into this index's: exact first, then RTA, then CHA, each in
+        ///     lookup order, the same declaration once. A failed mapping adds nothing.
+        /// </summary>
+        public DispatchLookup LookupAcross(IMethodSymbol targetMethod, ITypeSymbol? receiverType, IReadOnlyList<SourceIndex> siblings)
+        {
+            var own = Lookup(targetMethod, receiverType);
+            if (siblings.Count == 0 || targetMethod.IsStatic || targetMethod.MethodKind != MethodKind.Ordinary || targetMethod.ContainingType is null)
+            {
+                return own;
+            }
+
+            var merged = new List<DispatchCandidate>(own.Candidates);
+            var seen = new HashSet<(string?, int)>();
+            foreach (var candidate in merged)
+            {
+                seen.Add(DeclarationKey(candidate.Method));
+            }
+
+            var failure = own.Failure;
+            var added = false;
+            foreach (var sibling in siblings)
+            {
+                var mappedTarget = sibling.MapMethod(targetMethod);
+                var mappedReceiver = receiverType is null ? null : sibling.MapType(receiverType);
+                if (mappedTarget is null || (receiverType is not null && mappedReceiver is null))
+                {
+                    continue;
+                }
+
+                var other = sibling.Lookup(mappedTarget, mappedReceiver);
+                failure ??= other.Failure;
+                foreach (var candidate in other.Candidates)
+                {
+                    if (seen.Add(DeclarationKey(candidate.Method)))
+                    {
+                        merged.Add(candidate);
+                        added = true;
+                    }
+                }
+            }
+
+            if (!added)
+            {
+                return failure == own.Failure ? own : new DispatchLookup(own.Candidates, failure);
+            }
+
+            var ranked = merged.Where(candidate => candidate.Confidence == "exact")
+                .Concat(merged.Where(candidate => candidate.Confidence == "rta-candidate"))
+                .Concat(merged.Where(candidate => candidate.Confidence != "exact" && candidate.Confidence != "rta-candidate"))
+                .Take(MaxCandidatesPerLookup)
+                .ToList();
+            return new DispatchLookup(ranked, failure);
+        }
+
+        private static (string?, int) DeclarationKey(IMethodSymbol method)
+        {
+            var location = method.Locations.FirstOrDefault(candidate => candidate.IsInSource);
+            return (location?.SourceTree?.FilePath, location?.SourceSpan.Start ?? -1);
+        }
+
+        /// <summary>This compilation's symbol for a type of another family's compilation, or null.</summary>
+        private INamedTypeSymbol? MapNamedType(INamedTypeSymbol type)
+        {
+            var original = type.OriginalDefinition;
+            INamedTypeSymbol? mappedOriginal = null;
+            foreach (var reference in original.DeclaringSyntaxReferences)
+            {
+                if (_trees.Contains(reference.SyntaxTree))
+                {
+                    mappedOriginal = _compilation.GetSemanticModel(reference.SyntaxTree).GetDeclaredSymbol(reference.GetSyntax()) as INamedTypeSymbol;
+                    break;
+                }
+            }
+
+            if (mappedOriginal is null && !original.DeclaringSyntaxReferences.Any())
+            {
+                var segments = new Stack<string>();
+                for (INamedTypeSymbol? current = original; current is not null; current = current.ContainingType)
+                {
+                    segments.Push(current.MetadataName);
+                }
+
+                var nested = string.Join("+", segments);
+                var ns = original.ContainingNamespace is { IsGlobalNamespace: false } containing ? containing.ToDisplayString() + "." : string.Empty;
+                mappedOriginal = _compilation.GetTypeByMetadataName(ns + nested);
+            }
+
+            if (mappedOriginal is null || SymbolEqualityComparer.Default.Equals(type, original))
+            {
+                return mappedOriginal;
+            }
+
+            var arguments = new ITypeSymbol[type.TypeArguments.Length];
+            for (var index = 0; index < arguments.Length; index++)
+            {
+                if (MapType(type.TypeArguments[index]) is not { } argument)
+                {
+                    return null;
+                }
+
+                arguments[index] = argument;
+            }
+
+            return mappedOriginal.TypeParameters.Length == arguments.Length ? mappedOriginal.Construct(arguments) : null;
+        }
+
+        private ITypeSymbol? MapType(ITypeSymbol type) => type switch
+        {
+            INamedTypeSymbol named => MapNamedType(named),
+            IArrayTypeSymbol { ElementType: var element, Rank: var rank } => MapType(element) is { } mapped ? _compilation.CreateArrayTypeSymbol(mapped, rank) : null,
+            _ => null
+        };
+
+        private IMethodSymbol? MapMethod(IMethodSymbol method)
+        {
+            if (MapNamedType(method.ContainingType) is not { } containing)
+            {
+                return null;
+            }
+
+            var definition = method.OriginalDefinition.ToDisplayString();
+            var mapped = containing.GetMembers(method.Name).OfType<IMethodSymbol>().FirstOrDefault(candidate =>
+                candidate.MethodKind == method.MethodKind
+                && candidate.Parameters.Length == method.Parameters.Length
+                && string.Equals(candidate.OriginalDefinition.ToDisplayString(), definition, StringComparison.Ordinal));
+            if (mapped is null || method.TypeArguments.Length == 0)
+            {
+                return mapped;
+            }
+
+            var arguments = new ITypeSymbol[method.TypeArguments.Length];
+            for (var index = 0; index < arguments.Length; index++)
+            {
+                if (MapType(method.TypeArguments[index]) is not { } argument)
+                {
+                    return mapped.OriginalDefinition;
+                }
+
+                arguments[index] = argument;
+            }
+
+            return mapped.TypeParameters.Length == arguments.Length ? mapped.Construct(arguments) : mapped;
         }
 
         private DispatchLookup ComputeLookup(IMethodSymbol targetMethod, ITypeSymbol? receiverType)

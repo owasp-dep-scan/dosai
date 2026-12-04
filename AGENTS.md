@@ -358,15 +358,21 @@ dotnet test ./Dosai.sln
   `SourceFamilies.PartitionSources` groups the tree's C# and VB files by the family of the
   target each file's nearest project builds, and `PartitionPlan.IsSingleFamily` is the
   byte-parity contract - when it holds, the caller builds the same compilation (references and
-  tree order included) as before the partition existed. netstandard files analyze with the most
-  modern family present and also compile into every other family's compilation as bridges
-  (never analyzed twice; a bridge tree's semantic model comes from its home family, which
-  `FrameworkContext.IndexTreesByCompilation` and the pipelines' home maps guarantee by first
-  family in order). Each family resolves its base through `FrameworkReferences.ForFamily(root,
-  moniker)` (same resolution as `ForTree`, pinned to the family's own most modern target), and
-  the tree's build-output and restore-cache offers replay into every family's
-  `CompilationReferenceSet`, so per-name unification picks the same copies it picked when the
-  tree compiled as one. The partition's diagnostics replace the old mixed-tree note.
+  tree order included) as before the partition existed. netstandard files are their own family
+  and analyze against the netstandard reference assemblies (issue #154). A library several
+  families reference also compiles into the other families as a bridge (never analyzed twice):
+  every file bridges into each family its project declares a target of (`net48;net8.0`
+  analyzes modern and bridges into net48), a netstandard project bridges into every family,
+  and a modern-only or net4x-only project is never bridged. A bridge tree's semantic model comes
+  from its home family (`FrameworkContext.IndexTreesByCompilation` reads
+  `SourceCompilations.CSharpHomeByPath`, and the pipelines' home maps decide the analysis).
+  Every family's compilation has the same name, so no output carries a family moniker. A
+  family compiles against its own projects' build output and restore assets only
+  (`PartitionPlan.Offers`/`OffersProject`, `NuGetRestoreCache.GetReferenceOffersByProject`).
+  Dispatch candidates for a call in a bridged file are merged across the families it bridges
+  into (`SourceIndex.LookupAcross`), so keep new dispatch inference behind the index. Each family resolves its base through
+  `FrameworkReferences.ForFamily(root, moniker)` (same resolution as `ForTree`, pinned to the
+  family's own most modern target). The partition's diagnostics replace the old mixed-tree note.
 - Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
   (or `ForFamily` for one family of a mixed tree; methods, dataflows and crypto all do), never
   from `typeof(object).Assembly.Location` or

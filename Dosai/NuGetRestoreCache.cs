@@ -81,6 +81,79 @@ public static class NuGetRestoreCache
             .ToList();
     }
 
+    /// <summary>
+    ///     The package assemblies of each project's own <c>project.assets.json</c>, one entry per
+    ///     assets file in path order, keyed by the project's directory (the folder holding
+    ///     <c>obj</c>). <see cref="GetReferencePaths" /> merges every project into one list where
+    ///     the first project to name an assembly claims it; a mixed tree compiles each target
+    ///     family against its own projects' assemblies only (issue #146), so the net8.0 build of
+    ///     a package one project restores never stands in for the netstandard2.0 build another
+    ///     restores.
+    /// </summary>
+    internal static IReadOnlyList<(string ProjectDirectory, IReadOnlyList<string> Paths)> GetReferenceOffersByProject(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return [];
+        }
+
+        string canonicalRoot;
+        try
+        {
+            canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
+
+        lock (ResultsLock)
+        {
+            if (ProjectOffersByRoot.TryGetValue(canonicalRoot, out var cached))
+            {
+                return cached;
+            }
+
+            var offers = new List<(string, IReadOnlyList<string>)>();
+            var trust = new PackageFolderTrust();
+            var reportedRefusals = new HashSet<string>(StringComparer.Ordinal);
+            var assetsFiles = 0;
+            try
+            {
+                foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(canonicalRoot, "project.assets.json"))
+                {
+                    if (assetsFiles >= MaxAssetsFiles)
+                    {
+                        break;
+                    }
+
+                    if (PathSegments.IsUnderNodeModules(canonicalRoot, assetsFile))
+                    {
+                        continue;
+                    }
+
+                    assetsFiles++;
+                    var paths = new List<string>();
+                    ReadAssetsFile(assetsFile, canonicalRoot, trust, reportedRefusals, [], paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    var projectDirectory = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(assetsFile)));
+                    if (projectDirectory is not null)
+                    {
+                        offers.Add((projectDirectory, paths));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Best-effort, like the merged list: what was read before the failure counts.
+            }
+
+            ProjectOffersByRoot[canonicalRoot] = offers;
+            return offers;
+        }
+    }
+
+    private static readonly Dictionary<string, List<(string ProjectDirectory, IReadOnlyList<string> Paths)>> ProjectOffersByRoot = new(StringComparer.OrdinalIgnoreCase);
+
     public static NuGetRestoreSummary GetSummary(string? root) => ResolveRoot(root).Summary;
 
     /// <summary>One-line restore-output diagnostics for the root (empty when nothing was found).</summary>

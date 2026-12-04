@@ -21,6 +21,13 @@ public sealed class SourceCompilations
 
     public IReadOnlyList<VisualBasicCompilation> VisualBasicAll { get; init; } = [];
 
+    /// <summary>
+    ///     On a mixed tree, the compilation each C# file is analyzed in (its family's). A file a
+    ///     second family compiles for call binding alone keeps its home here, so the semantic
+    ///     model a provider reads is the one the analysis used. Null on a single-family tree.
+    /// </summary>
+    internal IReadOnlyDictionary<string, CSharpCompilation>? CSharpHomeByPath { get; init; }
+
     public static readonly SourceCompilations Empty = new();
 }
 
@@ -226,7 +233,8 @@ public sealed class FrameworkContext
         {
             CSharpAll = compilations.CSharpAll,
             VisualBasicAll = compilations.VisualBasicAll,
-            PurlResolver = purlResolver
+            PurlResolver = purlResolver,
+            _csharpHomeByPath = compilations.CSharpHomeByPath
         };
         context.DiscoverFiles();
         return context;
@@ -286,7 +294,7 @@ public sealed class FrameworkContext
             }
 
             csharpCompilations.Add(CSharpCompilation.Create(
-                partition.IsSingleFamily ? "Dosai.FrameworkAnalysis.CSharp" : $"Dosai.FrameworkAnalysis.CSharp.{plan.Moniker}",
+                "Dosai.FrameworkAnalysis.CSharp",
                 syntaxTrees: trees,
                 references: set,
                 options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
@@ -324,7 +332,7 @@ public sealed class FrameworkContext
             }
 
             vbCompilations.Add(VisualBasicCompilation.Create(
-                partition.IsSingleFamily ? "Dosai.FrameworkAnalysis.VisualBasic" : $"Dosai.FrameworkAnalysis.VisualBasic.{plan.Moniker}",
+                "Dosai.FrameworkAnalysis.VisualBasic",
                 syntaxTrees: trees,
                 references: set,
                 options: new VisualBasicCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
@@ -347,16 +355,19 @@ public sealed class FrameworkContext
         foreach (var plan in partition.Families)
         {
             var references = new CompilationReferenceSet(FrameworkReferences.ForFamily(basePath, plan.Moniker).References);
-            foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension))
+            foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension).Where(assemblyPath => partition.Offers(plan, assemblyPath)))
             {
                 references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
             }
 
             // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
-            // the shared packages folder is never locked.
-            foreach (var cacheAssembly in NuGetRestoreCache.GetReferencePaths(basePath))
+            // the shared packages folder is never locked. A family takes its own projects' assets.
+            foreach (var (_, paths) in NuGetRestoreCache.GetReferenceOffersByProject(basePath).Where(project => partition.OffersProject(plan, project.ProjectDirectory)))
             {
-                references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+                foreach (var cacheAssembly in paths)
+                {
+                    references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+                }
             }
 
             sets.Add((plan, [.. references.References()]));
@@ -387,8 +398,8 @@ public sealed class FrameworkContext
 
     /// <summary>
     ///     Every tree of every compilation, keyed by tree reference: a bridge tree lives in two
-    ///     compilations and the first family in <see cref="CSharpAll" /> order (its analysis
-    ///     home) answers, so every caller of one tree sees one model. Built once because
+    ///     compilations and the family that analyzes it (its analysis home; the first
+    ///     family in <see cref="CSharpAll" /> order when none is recorded) answers, so every caller of one tree sees one model. Built once because
     ///     <c>Compilation.ContainsSyntaxTree</c> scans the tree list, which is quadratic when
     ///     every provider asks per tree.
     /// </summary>
@@ -403,10 +414,27 @@ public sealed class FrameworkContext
             }
         }
 
+        // A tree compiled into several families answers from the family that analyzes it.
+        if (_csharpHomeByPath is { } home)
+        {
+            foreach (var compilation in CSharpAll)
+            {
+                foreach (var tree in compilation.SyntaxTrees)
+                {
+                    if (home.TryGetValue(tree.FilePath, out var homeCompilation) && ReferenceEquals(homeCompilation, compilation))
+                    {
+                        byTree[tree] = compilation;
+                    }
+                }
+            }
+        }
+
         return byTree;
     }
 
     private Dictionary<SyntaxTree, Compilation>? _treeCompilation;
+
+    private IReadOnlyDictionary<string, CSharpCompilation>? _csharpHomeByPath;
 
     /// <summary>
     ///     Every C# syntax tree, each exactly once: family order, then tree order within a
