@@ -18,7 +18,7 @@ public sealed class CodeLocation
     {
         var relative = sourceFile is null || string.IsNullOrWhiteSpace(basePath)
             ? sourceFile
-            : System.IO.Path.GetRelativePath(basePath, sourceFile);
+            : SourceDocumentPaths.RelativePath(basePath, sourceFile);
         return new CodeLocation
         {
             Path = relative,
