@@ -874,3 +874,37 @@ Two id changes follow from the same report:
 - An assembly whose file name differs from its assembly name, through a rename or a case
   difference, now gives its members; it gave none. A loaded assembly that still yields no
   members adds a `Diagnostics` line naming the file.
+
+## Dependency flows run through the bodies a stub hides (issue #158, behavioral)
+
+With `--dependency-flows reachable`, a package's async or iterator method reached the flow
+only up to its stub: the compiler puts the body into the state machine the stub's attribute
+names, and nothing in the assembly names `MoveNext`. The reach walk now follows the stub's
+`AsyncStateMachineAttribute`, `IteratorStateMachineAttribute` or
+`AsyncIteratorStateMachineAttribute` to the machine's members (`MoveNext` for async;
+`GetEnumerator`, `MoveNext`, `get_Current`, `Dispose` for an iterator; `GetAsyncEnumerator`,
+`MoveNextAsync`, `MoveNext`, `DisposeAsync` for an async iterator), so the slices these forms
+lost are reported under `reachable` too. `crypto` and `agent-context` agree with `dataflows`,
+because they read the same pass. A publish directory, where `reachable` is the default, keeps
+the same flows. A generic async method in a generic class keeps its flow in both modes, and a
+package method that builds a `Func<...>` and invokes it with its argument carries the argument
+into the delegate's target: the summary links `Invoke` to the target the method's own `ldftn`
+stored. Two limitations stay: a callback registered with the runtime (`QueueUserWorkItem`) and
+a call through an interface into package code give no slice, as before.
+
+Stored field taints are keyed by the field's full declaring chain, open over a generic
+instance's arguments (`Ns.C.<RunAsync>d__0.payload`), where they were keyed by the nested
+type's own name alone. Two nested types of one assembly that share a field name no longer
+exchange taints, and a reference through a closed generic instance meets its definition, so a
+flow through a generic state machine is found. Summary `Fields` entries and the field keys of
+dependency summaries name nested and generic types by that chain; fields of top-level types
+render as before.
+
+Method summaries join the same rule: a summary is kept under its declaring assembly and its
+symbol, and a call reads the assembly its parent type names, then the open form within it.
+Every assembly declares compiler-generated shapes (`<>f__AnonymousType0`2.get_X`,
+`<>c.<M>b__0_0`) whose symbols collide across assemblies, and once dependency state machines
+are analyzed, one package's summary could answer another assembly's same-shaped call, which
+joined flows between unrelated packages and raised a package's reachability without a call
+from the application. A parent that resolves to no assembly keeps the whole-set lookup those
+shapes always had.

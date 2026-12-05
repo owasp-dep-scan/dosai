@@ -225,9 +225,13 @@ public class CorpusTests
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
         // (87 summary and 36 interpreter budget hits before; 55 and 36 at the calibration run).
+        // Keeping dependency state machines (issue #158) widens the reachable set by six MimeKit
+        // text converters (FlowedToHtml, HtmlToHtml and TextToHtml), which take the profile to
+        // 65; every method the earlier profile counted still counts, none hit the budget in a
+        // new way, and the BouncyCastle drift line below stays out.
         Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Contains("Org.BouncyCastle.Utilities.Arrays.Reverse", StringComparison.Ordinal));
         var summaryBudgetHits = result.Diagnostics.Count(diagnostic => diagnostic.StartsWith("IL summary interpreter hit", StringComparison.Ordinal));
-        Assert.True(summaryBudgetHits <= 60, $"expected the drift-free budget profile, got {summaryBudgetHits} summary budget hits");
+        Assert.True(summaryBudgetHits <= 70, $"expected the drift-free budget profile, got {summaryBudgetHits} summary budget hits");
     }
 
     [SkippableFact]

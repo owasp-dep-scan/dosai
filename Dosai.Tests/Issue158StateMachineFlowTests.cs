@@ -108,13 +108,13 @@ public sealed class Issue158StateMachineFlowTests
 
         // A generic async method in a generic class (the machine and its fields are closed over
         // two parameters): the flow was lost in every mode.
-        { OptimizationLevel.Release, "generic-nested", "Console.WriteLine(await GenericOuter<int>.RunAsync<string>(t, \"u\"));", ["<RunAsync>d__0.MoveNext"] },
-        { OptimizationLevel.Debug, "generic-nested", "Console.WriteLine(await GenericOuter<int>.RunAsync<string>(t, \"u\"));", ["<RunAsync>d__0.MoveNext"] },
+        { OptimizationLevel.Release, "generic-nested", "Console.WriteLine(await GenericOuter<int>.RunAsync<string>(t, \"u\"));", ["<RunAsync>d__0`1.MoveNext"] },
+        { OptimizationLevel.Debug, "generic-nested", "Console.WriteLine(await GenericOuter<int>.RunAsync<string>(t, \"u\"));", ["<RunAsync>d__0`1.MoveNext"] },
 
         // A delegate the package builds and invokes itself: the argument of Invoke never
         // reached the ldftn target's parameter.
-        { OptimizationLevel.Release, "async-lambda", "await AsyncLambdaV.RunAsync(t);", ["<<RunAsync>b__0>d.MoveNext"] },
-        { OptimizationLevel.Debug, "async-lambda", "await AsyncLambdaV.RunAsync(t);", ["<<RunAsync>b__0>d.MoveNext"] },
+        { OptimizationLevel.Release, "async-lambda", "await AsyncLambdaV.RunAsync(t);", ["<<RunAsync>b__0_0>d.MoveNext"] },
+        { OptimizationLevel.Debug, "async-lambda", "await AsyncLambdaV.RunAsync(t);", ["<<RunAsync>b__0_0>d.MoveNext"] },
 
         // Controls: the foreach forms the interface dispatch keys already reach must not regress.
         { OptimizationLevel.Release, "sync-iter-foreach", "foreach (var x in SyncIterV.Items(t)) Console.WriteLine(x);", ["<Items>d__0.MoveNext"] },
@@ -153,7 +153,9 @@ public sealed class Issue158StateMachineFlowTests
     public void DataFlows_SameNamedFieldsOfDifferentNestedTypes_StayApart(OptimizationLevel optimization)
     {
         const string source = """
+            using System;
             using System.Diagnostics;
+            using System.Threading.Tasks;
             namespace ReproFields;
 
             public static class One
@@ -172,7 +174,7 @@ public sealed class Issue158StateMachineFlowTests
                 public static void Release() { if (held is not null) Process.Start(held); }
             }
             """;
-        using var fixture = new FlowFixture(optimization, "await ReproFields.Two.RunAsync(t); await ReproFields.Two.Release();", source);
+        using var fixture = new FlowFixture(optimization, "await Two.RunAsync(t); Two.Release();", source.Replace("ReproFields", "ReproVariants", StringComparison.Ordinal));
         foreach (var mode in new[] { DependencyFlowMode.Reachable, DependencyFlowMode.All })
         {
             DataFlowResult result;
@@ -181,10 +183,11 @@ public sealed class Issue158StateMachineFlowTests
                 result = DataFlowAnalyzer.Analyze(fixture.Output);
             }
 
-            // One calls Two, whose own machine holds the flow; One's machine, which shares the
-            // machine field names, must give no slice.
+            // One calls Two, whose Release reads the field Two.RunAsync's machine stored; the
+            // sink is Release alone, and One's machine, which shares every machine field name
+            // with Two's, must give no slice of its own.
             var sinks = SinkLabels(result);
-            Assert.True(sinks.Order().SequenceEqual(["<RunAsync>d__0.MoveNext"], StringComparer.Ordinal),
+            Assert.True(sinks.Order().SequenceEqual(["Two.Release"], StringComparer.Ordinal),
                 $"fields ({optimization}, {mode}): got [{string.Join(", ", sinks)}]");
         }
     }

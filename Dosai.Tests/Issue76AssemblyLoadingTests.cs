@@ -522,16 +522,16 @@ public sealed class Issue76AssemblyLoadingTests
                             : [];
 
                         assemblyMethods.Add(CreateMethodObjectFromMember(
-                            method, assemblyFilePath, fileName, method.Attributes.ToString(), method.Name, returnType,
+                        method, assemblyFilePath, path, fileName, method.Attributes.ToString(), method.Name, returnType,
                             methodParams, method.MetadataToken, assemblySignature,
                             method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
                         ));
                     }
                     processedAssemblyIdentities.Add(assembly.FullName!);
-                    assemblyMethods.AddRange(from ctor in type.GetConstructors() where $"{ctor.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
-                    assemblyMethods.AddRange(from prop in type.GetProperties() where $"{prop.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(prop, assemblyFilePath, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
-                    assemblyMethods.AddRange(from field in type.GetFields() where $"{field.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(field, assemblyFilePath, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
-                    assemblyMethods.AddRange(from evt in type.GetEvents() where $"{evt.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
+                    assemblyMethods.AddRange(from ctor in type.GetConstructors() where $"{ctor.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, path, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
+                    assemblyMethods.AddRange(from prop in type.GetProperties() where $"{prop.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(prop, assemblyFilePath, path, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
+                    assemblyMethods.AddRange(from field in type.GetFields() where $"{field.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(field, assemblyFilePath, path, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
+                    assemblyMethods.AddRange(from evt in type.GetEvents() where $"{evt.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(evt, assemblyFilePath, path, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
                 }
             }
             catch (Exception e) when (e is FileLoadException or FileNotFoundException or BadImageFormatException or TypeLoadException or NotSupportedException)
@@ -552,7 +552,7 @@ public sealed class Issue76AssemblyLoadingTests
     }
 
     private static Method CreateMethodObjectFromMember(
-        MemberInfo member, string filePath, string file, string attributes, string name, string returnType,
+        MemberInfo member, string filePath, string root, string file, string attributes, string name, string returnType,
         List<Parameter> parameters, int metadataToken = 0, string? assemblySignature = null,
         bool isGeneric = false, bool isGenericDef = false, List<string>? genericParams = null)
     {
@@ -560,9 +560,19 @@ public sealed class Issue76AssemblyLoadingTests
         var baseType = typ?.BaseType?.Name;
         var implementedInterfaces = typ?.GetInterfaces().Select(i => i.Name).ToList() ?? [];
 
+        // The row's Path is the root-relative form the inventory serializes (issue #155), so
+        // the reference matches the production rows it is compared against.
+        var scanRoot = SourceDocumentPaths.Root(root) ?? string.Empty;
+        var fullPath = System.IO.Path.GetFullPath(filePath);
+        var relative = SourceDocumentPaths.RelativePath(scanRoot, fullPath);
+        if (relative.StartsWith("..", StringComparison.Ordinal) || System.IO.Path.IsPathRooted(relative))
+        {
+            relative = filePath;
+        }
+
         return new Method
         {
-            Path = filePath,
+            Path = relative,
             FileName = file,
             Module = typ?.Module.ToString(),
             Namespace = typ?.Namespace,

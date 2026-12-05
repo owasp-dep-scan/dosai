@@ -2459,7 +2459,7 @@ public static partial class Dosai
         {
             var assemblyFilePath = read.FilePath;
             var fileName = Path.GetFileName(assemblyFilePath);
-            var assembly = LoadInspectedAssembly(assemblyFilePath, assemblyName, loadContext);
+            var assembly = LoadInspectedAssembly(assemblyFilePath, Path.GetDirectoryName(assemblyFilePath) ?? string.Empty, assemblyName, loadContext);
             var methods = read.Methods;
             var warnings = read.Warnings;
             // A member is inventoried when the loaded assembly declared it, not when its
@@ -2549,27 +2549,29 @@ public static partial class Dosai
         }
 
         /// <summary>
-        ///     Loads the inspected file itself, by value: loading it by name probed
-        ///     <c>&lt;assembly name&gt;.dll</c> in the probed directories and missed the file when
-        ///     it was renamed after its build or its name differs only in case (issue #155). A
-        ///     file the loader refuses for its image falls back to the by-name probe, which is
-        ///     what such a file did before.
+        ///     Loads the inspected file. The by-name load stays when it names this file: it is
+        ///     the load the shared context answers from its cache when a neighbour already
+        ///     pulled the assembly in as a dependency (issue #76), and a second by-value copy
+        ///     of every dependency doubled the inspection's heap on large trees. A file
+        ///     renamed after its build, or one whose name differs from its assembly's only in
+        ///     case on a case-sensitive file system, is missed by the probe, so the inspected
+        ///     file itself is loaded instead (issue #155).
         /// </summary>
-        Assembly LoadInspectedAssembly(string assemblyFilePath, AssemblyName assemblyName, InspectionAssemblyLoadContext loadContext)
+        Assembly LoadInspectedAssembly(string assemblyFilePath, string fileDirectory, AssemblyName assemblyName, InspectionAssemblyLoadContext loadContext)
         {
-            try
+            if (ProbesThisFile(fileDirectory, assemblyFilePath, assemblyName) || ProbesThisFile(probeRoot, assemblyFilePath, assemblyName))
             {
-                return loadContext.LoadWithoutLockingFile(assemblyFilePath);
-            }
-            catch (Exception e) when (e is BadImageFormatException or FileLoadException)
-            {
-                if (DebugLog.Enabled)
-                {
-                    DebugLog.Log($"assembly '{Path.GetFileName(assemblyFilePath)}' did not load by path ({e.GetType().Name}), probing by name: {e.Message}");
-                }
-
                 return loadContext.LoadFromAssemblyName(assemblyName);
             }
+
+            return loadContext.LoadWithoutLockingFile(assemblyFilePath);
+        }
+
+        /// <summary>Whether the by-name probe's first hit in <paramref name="directory" /> is the inspected file itself.</summary>
+        bool ProbesThisFile(string directory, string assemblyFilePath, AssemblyName assemblyName)
+        {
+            var candidate = Path.Combine(directory, assemblyName.Name + Constants.AssemblyExtension);
+            return SafeFileRead.PathComparer.Equals(candidate, assemblyFilePath);
         }
 
         InspectionAssemblyLoadContext ContextFor(string directory)

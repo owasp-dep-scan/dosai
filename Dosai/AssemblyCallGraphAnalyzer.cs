@@ -634,31 +634,31 @@ internal static partial class AssemblyCallGraphAnalyzer
         return false;
     }
 
-    private static bool IsStateMachineAttribute(MetadataReader reader, CustomAttribute attribute)
+    /// <summary>Whether an attribute names the state machine a method's body moved into: async, iterator, or async iterator.</summary>
+    internal static bool IsStateMachineAttribute(MetadataReader reader, CustomAttribute attribute) =>
+        StateMachineKindOf(reader, attribute) is not StateMachineKind.None;
+
+    internal static StateMachineKind StateMachineKindOf(MetadataReader reader, CustomAttribute attribute)
     {
         var attributeTypeName = ResolveCustomAttributeTypeName(reader, attribute.Constructor);
-        return attributeTypeName.EndsWith("AsyncStateMachineAttribute", StringComparison.Ordinal)
-               || attributeTypeName.EndsWith("IteratorStateMachineAttribute", StringComparison.Ordinal)
-               || attributeTypeName.EndsWith("AsyncIteratorStateMachineAttribute", StringComparison.Ordinal);
+        return attributeTypeName switch
+        {
+            _ when attributeTypeName.EndsWith("AsyncIteratorStateMachineAttribute", StringComparison.Ordinal) => StateMachineKind.AsyncIterator,
+            _ when attributeTypeName.EndsWith("IteratorStateMachineAttribute", StringComparison.Ordinal) => StateMachineKind.Iterator,
+            _ when attributeTypeName.EndsWith("AsyncStateMachineAttribute", StringComparison.Ordinal) => StateMachineKind.Async,
+            _ => StateMachineKind.None
+        };
     }
 
-    private static string ResolveCustomAttributeTypeName(MetadataReader reader, EntityHandle constructor)
+    internal enum StateMachineKind
     {
-        EntityHandle parent = constructor.Kind switch
-        {
-            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)constructor).Parent,
-            HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
-            _ => default
-        };
-        return parent.Kind switch
-        {
-            HandleKind.TypeReference => GetFullTypeName(reader, reader.GetTypeReference((TypeReferenceHandle)parent)).FullName,
-            HandleKind.TypeDefinition => GetFullTypeName(reader, reader.GetTypeDefinition((TypeDefinitionHandle)parent)).FullName,
-            _ => string.Empty
-        };
+        None,
+        Async,
+        Iterator,
+        AsyncIterator
     }
 
-    private static bool TryReadStateMachineTypeName(MetadataReader reader, CustomAttribute attribute, out string typeName)
+    internal static bool TryReadStateMachineTypeName(MetadataReader reader, CustomAttribute attribute, out string typeName)
     {
         typeName = string.Empty;
         try
@@ -677,7 +677,23 @@ internal static partial class AssemblyCallGraphAnalyzer
         }
     }
 
-    private static string NormalizeStateMachineTypeName(string typeName)
+    private static string ResolveCustomAttributeTypeName(MetadataReader reader, EntityHandle constructor)
+    {
+        EntityHandle parent = constructor.Kind switch
+        {
+            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)constructor).Parent,
+            HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
+            _ => default
+        };
+        return parent.Kind switch
+        {
+            HandleKind.TypeReference => GetFullTypeName(reader, reader.GetTypeReference((TypeReferenceHandle)parent)).FullName,
+            HandleKind.TypeDefinition => GetFullTypeName(reader, reader.GetTypeDefinition((TypeDefinitionHandle)parent)).FullName,
+            _ => string.Empty
+        };
+    }
+
+    internal static string NormalizeStateMachineTypeName(string typeName)
     {
         var normalized = typeName.Split(',', 2)[0].Trim();
         normalized = normalized.Replace('+', '.');
