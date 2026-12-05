@@ -1,0 +1,61 @@
+Dosai/CryptoAnalysis.cs
+  s_6d2fedc9b22512::t_cb674cfe4e8f01 1906,1937
+Dosai/Dosai.cs
+  s_6d2fedc9b22512::t_f35ef99e9220dc 2360-2364
+  s_6d2fedc9b22512::t_baa4f3dae095f2 2285-2287
+  s_6d2fedc9b22512::t_b242812eb4cd36 2462,2465-2470
+  s_6d2fedc9b22512::t_b80a716e232683 2414,2417
+  s_6d2fedc9b22512::t_587b0275a23664 2755-2777,2781
+  s_6d2fedc9b22512::t_f842db4f3847ff 2238-2240
+  s_6d2fedc9b22512::t_49b7c8ad1ebd32 2507,2539-2571
+  s_6d2fedc9b22512::t_b85c91454c77a9 2586-2603
+  s_6d2fedc9b22512::t_cb674cfe4e8f01 3313,3323
+Dosai/Method.cs
+  s_6d2fedc9b22512::t_ab9948f355cea1 5-13
+Dosai/DataFlow.cs
+  s_6d2fedc9b22512::t_cb674cfe4e8f01 2141,2182
+Dosai.Tests/ReferenceAssemblyInspectionTests.cs
+  s_6d2fedc9b22512::t_3a196307f0a0c6 113-115
+Dosai/Frameworks/FrameworkContext.cs
+  s_6d2fedc9b22512::t_cb674cfe4e8f01 360
+Dosai.Tests/Issue84AsyncParameterSourceTests.cs
+  s_6d2fedc9b22512::t_4f1712e2411d34 88-95
+Dosai/Transparency.cs
+  s_6d2fedc9b22512::t_a36d97c88ee8ee 917-919,922-923,928-933
+  s_6d2fedc9b22512::t_70a7a90986f546 934-935
+docs/migration-5.1.0.md
+  s_6d2fedc9b22512::t_3bdbbe9eff3649 846-876
+Dosai/AssemblyCallGraphAnalyzer.cs
+  s_6d2fedc9b22512::t_7b63d483bcbbc2 516,518,549-557
+  s_6d2fedc9b22512::t_62cd659f8f07f6 1487,1489,1491,1493-1500
+  s_6d2fedc9b22512::t_2997fbfc71e6aa 92
+  s_6d2fedc9b22512::t_9b7e1eaaaf3c05 1109,1113-1133
+  s_6d2fedc9b22512::t_5b16bd9aabb3ac 1134-1135
+Dosai.Tests/Issue155IlInventoryPathTests.cs
+  s_6d2fedc9b22512::t_374236d471d84a 213,220-222,224
+  s_6d2fedc9b22512::t_a136f8d9c89383 24
+  s_6d2fedc9b22512::t_38c0f8fcd06716 217-219,223,225-245
+  s_6d2fedc9b22512::t_a8198f86a49065 156-158
+  s_6d2fedc9b22512::t_15ac98b441c076 159
+Dosai/CompilationReferenceSet.cs
+  s_6d2fedc9b22512::t_e88f2097e3fa3f 320-323,327-342
+  s_6d2fedc9b22512::t_ce8b176dd57a28 84-88,90
+  s_6d2fedc9b22512::t_7c2afeee1c006d 71
+  s_6d2fedc9b22512::t_6f6284da6c7157 343-344
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "815a31420a2445ccf26c44f01cb4b45ac2dc82dc",
+  "prompts": {},
+  "sessions": {
+    "s_6d2fedc9b22512": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dfd50bcc-89d3-4253-a45d-5d1257a2dac6",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
