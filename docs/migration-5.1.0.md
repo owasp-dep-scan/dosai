@@ -843,3 +843,34 @@ so the same scan produced `Views/Home/Privacy.cshtml` on Linux and
 paths saw different values per host. Diagnostics prose and `FileName` fields are
 unchanged; on Linux and macOS no output changes at all, and a Unix file name that holds a
 literal backslash keeps it (only Windows rewrites the separator).
+
+## Rows read from an assembly carry root-relative paths (issue #155, behavioral)
+
+`Methods[].Path` for a row the assembly inventory read from a dll, and the
+`EntryPoints[].Path` copied from it, is now relative to the scan root with forward slashes,
+the same form every call record and source row gives: `bin/Debug/net11.0/App.dll` for a
+directory scan, `App.dll` for a single-file scan. These fields held the absolute path the
+walk found the file under, or, for a single-dll scan, the `--path` string exactly as typed,
+so the same tree gave different output from different working directories. `Metadata.InputPath`
+and `Metadata.InputFullPath` still repeat the input by design. A consumer that resolved a row's
+`Path` against its own working directory must resolve it against `Metadata.InputPath`'s
+directory instead.
+
+The equal-version tie diagnostic of the source compilation names its two files the same way
+(`kept pkgs/p1/bin/Foo.dll, left out pkgs/p2/bin/Foo.dll`), where it named absolute paths.
+
+`agent-context`'s `SuggestedNextCommands` name the tool as `dosai` and the scanned tree by its
+own name (`dosai dataflows --path App ...`), where they repeated the typed `--path` and pointed
+at `dotnet run --project ./Dosai`.
+
+Two id changes follow from the same report:
+
+- The call-graph node of a state machine's `MoveNext` is its owner method's inventory id. An
+  assembly-only input used to give each async or iterator method two nodes, the inventory's
+  (`Demo.Worker.RunAsync(System.String):System.Threading.Tasks.Task`, reachable) and the IL
+  symbol's (`Demo.Worker.RunAsync(string):System.Threading.Tasks.Task`, which held the body's
+  calls and was unreachable). One node remains, the inventory's, so calls inside async and
+  iterator bodies are reachable from the entry points.
+- An assembly whose file name differs from its assembly name, through a rename or a case
+  difference, now gives its members; it gave none. A loaded assembly that still yields no
+  members adds a `Diagnostics` line naming the file.

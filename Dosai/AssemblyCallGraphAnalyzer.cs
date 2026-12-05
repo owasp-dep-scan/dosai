@@ -89,7 +89,7 @@ internal static partial class AssemblyCallGraphAnalyzer
             var reader = peReader.GetMetadataReader();
             var sourceMap = LoadPortablePdbSourceMap(assemblyPath, templateBuild: callSites == CallSites.InRazorFiles, peReader);
             var scan = new AssemblyScan(reader, assemblyPath, Path.GetFullPath(assemblyPath), sourceMap, context);
-            var stateMachineMethods = BuildStateMachineMethodMap(reader, assemblyPath, sourceMap);
+            var stateMachineMethods = BuildStateMachineMethodMap(reader, scan, sourceMap);
             var instantiatedTypes = CollectInstantiatedTypes(peReader, scan);
             var dispatchIndex = DispatchResolver.AssemblyIndex.Create(context.MethodsOf(scan.AssemblyFullPath), instantiatedTypes);
             foreach (var methodHandle in reader.MethodDefinitions)
@@ -513,8 +513,9 @@ internal static partial class AssemblyCallGraphAnalyzer
         _ => "assembly-il"
     };
 
-    private static Dictionary<int, AssemblyStateMachineOwner> BuildStateMachineMethodMap(MetadataReader reader, string assemblyPath, AssemblyCallSourceMap sourceMap)
+    private static Dictionary<int, AssemblyStateMachineOwner> BuildStateMachineMethodMap(MetadataReader reader, AssemblyScan scan, AssemblyCallSourceMap sourceMap)
     {
+        var assemblyPath = scan.AssemblyPath;
         var typeByName = new Dictionary<string, TypeDefinitionHandle>(StringComparer.Ordinal);
         foreach (var typeHandle in reader.TypeDefinitions)
         {
@@ -545,7 +546,15 @@ internal static partial class AssemblyCallGraphAnalyzer
 
                 var ownerSymbol = BuildMethodSymbol(reader, methodHandle, method, assemblyPath);
                 var ownerLocation = sourceMap.ResolvePlacement(MetadataTokens.GetToken(methodHandle), 1, assemblyPath);
-                var owner = new AssemblyStateMachineOwner(ownerSymbol.Symbol, ownerSymbol.Name, ownerSymbol.ClassName, ownerSymbol.Namespace, ownerSymbol.AssemblyName, ownerSymbol.ReturnType, ownerLocation.LineNumber, ownerLocation.ColumnNumber);
+                // The owner's id goes through the same resolution as a call target: the
+                // inventory's assembly signature when the inventory read the owner, else the IL
+                // symbol. The IL symbol renders parameter types differently from the inventory
+                // (string against System.String, and no leading dot for the global namespace),
+                // so a node built from it alone was a second node beside the inventory's, and
+                // every call inside the async or iterator body lost its path from the entry
+                // point (issue #155's assembly inventory report).
+                var ownerId = ResolveInternalTargetId(scan.AssemblyFullPath, MetadataTokens.GetToken(methodHandle), ownerSymbol.Symbol, scan.Context.MethodLookup);
+                var owner = new AssemblyStateMachineOwner(ownerId, ownerSymbol.Name, ownerSymbol.ClassName, ownerSymbol.Namespace, ownerSymbol.AssemblyName, ownerSymbol.ReturnType, ownerLocation.LineNumber, ownerLocation.ColumnNumber);
                 foreach (var generatedMethodHandle in reader.GetTypeDefinition(stateMachineTypeHandle).GetMethods())
                 {
                     var generatedMethod = reader.GetMethodDefinition(generatedMethodHandle);
@@ -1097,8 +1106,31 @@ internal static partial class AssemblyCallGraphAnalyzer
     {
         var token = MetadataTokens.GetToken(handle);
         var fullPath = Path.GetFullPath(assemblyPath);
-        var known = knownMethods?.FirstOrDefault(method => method.MetadataToken == token && method.Path is { } path && string.Equals(Path.GetFullPath(path), fullPath, SafeFileRead.PathComparison) && !string.IsNullOrWhiteSpace(method.AssemblySignature));
+        var known = knownMethods?.FirstOrDefault(method => method.MetadataToken == token && ReadFromInspectedFile(method, fullPath) && !string.IsNullOrWhiteSpace(method.AssemblySignature));
         return known?.AssemblySignature ?? BuildMethodSymbol(reader, handle, reader.GetMethodDefinition(handle), assemblyPath).Symbol;
+    }
+
+    /// <summary>
+    ///     Whether an inventory row was read from the inspected file at
+    ///     <paramref name="fullPath" />. A row keeps that file's full path off the JSON
+    ///     (issue #155), so the comparison reads <see cref="Method.FullPath" />; a row without
+    ///     one (a source row, which no assembly matches) falls back to the serialized path.
+    /// </summary>
+    private static bool ReadFromInspectedFile(Method method, string fullPath)
+    {
+        if (method.FullPath is { } known)
+        {
+            return string.Equals(known, fullPath, SafeFileRead.PathComparison);
+        }
+
+        try
+        {
+            return method.Path is { } path && string.Equals(Path.GetFullPath(path), fullPath, SafeFileRead.PathComparison);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     private static IEnumerable<AssemblyCallInstruction> DecodeInstructions(BlobReader ilReader)
@@ -1452,13 +1484,20 @@ internal static partial class AssemblyCallGraphAnalyzer
             foreach (var method in knownMethods)
             {
                 string fullPath;
-                try
+                if (method.FullPath is { } known)
                 {
-                    fullPath = Path.GetFullPath(method.Path ?? string.Empty);
+                    fullPath = known;
                 }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                else
                 {
-                    continue;
+                    try
+                    {
+                        fullPath = Path.GetFullPath(method.Path ?? string.Empty);
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                    {
+                        continue;
+                    }
                 }
 
                 if (analyzedByFullPath.TryGetValue(fullPath, out var analyzed))

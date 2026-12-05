@@ -68,6 +68,7 @@ internal sealed class CompilationReferenceSet
     // order, so the order is the one the dictionary this replaced kept (framework, then the
     // tree in discovery order, then the cache), and a replaced reference keeps its slot.
     private readonly List<Entry> _slots = [];
+    private readonly string? _root;
     private readonly Dictionary<string, Entry> _byName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _replacedFramework = new(StringComparer.OrdinalIgnoreCase);
@@ -80,8 +81,13 @@ internal sealed class CompilationReferenceSet
     private int _runtimeImplementationCount;
 
     /// <param name="framework">The framework references, in their claim order (<see cref="FrameworkReferences.ForTree" />).</param>
-    public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework)
+    /// <param name="root">
+    ///     The scan root a diagnostic names tree files by (issue #155), or null to name them by
+    ///     the paths they were offered under. The paths the claim itself compares stay full.
+    /// </param>
+    public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework, string? root = null)
     {
+        _root = SourceDocumentPaths.Root(root ?? string.Empty);
         foreach (var (key, reference) in framework)
         {
             if (!_offered.Add(key))
@@ -311,8 +317,29 @@ internal sealed class CompilationReferenceSet
         }
 
         _equalVersionTieCount++;
-        _equalVersionTies.TryAdd(name, $"{name} {Display(version)}: kept {kept}, left out {dropped}");
+        // The line names the files as the records name a tree file, relative to the scan root;
+        // the claim's own tie-break above compared the full paths, and both files share the
+        // root's prefix, so the choice it made is the one this line describes.
+        _equalVersionTies.TryAdd(name, $"{name} {Display(version)}: kept {NameForDiagnostic(kept)}, left out {NameForDiagnostic(dropped)}");
         return true;
+    }
+
+    /// <summary>The path a diagnostic names: root-relative when the set knows the root, else as offered.</summary>
+    private string NameForDiagnostic(string path)
+    {
+        if (_root is null)
+        {
+            return path;
+        }
+
+        try
+        {
+            return SourceDocumentPaths.RelativePath(_root, Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
     }
 
     /// <summary>Records a skipped runtime implementation file: the count is per file, the examples per name.</summary>

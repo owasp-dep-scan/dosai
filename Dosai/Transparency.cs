@@ -914,12 +914,23 @@ public static class TransparencyBuilder
             ReachablePackages = result.PackageReachability.Take(50).ToList(),
             AttackSurface = BuildAttackSurface(result).Take(10).ToList(),
             RelevantFiles = result.Nodes.Select(n => n.Path ?? n.FileName).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.Ordinal).Take(100).ToList()!,
+            // The suggestion names the tree by its own name, not by the path as typed: the line
+            // must read the same from any working directory (issue #155), and a released
+            // `dosai` binary is the tool it points at, not a checkout's `dotnet run`.
             SuggestedNextCommands =
             [
-                $"dotnet run --project ./Dosai -- dataflows --path {inputPath} --o dataflows.json --print-sources-sinks",
-                $"dotnet run --project ./Dosai -- methods --path {inputPath} --o methods.json --callgraph-format graphml --callgraph-out callgraph.graphml"
+                $"dosai dataflows --path {ScannedName(inputPath)} --o dataflows.json --print-sources-sinks",
+                $"dosai methods --path {ScannedName(inputPath)} --o methods.json --callgraph-format graphml --callgraph-out callgraph.graphml"
             ]
         };
+    }
+
+    /// <summary>The scanned file or directory by its own name, `.` when nothing is left of the path.</summary>
+    private static string ScannedName(string inputPath)
+    {
+        var trimmed = inputPath.TrimEnd('/', '\\');
+        var name = trimmed.Split('/', '\\').LastOrDefault() ?? string.Empty;
+        return name.Length > 0 ? name : ".";
     }
 
     /// <summary>

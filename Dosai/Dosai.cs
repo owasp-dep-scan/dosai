@@ -2235,6 +2235,9 @@ public static partial class Dosai
         /// <summary>The identity to mark done: set once the first type is read.</summary>
         public string? Identity { get; set; }
 
+        /// <summary>Whether the assembly loaded but the read added no member.</summary>
+        public bool EmptyRead { get; set; }
+
         /// <summary>Simple names of the referenced assemblies the load could not find.</summary>
         public HashSet<string> MissingReferences { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -2279,6 +2282,9 @@ public static partial class Dosai
         var assemblyMethods = new List<Method>();
         var processedAssemblyIdentities = new HashSet<string>();
         var sharedFrameworkDirs = GetSharedFrameworkProbingPaths(path);
+        // The root the inventory paths are relative to (issue #155): the inspected directory,
+        // or a file's directory, spelled the way every other record spells a tree file.
+        var scanRoot = SourceDocumentPaths.Root(path);
         // The scanned directory itself (a file's own directory): never the parent of the scan
         // path, which for `--path .` or a bare relative name is empty and probed the current
         // directory (issue #111).
@@ -2351,6 +2357,11 @@ public static partial class Dosai
                     }
 
                     assemblyMethods.AddRange(attempt.Methods);
+                    if (attempt.EmptyRead)
+                    {
+                        diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{DescribeInspectedFile(assemblyFilePath)} loaded as assembly '{assemblyName.Name}' but gave the inventory no members; its types could not be read or it declares none."));
+                    }
+
                     if (attempt.Identity is not null)
                     {
                         processedAssemblyIdentities.Add(attempt.Identity);
@@ -2400,10 +2411,10 @@ public static partial class Dosai
 
         if (refusedReferenceAssemblies.Count > 0)
         {
-            var scanRoot = File.Exists(path) ? Path.GetDirectoryName(path) ?? string.Empty : path;
+            var refusedRoot = File.Exists(path) ? Path.GetDirectoryName(path) ?? string.Empty : path;
             var example = refusedReferenceAssemblies.Min(StringComparer.Ordinal)!;
             diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{refusedReferenceAssemblies.Count} reference assemblies (ReferenceAssemblyAttribute, such as {SourceDocumentPaths.RelativePath(scanRoot, example)}) were not loaded for inspection: they carry no implementation and the runtime refuses to load them, so their members are not in the assembly inventory."));
+                $"{refusedReferenceAssemblies.Count} reference assemblies (ReferenceAssemblyAttribute, such as {SourceDocumentPaths.RelativePath(refusedRoot, example)}) were not loaded for inspection: they carry no implementation and the runtime refuses to load them, so their members are not in the assembly inventory."));
         }
 
         return assemblyMethods;
@@ -2448,9 +2459,15 @@ public static partial class Dosai
         {
             var assemblyFilePath = read.FilePath;
             var fileName = Path.GetFileName(assemblyFilePath);
-            var assembly = loadContext.LoadFromAssemblyName(assemblyName);
+            var assembly = LoadInspectedAssembly(assemblyFilePath, assemblyName, loadContext);
             var methods = read.Methods;
             var warnings = read.Warnings;
+            // A member is inventoried when the loaded assembly declared it, not when its
+            // assembly name happens to match the file name (issue #155): a dll renamed after
+            // its build, or one whose name differs only in case, gave no members under the
+            // name comparison. Inherited members declared in another assembly still drop,
+            // which is what the comparison is for.
+            bool DeclaredInInspected(Module? module) => ReferenceEquals(module?.Assembly, assembly);
             Type[] types;
             try
             {
@@ -2487,7 +2504,7 @@ public static partial class Dosai
             {
                 foreach (var method in type.GetMethods())
                 {
-                    if ($"{method.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" != fileName) continue;
+                    if (!DeclaredInInspected(method.Module)) continue;
 
                     var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
                     var paramString = string.Join(",", parameters);
@@ -2519,10 +2536,39 @@ public static partial class Dosai
                     ));
                 }
                 read.Identity ??= assembly.FullName;
-                methods.AddRange(from ctor in type.GetConstructors() where $"{ctor.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
-                methods.AddRange(from prop in type.GetProperties() where $"{prop.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(prop, assemblyFilePath, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
-                methods.AddRange(from field in type.GetFields() where $"{field.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(field, assemblyFilePath, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
-                methods.AddRange(from evt in type.GetEvents() where $"{evt.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
+                methods.AddRange(from ctor in type.GetConstructors() where DeclaredInInspected(ctor.Module) let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
+                methods.AddRange(from prop in type.GetProperties() where DeclaredInInspected(prop.Module) select CreateMethodObjectFromMember(prop, assemblyFilePath, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
+                methods.AddRange(from field in type.GetFields() where DeclaredInInspected(field.Module) select CreateMethodObjectFromMember(field, assemblyFilePath, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
+                methods.AddRange(from evt in type.GetEvents() where DeclaredInInspected(evt.Module) select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
+            }
+
+            if (methods.Count == 0)
+            {
+                read.EmptyRead = true;
+            }
+        }
+
+        /// <summary>
+        ///     Loads the inspected file itself, by value: loading it by name probed
+        ///     <c>&lt;assembly name&gt;.dll</c> in the probed directories and missed the file when
+        ///     it was renamed after its build or its name differs only in case (issue #155). A
+        ///     file the loader refuses for its image falls back to the by-name probe, which is
+        ///     what such a file did before.
+        /// </summary>
+        Assembly LoadInspectedAssembly(string assemblyFilePath, AssemblyName assemblyName, InspectionAssemblyLoadContext loadContext)
+        {
+            try
+            {
+                return loadContext.LoadWithoutLockingFile(assemblyFilePath);
+            }
+            catch (Exception e) when (e is BadImageFormatException or FileLoadException)
+            {
+                if (DebugLog.Enabled)
+                {
+                    DebugLog.Log($"assembly '{Path.GetFileName(assemblyFilePath)}' did not load by path ({e.GetType().Name}), probing by name: {e.Message}");
+                }
+
+                return loadContext.LoadFromAssemblyName(assemblyName);
             }
         }
 
@@ -2535,6 +2581,24 @@ public static partial class Dosai
             }
 
             return context;
+        }
+
+        // A diagnostic names an inspected file the way the records do, relative to the scan root.
+        string DescribeInspectedFile(string file)
+        {
+            if (scanRoot is null)
+            {
+                return file;
+            }
+
+            try
+            {
+                return SourceDocumentPaths.RelativePath(scanRoot, Path.GetFullPath(file));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return file;
+            }
         }
 
         // The runtime type loader reads one copy of an assembly, and a class library's own bin
@@ -2688,9 +2752,33 @@ public static partial class Dosai
             var baseType = typ?.BaseType?.Name;
             var implementedInterfaces = typ?.GetInterfaces().Select(i => i.Name).ToList() ?? [];
 
+            // A row read from an assembly names the file the way every other record names a tree
+            // file: relative to the scan root with forward slashes (issue #155). The full path
+            // travels beside it, out of the JSON, for the readers that match rows back to the
+            // inspected file. A file outside the root (none the enumeration produces) keeps the
+            // path it was found under.
+            var fullPath = filePath;
+            if (scanRoot is not null)
+            {
+                try
+                {
+                    fullPath = Path.GetFullPath(filePath);
+                    var relative = SourceDocumentPaths.RelativePath(scanRoot, fullPath);
+                    if (relative.Length > 0 && !relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+                    {
+                        filePath = relative;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    fullPath = filePath;
+                }
+            }
+
             return new Method
             {
                 Path = filePath,
+                FullPath = fullPath,
                 FileName = file,
                 Module = typ?.Module.ToString(),
                 Namespace = typ?.Namespace,
@@ -3222,7 +3310,7 @@ public static partial class Dosai
             [
                 (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
                     frameworkReferences,
-                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References), null))
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null))
             ];
         }
         else
@@ -3232,7 +3320,7 @@ public static partial class Dosai
             {
                 var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
-                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References), plan)));
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan)));
             }
 
             purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));

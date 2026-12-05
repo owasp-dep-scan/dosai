@@ -2,6 +2,15 @@ namespace Depscan;
 
 public class Method
 {
+    /// <summary>
+    ///     The file a row read from an assembly was found under, kept for the readers that
+    ///     match rows back to the inspected file (the IL call graph and its state machines)
+    ///     and never serialized: <see cref="Path" /> carries the root-relative form the
+    ///     output gives every other record (issue #155).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FullPath { get; init; }
+
     public string? Path { get; init; }
     public string? FileName { get; init; }
     public string? Assembly {  get; init; }

@@ -21,6 +21,7 @@ public sealed class Issue155IlInventoryPathTests
 {
     private const string AppSource = """
         using System;
+        using System.Collections.Generic;
         using System.IO;
         using System.Threading.Tasks;
 
@@ -152,17 +153,10 @@ public sealed class Issue155IlInventoryPathTests
         var output = Path.Combine(fixture.Path, "out");
         Directory.CreateDirectory(output);
         var dllPath = Emit(output, "App", AppSource, "Program.cs");
-        var lowered = Path.Combine(output, Path.GetFileName(dllPath).ToLowerInvariant());
-        if (string.Equals(lowered, dllPath, StringComparison.Ordinal) || !File.Exists(lowered))
-        {
-            File.Copy(dllPath, lowered, overwrite: true);
-        }
-        else
-        {
-            // A case-insensitive file system answered the lowercase name with the file.
-            lowered = Path.Combine(output, "app.dll");
-            File.Copy(dllPath, lowered, overwrite: true);
-        }
+        // A lowercase name stands in for the typed casing a user gives on a case-insensitive
+        // file system, where the two names are one file; the rename covers both.
+        File.Move(dllPath, Path.Combine(output, "app.dll"), overwrite: true);
+        var lowered = Path.Combine(output, "app.dll");
 
         var slice = Depscan.Dosai.GetMethodsSlice(lowered);
 
@@ -216,14 +210,39 @@ public sealed class Issue155IlInventoryPathTests
         Assert.Equal(Normalize(atFirst, first.Path), Normalize(atSecond, second.Path));
     }
 
-    /// <summary>The serialized slice with what one run or one location owns (the input path, the run time) masked.</summary>
+    /// <summary>The serialized slice with what one run or one location owns masked: the input path, its absolute form and the run time.</summary>
     private static string Normalize(MethodsSlice slice, string root)
     {
         var options = new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
-        var json = JsonSerializer.Serialize(slice, options);
-        return json
-            .Replace(root, "ROOT", StringComparison.Ordinal)
-            .Replace("\\\\", "/", StringComparison.Ordinal);
+        var node = JsonSerializer.SerializeToNode(slice, options);
+        MaskRunOwnedValues(node);
+        var json = node?.ToJsonString(options) ?? string.Empty;
+        return json.Replace(root, "ROOT", StringComparison.Ordinal).Replace(root.Replace('\\', '/'), "ROOT", StringComparison.Ordinal);
+    }
+
+    private static void MaskRunOwnedValues(System.Text.Json.Nodes.JsonNode? node)
+    {
+        if (node is System.Text.Json.Nodes.JsonObject Object)
+        {
+            foreach (var property in Object)
+            {
+                if (property.Key is "GeneratedAt" or "InputPath" or "InputFullPath" or "AnalyzerBuild" && property.Value is not null)
+                {
+                    Object[property.Key] = "MASKED";
+                }
+                else
+                {
+                    MaskRunOwnedValues(property.Value);
+                }
+            }
+        }
+        else if (node is System.Text.Json.Nodes.JsonArray array)
+        {
+            foreach (var item in array)
+            {
+                MaskRunOwnedValues(item);
+            }
+        }
     }
 
     private static TempDir BuildTree(string prefix)

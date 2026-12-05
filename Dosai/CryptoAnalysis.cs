@@ -1903,7 +1903,7 @@ public static partial class CryptoAnalyzer
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References);
+            var references = new CompilationReferenceSet(frameworkReferences.References, path);
             foreach (var offer in CollectBuildOutputs())
             {
                 references.AddBuildOutput(offer, CreateReference);
@@ -1934,7 +1934,7 @@ public static partial class CryptoAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References);
+            var references = new CompilationReferenceSet(familyBase.References, path);
             // A family compiles against the output and restore assets of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
             {

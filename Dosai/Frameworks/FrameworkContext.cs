@@ -357,7 +357,7 @@ public sealed class FrameworkContext
         var sets = new List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)>();
         foreach (var plan in partition.Families)
         {
-            var references = new CompilationReferenceSet(FrameworkReferences.ForFamily(basePath, plan.Moniker).References);
+            var references = new CompilationReferenceSet(FrameworkReferences.ForFamily(basePath, plan.Moniker).References, basePath);
             foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension).Where(assemblyPath => partition.Offers(plan, assemblyPath)))
             {
                 references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
