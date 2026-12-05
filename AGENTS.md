@@ -103,6 +103,13 @@ dotnet test ./Dosai.sln
   loaded, so contexts are released in a `finally` as well as after their directory's last
   file: a collectible context stays rooted until `Unload`, and the MCP server scans many
   trees in one process.
+- Never hand a reference assembly (`ReferenceAssemblyAttribute`) to the runtime loader:
+  `InspectionAssemblyLoadContext.LoadWithoutLockingFile` refuses it in managed code with the
+  runtime's own exception (`ReferenceAssemblyImage`). The runtime registers the image in a
+  collectible context's binder before rejecting it, a later by-name load caches an entry on
+  that context's heap that unloading never removes, and the next walk of the binding cache
+  read freed memory (SIGSEGV on a tree holding several targeting packs, such as Hangfire's
+  in-tree NuGet cache). The refused files are counted in one slice diagnostic.
 - Keep runtime-loader work (`Assembly.GetTypes()` and member reflection over inspected
   assemblies) inside `GetAssemblyMethods`, which runs it on a dedicated large-stack thread. The
   runtime type loader recurses per hierarchy level and, when a base type is missing, can
