@@ -1,0 +1,20 @@
+Dosai.Tests/Issue155IlInventoryPathTests.cs
+  s_6d2fedc9b22512::t_fbc540b4ea98ee 1-215,217-218,221-223,227-278
+  s_6d2fedc9b22512::t_3c6ddc9b6d1701 216,219-220,224-226
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "43f553a922b2dd92deeb82cf9f8c2a3e8a116a80",
+  "prompts": {},
+  "sessions": {
+    "s_6d2fedc9b22512": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dfd50bcc-89d3-4253-a45d-5d1257a2dac6",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
