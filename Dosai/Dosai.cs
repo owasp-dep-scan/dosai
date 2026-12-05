@@ -69,7 +69,10 @@ internal static partial class FSharpRegex
 ///     caller releases a directory's context after its last file, before the async unload
 ///     window can overlap the next directory.
 /// </remarks>
-internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspectedPaths, IEnumerable<string> sharedFrameworkPaths)
+internal sealed class InspectionAssemblyLoadContext(
+    IEnumerable<string> inspectedPaths,
+    IEnumerable<string> sharedFrameworkPaths,
+    Action<string>? referenceAssemblyRefused = null)
     : AssemblyLoadContext(isCollectible: true)
 {
     private readonly List<string> _inspectedDirectories = inspectedPaths.Distinct().ToList();
@@ -89,11 +92,23 @@ internal sealed class InspectionAssemblyLoadContext(IEnumerable<string> inspecte
                ?? Probe(_sharedFrameworkDirectories, fileName, LoadFromAssemblyPath);
     }
 
-    /// <summary>Loads an inspected assembly by value so no handle outlives the read.</summary>
+    /// <summary>
+    ///     Loads an inspected assembly by value so no handle outlives the read. A reference
+    ///     assembly is refused here, with the runtime's own exception, and never reaches the
+    ///     runtime loader: a failed load of one in a collectible context leaves a binding-cache
+    ///     entry on the context's heap that outlives it and crashes the process
+    ///     (<see cref="ReferenceAssemblyImage" />).
+    /// </summary>
     internal Assembly LoadWithoutLockingFile(string assemblyPath)
     {
         // Inspected assemblies are tree content: the confined open keeps a swapped file out.
         using var stream = SafeFileRead.OpenRead(assemblyPath);
+        if (ReferenceAssemblyImage.ReferenceAssemblyName(stream) is { } referenceAssembly)
+        {
+            referenceAssemblyRefused?.Invoke(assemblyPath);
+            throw ReferenceAssemblyImage.Refusal(referenceAssembly, assemblyPath);
+        }
+
         return LoadFromStream(stream);
     }
 
@@ -2283,6 +2298,10 @@ public static partial class Dosai
             lastFileIndexByDirectory[Path.GetDirectoryName(assembliesToInspect[assemblyIndex]) ?? string.Empty] = assemblyIndex;
         }
         var loadContextsByDirectory = new Dictionary<string, InspectionAssemblyLoadContext>(StringComparer.Ordinal);
+        // Reference assemblies the load contexts refused, inspected files and dependencies alike
+        // (ReferenceAssemblyImage explains why they never reach the runtime loader). Every load
+        // runs on this inspection thread, so the set needs no lock.
+        var refusedReferenceAssemblies = new HashSet<string>(StringComparer.Ordinal);
         // The first open of a file is where a cold machine waits: real-time antivirus scans a
         // file on its first access (Windows Defender: ~60 ms per DLL), which left this phase at a
         // fifth of one core in the issue #65 run. The managed-assembly check is
@@ -2377,6 +2396,14 @@ public static partial class Dosai
             }
 
             loadContextsByDirectory.Clear();
+        }
+
+        if (refusedReferenceAssemblies.Count > 0)
+        {
+            var scanRoot = File.Exists(path) ? Path.GetDirectoryName(path) ?? string.Empty : path;
+            var example = refusedReferenceAssemblies.Min(StringComparer.Ordinal)!;
+            diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{refusedReferenceAssemblies.Count} reference assemblies (ReferenceAssemblyAttribute, such as {SourceDocumentPaths.RelativePath(scanRoot, example)}) were not loaded for inspection: they carry no implementation and the runtime refuses to load them, so their members are not in the assembly inventory."));
         }
 
         return assemblyMethods;
@@ -2503,7 +2530,7 @@ public static partial class Dosai
         {
             if (!loadContextsByDirectory.TryGetValue(directory, out var context))
             {
-                context = new InspectionAssemblyLoadContext([directory, probeRoot], sharedFrameworkDirs);
+                context = new InspectionAssemblyLoadContext([directory, probeRoot], sharedFrameworkDirs, refused => refusedReferenceAssemblies.Add(refused));
                 loadContextsByDirectory[directory] = context;
             }
 
