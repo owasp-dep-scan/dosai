@@ -128,6 +128,30 @@ internal static class TargetFrameworkDetection
     }
 
     /// <summary>
+    ///     The directory of the nearest project of <paramref name="projectExtension" /> kind at or
+    ///     above <paramref name="filePath" /> within the scan root, or null. Memoized per
+    ///     directory like <see cref="ForFile" />, and a pure function of the tree.
+    /// </summary>
+    internal static string? ProjectDirectoryOf(string? rootPath, string filePath, string projectExtension)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(ProjectContextRoot(Path.GetFullPath(rootPath)));
+            var directory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            return directory is not null && IsWithin(root, directory) ? NearestProjectDirectory(directory, root, projectExtension) : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     ///     Every project of <paramref name="projectExtension" /> kind under the root whose own
     ///     targets were readable, sorted by path: the per-project guard decisions
     ///     <see cref="ForFile" /> makes, for the slice metadata.

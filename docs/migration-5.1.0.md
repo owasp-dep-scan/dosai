@@ -972,3 +972,40 @@ Two id and linking changes follow:
 - A slice whose source is a parameter seeded from the application's own route handler keeps
   application scope even when the rest of the flow lies in package code, where every node
   in dependency code used to cap it at low.
+
+## Calls that do not bind cleanly keep their rows (issue #144, behavioral)
+
+A call that Roslyn could not bind cleanly used to give no `MethodCalls` row unless its
+receiver or created type was missing. That dropped every call with an argument the
+compilation cannot type (a source-generated `AppJson.Default.Item`, a type from a package
+that was not restored), every ambiguous or inaccessible call, every constructor initializer
+and primary-constructor base call with such an argument, and every call with a `dynamic`
+argument or receiver. Those calls now give rows with the new evidence kind
+`SourceCandidate` (score 3, source `roslyn-source-candidate`).
+
+`TargetId` is the candidate the call's known arguments admit when every candidate lies in one
+assembly, so the row credits that assembly's package purl as a bound call does. When the
+candidates span several assemblies the target is `Candidates:<name>` and the row has no purl;
+a call on a `dynamic` receiver is `Dynamic:<name>`. A call with a `dynamic` argument gives one
+row per admitted candidate (up to 64), because the runtime may choose any of them, so an
+event projector that calls `When((dynamic)@event)` now reaches every `When` overload.
+`Confidence` is `Medium` for a single target and `Low` when the target was chosen among
+several candidates or is not a member. When every candidate is declared in source, a
+candidate in the caller's own project is preferred, so two projects that declare the same
+type no longer point each other's calls at one copy.
+
+A call whose receiver resolved but whose member the compilation cannot see (an extension
+method from a package that was not restored, `connection.Query<T>(...)`) is now a
+`SourceUnresolved` row with an `Unresolved:<name>` target, where it gave none. A call on the
+result of an inner call that failed gives no row of its own.
+
+`DeadCode` leaves out every source method named as a candidate of such a call, and a new
+slice diagnostic counts the kept and dropped call sites by reason. In `dataflows`, a sink
+reached through such a call keeps its slice (sinks are matched against the candidates'
+qualified names, where the call's text was matched before). In `crypto`, a call whose
+candidates are all the same API, such as `Rfc2898DeriveBytes.Pbkdf2` with a
+source-generated argument, is recorded and its argument findings (iteration count, hash
+algorithm) are reported; the chosen overload can differ from the one the build binds when an
+argument's type is unknown. `crypto` now skips `obj/`, `bin/` and `*.g.cs` sources as
+`methods` and `dataflows` do, so it no longer reports findings from generated or build-output
+copies.

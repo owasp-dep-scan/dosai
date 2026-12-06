@@ -18,7 +18,13 @@ public enum AnalysisEvidenceKind
     ExternalSummary,
     FrameworkModel,
     ReflectionHeuristic,
-    LanguageFrontend
+    LanguageFrontend,
+    /// <summary>
+    ///     Call site that did not bind cleanly but whose candidates Roslyn named (an argument the
+    ///     compilation cannot type, a late-bound <c>dynamic</c> call, an ambiguous or inaccessible
+    ///     target); the target is a candidate, or none when the candidates span assemblies.
+    /// </summary>
+    SourceCandidate
 }
 
 public sealed class MethodIdentity

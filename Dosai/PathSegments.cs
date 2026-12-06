@@ -97,6 +97,19 @@ internal static partial class PathSegments
     /// </summary>
     public static bool IsUnderNodeModules(string root, string fullPath) => HasDirectorySegmentBelowRoot(root, fullPath, "node_modules");
 
+    /// <summary>
+    ///     The one rule <c>methods</c>, <c>dataflows</c> and <c>crypto</c> use to leave a source
+    ///     file out: build output (<c>obj/</c>, <c>bin/</c>), an npm package's sources
+    ///     (<c>node_modules/</c>), and generator output by its <c>*.g.&lt;ext&gt;</c> name. The three
+    ///     commands must analyze the same files of a tree, or a call binds in one and not in
+    ///     another (crypto used to compile committed <c>*.g.cs</c> files the other two skipped).
+    /// </summary>
+    public static bool IsBuildOutputOrGeneratedSource(string root, string fullPath) =>
+        HasDirectorySegmentBelowRoot(root, fullPath, "obj")
+        || HasDirectorySegmentBelowRoot(root, fullPath, "bin")
+        || IsUnderNodeModules(root, fullPath)
+        || Path.GetFileName(fullPath).EndsWith($".g{Path.GetExtension(fullPath)}", StringComparison.OrdinalIgnoreCase);
+
 
     /// <summary>NuGet package id characters (the shared-framework names are ids of their reference packs).</summary>
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_]*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]

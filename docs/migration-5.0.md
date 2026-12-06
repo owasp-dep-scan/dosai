@@ -236,10 +236,9 @@ that left a restored-but-unbuilt tree indistinguishable from a package that is o
   unresolved call to whatever package the file imports would fabricate reachability for
   innocent packages. Affected packages gain a `ConfidenceReasons` entry ("Package assemblies
   were not available…") and `Diagnostics[]` counts the failed call sites and what the
-  restore output resolved. Only sites whose receiver or created type genuinely failed to
-  resolve are recorded: a resolved receiver that fails overload resolution (for example
-  through a poisoned argument) keeps its candidates and is a downstream symptom of a
-  different missing reference.
+  restore output resolved. A call whose receiver resolved but which failed overload
+  resolution gave no row in 5.0; since 5.1.0 it gives a `SourceCandidate` row (see "Calls
+  that do not bind cleanly keep their rows" in `migration-5.1.0.md`).
 - **Implicit global usings are honored.** Compiling analyzed source without the project's
   MSBuild context used to drop every BCL name an `ImplicitUsings` project relies on -
   `Path`, `File`, `Console`, LINQ - because the SDK-injected `global using`s were absent.

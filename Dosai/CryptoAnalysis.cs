@@ -1835,9 +1835,9 @@ public static partial class CryptoAnalyzer
 
         return SafeFileRead.EnumerateTreeFiles(path)
             .Where(file => extensions.Contains(Path.GetExtension(file)))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "node_modules"))
+            // The source-file rule methods and dataflows apply, so the three commands analyze
+            // the same files (committed `*.g.cs` generator output included).
+            .Where(file => !PathSegments.IsBuildOutputOrGeneratedSource(path, file))
             .ToList();
     }
 
@@ -1987,8 +1987,79 @@ public static partial class CryptoAnalyzer
                 Record(operation, operation.TargetMethod, SafeSyntaxText.Text(operation.Syntax));
             }
 
-            DetectSemanticMisuse(operation, operation.TargetMethod, operation.Arguments);
+            DetectSemanticMisuse(operation, operation.TargetMethod, CallArgument.From(operation.Arguments));
             base.VisitInvocation(operation);
+        }
+
+        public override void VisitInvalid(IInvalidOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: false);
+            base.VisitInvalid(operation);
+        }
+
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        /// <summary>
+        ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
+        ///     argument the compilation cannot type (<c>Pbkdf2(AppJson.Default..., salt, 1000,
+        ///     HashAlgorithmName.SHA1, 32)</c>) or a late-bound <c>dynamic</c> argument. When every
+        ///     admitted candidate is the same API and each argument passes to a parameter of the
+        ///     same name in all of them, the call is recorded and its argument checks run as for
+        ///     the bound call: they read parameters by name, which the overloads share.
+        /// </summary>
+        private void RecordCandidateCall(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax))
+            {
+                return;
+            }
+
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            if (call.Kind != UnboundCallKind.Candidates || !call.IsOneApi)
+            {
+                return;
+            }
+
+            var representative = call.Narrowed[0];
+            var parameters = UnboundCalls.ParametersFor(representative, call.Arguments);
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                var name = parameters[index]?.Name;
+                if (call.Narrowed.Any(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)[index]?.Name != name))
+                {
+                    return;
+                }
+            }
+
+            var arguments = new List<CallArgument>(call.Arguments.Count);
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                var expression = call.Arguments[index].Expression;
+                if (operation.ChildOperations.FirstOrDefault(child => child.Syntax == expression) is { } value)
+                {
+                    arguments.Add(new CallArgument(parameters[index], value, value, IsDefault: false));
+                }
+            }
+
+            Record(operation, representative, SafeSyntaxText.Text(operation.Syntax));
+            DetectSemanticMisuse(operation, representative, arguments);
+        }
+
+        /// <summary>One argument of a call as the semantic checks read it: the parameter it passes to, its value, and the operation a finding about it is anchored at.</summary>
+        private sealed record CallArgument(IParameterSymbol? Parameter, IOperation Value, IOperation Anchor, bool IsDefault)
+        {
+            public static List<CallArgument> From(IEnumerable<IArgumentOperation> arguments) =>
+                arguments.Select(argument => new CallArgument(argument.Parameter, argument.Value, argument, argument.ArgumentKind == ArgumentKind.DefaultValue)).ToList();
         }
 
         /// <summary>
@@ -2112,7 +2183,7 @@ public static partial class CryptoAnalyzer
             Record(operation, operation.Constructor, SafeSyntaxText.Text(operation.Syntax));
             if (operation.Constructor is not null)
             {
-                DetectSemanticMisuse(operation, operation.Constructor, operation.Arguments);
+                DetectSemanticMisuse(operation, operation.Constructor, CallArgument.From(operation.Arguments));
             }
 
             base.VisitObjectCreation(operation);
@@ -2135,7 +2206,7 @@ public static partial class CryptoAnalyzer
         ///     constructors default to 1,000 iterations of SHA-1), parameter roles (the IV of
         ///     `CreateEncryptor`, the padding of `RSA.Encrypt`) and the APIs .NET marks obsolete.
         /// </summary>
-        private void DetectSemanticMisuse(IOperation operation, IMethodSymbol method, IEnumerable<IArgumentOperation> argumentOperations)
+        private void DetectSemanticMisuse(IOperation operation, IMethodSymbol method, List<CallArgument> arguments)
         {
             var type = method.ContainingType;
             if (type is null || !(type.ContainingNamespace?.ToDisplayString() ?? string.Empty).StartsWith(CryptographyNamespace, StringComparison.Ordinal))
@@ -2143,9 +2214,8 @@ public static partial class CryptoAnalyzer
                 return;
             }
 
-            var arguments = argumentOperations.ToList();
             var isConstructor = method.MethodKind == MethodKind.Constructor;
-            IArgumentOperation? Argument(string name) => arguments.FirstOrDefault(argument => argument.Parameter?.Name == name && argument.ArgumentKind != ArgumentKind.DefaultValue);
+            CallArgument? Argument(string name) => arguments.FirstOrDefault(argument => argument.Parameter?.Name == name && !argument.IsDefault);
 
             if (type.Name == "Rfc2898DeriveBytes" && (isConstructor || method.Name == "Pbkdf2"))
             {
@@ -2171,11 +2241,11 @@ public static partial class CryptoAnalyzer
                 }
             }
 
-            foreach (var argument in arguments.Where(argument => argument.Parameter?.Name is "iv" or "rgbIV" or "nonce" && argument.ArgumentKind != ArgumentKind.DefaultValue))
+            foreach (var argument in arguments.Where(argument => argument.Parameter?.Name is "iv" or "rgbIV" or "nonce" && !argument.IsDefault))
             {
                 if (StaticBytesKind(argument.Value) is { } staticKind)
                 {
-                    Report(argument, "DOSAI-CRYPTO-STATIC-IV", "High", "High", $"A {staticKind} IV/nonce is passed to {type.Name}.{(isConstructor ? type.Name : method.Name)}.", "Generate a fresh random IV (or a unique nonce) for every encryption.");
+                    Report(argument.Anchor, "DOSAI-CRYPTO-STATIC-IV", "High", "High", $"A {staticKind} IV/nonce is passed to {type.Name}.{(isConstructor ? type.Name : method.Name)}.", "Generate a fresh random IV (or a unique nonce) for every encryption.");
                 }
             }
 

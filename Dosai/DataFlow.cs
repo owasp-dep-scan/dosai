@@ -1803,12 +1803,6 @@ public static partial class DataFlowAnalyzer
         var sourceFiles = new List<string>();
         foreach (var file in SafeFileRead.EnumerateTreeFiles(path))
         {
-            if (PathSegments.IsUnderNodeModules(path, file))
-            {
-                // An npm package's sources are not the tree's (issue #153).
-                continue;
-            }
-
             var extension = Path.GetExtension(file);
             if (!extension.Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase) &&
                 !extension.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase) &&
@@ -1816,9 +1810,9 @@ public static partial class DataFlowAnalyzer
             {
                 continue;
             }
-            if (PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj") ||
-                PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin") ||
-                Path.GetFileName(file).EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
+            // Build output, an npm package's sources (issue #153) and generator output: the
+            // rule methods and crypto apply too.
+            if (PathSegments.IsBuildOutputOrGeneratedSource(path, file))
             {
                 continue;
             }
@@ -3910,8 +3904,127 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvalid(IInvalidOperation operation)
         {
-            ProcessInvalidCodeSink(operation);
+            // The text match is the fallback for a call with no candidates only: a call whose
+            // candidates Roslyn named is matched by their qualified names (issue #144).
+            if (!ProcessCandidateSink(operation, lateBound: false))
+            {
+                ProcessInvalidCodeSink(operation);
+            }
+
             base.VisitInvalid(operation);
+        }
+
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
+        {
+            ProcessCandidateSink(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            ProcessCandidateSink(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        /// <summary>
+        ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
+        ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
+        ///     patterns are matched against the candidates' qualified names through the pattern
+        ///     index, as for a bound call, where the call's text (<c>Process.Start(...)</c>) never
+        ///     matched the qualified pattern. An argument is a sink argument when the parameter it
+        ///     passes to is one in any admitted candidate. Returns whether the call named
+        ///     candidates, which retires the text fallback.
+        /// </summary>
+        private bool ProcessCandidateSink(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax))
+            {
+                return false;
+            }
+
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            if (call.Candidates.Count == 0)
+            {
+                return false;
+            }
+
+            if (call.Kind != UnboundCallKind.Candidates)
+            {
+                return true;
+            }
+
+            if (call.IsLateBound)
+            {
+                foreach (var candidate in call.Narrowed)
+                {
+                    RecordMethodEdge(candidate);
+                }
+            }
+            else
+            {
+                RecordMethodEdge(call.Target);
+            }
+
+            var matchedSinkPatterns = new List<DataFlowPattern>();
+            IMethodSymbol? representative = null;
+            foreach (var candidate in call.Narrowed)
+            {
+                foreach (var pattern in MatchSymbol(candidate, operation.Syntax, _patternIndex.Sinks))
+                {
+                    representative ??= candidate;
+                    if (!matchedSinkPatterns.Contains(pattern))
+                    {
+                        matchedSinkPatterns.Add(pattern);
+                    }
+                }
+            }
+
+            if (representative is null)
+            {
+                return true;
+            }
+
+            var values = call.Arguments
+                .Select(argument => operation.ChildOperations.FirstOrDefault(child => child.Syntax == argument.Expression))
+                .ToList();
+            var operationText = SyntaxText(operation.Syntax);
+            var argumentTaints = values.Select(value => value is null ? null : GetTaint(value)).ToList();
+            if (IsHardenedSink(operationText, matchedSinkPatterns, values.OfType<IOperation>(), out var hardening))
+            {
+                foreach (var taint in argumentTaints.OfType<TaintTrace>())
+                {
+                    graph.RecordSanitizedFlow("SanitizerMatch", taint, [hardening!], operation.Syntax, sourceFilePath);
+                }
+
+                return true;
+            }
+
+            var parametersByCandidate = call.Narrowed.Select(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)).ToList();
+            var representativeParameters = UnboundCalls.ParametersFor(representative, call.Arguments);
+            var sinkCategory = matchedSinkPatterns[0].Category;
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                if (argumentTaints[index] is not { } taint
+                    || !parametersByCandidate.Any(parameters => parameters[index] is { } parameter && IsSinkArgument(matchedSinkPatterns, parameter))
+                    || SuppressedAtSink(taint, sinkCategory, operation.Syntax))
+                {
+                    continue;
+                }
+
+                var argumentSyntax = call.Arguments[index];
+                var sinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                    isSource: false,
+                    isSink: true,
+                    matchedPatterns: matchedSinkPatterns,
+                    category: sinkCategory,
+                    symbol: DescribeSymbol(representative),
+                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    code: operationText);
+                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index}");
+                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index);
+            }
+
+            return true;
         }
 
         public override void VisitReturn(IReturnOperation operation)

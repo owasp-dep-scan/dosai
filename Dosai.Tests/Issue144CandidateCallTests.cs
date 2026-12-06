@@ -191,6 +191,7 @@ public static class Program
         Write(fixture.Path, "Repro.csproj", NetProject);
         Write(fixture.Path, "Json.cs", JsonContext);
         const string program = """
+using System;
 using System.Linq;
 
 public static class Program
@@ -264,7 +265,7 @@ public static class Program
         // The call that fails is Select; the ToList on its failed result is a consequence and
         // gets no row of its own.
         var selectLine = LineOf(ShapesProgram, ".Select(");
-        Assert.Contains(candidates, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("System.Linq.Enumerable.Select<", StringComparison.Ordinal));
+        Assert.Contains(candidates, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("System.Linq.Enumerable.Select(", StringComparison.Ordinal));
         Assert.DoesNotContain(slice.MethodCalls!, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("Unresolved:", StringComparison.Ordinal));
 
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId is "Base..ctor(string)" or "ViaThis..ctor(string)");
@@ -447,6 +448,7 @@ public static class Program
 namespace Vendor
 {
     internal static class Secret { public static void Run(string command) => System.Diagnostics.Process.Start(command); }
+    internal static class Sealed { internal static void Run(string command) => System.Diagnostics.Process.Start(command); }
     public static class Open
     {
         public static void Run(string command) => System.Diagnostics.Process.Start(command);
@@ -473,6 +475,7 @@ public static class Program
         Vendor.Secret.Run(System.Console.ReadLine());
         Vendor.Open.Run(System.Console.ReadLine());
         Vendor.Open.Hidden(System.Console.ReadLine());
+        Vendor.Sealed.Run(System.Console.ReadLine());
     }
 }
 """;
@@ -487,6 +490,9 @@ public static class Program
         // no candidate: the call is kept as unresolved, without blaming a missing assembly.
         var hidden = Assert.Single(calls, call => call.LineNumber == LineOf(program, "Open.Hidden") && call.TargetId!.Contains("Hidden", StringComparison.Ordinal));
         Assert.DoesNotContain(hidden.Evidence, evidence => evidence.Description!.Contains("target assembly was not available", StringComparison.Ordinal));
+        // The issue's own shape: an internal member of an internal type. The type is found but
+        // inaccessible, and its internal member is not imported.
+        Assert.Single(calls, call => call.LineNumber == LineOf(program, "Sealed.Run") && call.TargetId == "Unresolved:Vendor.Sealed.Run");
         Assert.DoesNotContain(calls.SelectMany(call => call.Evidence), evidence => evidence.Description!.Contains("target assembly was not available", StringComparison.Ordinal));
     }
 

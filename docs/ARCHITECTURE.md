@@ -141,6 +141,7 @@ SourceRoslynVirtualCandidate  AssemblyIlVirtualCandidate
 SourceRoslynDelegateTarget    AssemblyIlDelegateTarget
                               AssemblyIlGeneratedState
 ExternalSummary   FrameworkModel   ReflectionHeuristic   LanguageFrontend
+SourceUnresolved  SourceCandidate
 ```
 
 Direct and summary evidence outranks candidates and heuristics when records merge. This is what lets source and binary analysis combine into one picture instead of two unrelated views.
