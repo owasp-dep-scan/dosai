@@ -1,0 +1,20 @@
+Dosai.Tests/StateMachineFlowReviewTests.cs
+  s_11e3bd56f51733::t_f581b15be846a3 153,158-163
+  s_11e3bd56f51733::t_3f7214c62351a5 154-157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "304cae06548d97a1bbf4a28d0358cbcef65669db",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
