@@ -1,0 +1,67 @@
+Dosai/CallGraph.cs
+  s_11e3bd56f51733::t_139bda04a4cf26 7-13
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_2596c68a1ce71f 975-1011
+Dosai.Tests/HostileTreeReviewTests.cs
+  s_11e3bd56f51733::t_275dc419ef0fb5 116-117
+Dosai/CryptoAnalysis.cs
+  s_11e3bd56f51733::t_1a01f3a9f465ad 2027
+  s_11e3bd56f51733::t_ec568a808b1079 1990,1994-2026,2028-2064,2186,2209,2218,2244,2248
+  s_11e3bd56f51733::t_41f0adc8b365a9 1838-1840
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_5c553ea82b2ab4 1300
+  s_11e3bd56f51733::t_405b3e89c885c5 5628,5949-5952,5954,5956,5963
+  s_11e3bd56f51733::t_41f0adc8b365a9 6477-6483
+  s_11e3bd56f51733::t_14add8bae2aac9 3145-3174,3192-3194,4606,4635-4637,4658-4660,4681-4691,4703-4707,4865,5180
+  s_11e3bd56f51733::t_5516a9fccde179 5548
+  s_11e3bd56f51733::t_5c8fc6e39b24da 5399,5409
+  s_11e3bd56f51733::t_89e6c98837629c 1222-1223,1234-1241,1511-1514,1535,1543,1828-1830
+  s_11e3bd56f51733::t_28d627b467a63f 5701-5702
+  s_11e3bd56f51733::t_c08aeb56559ab4 5342,5346-5389,5391-5393,5395,5397-5398,5400-5408,5410-5427,5431-5437,5443,5452,5454,5456,5459-5461,5465-5467,5469-5472,5475,5477-5497,5502-5511,5514-5515,5517,5522,5524-5547,5549-5566,5568-5600,5606-5627,5629-5636,5643,5652-5659,5661,5674,5676-5677,5685-5692,5694-5700,5703-5727,5729-5785,5788,5791-5792,5932-5935,5937,5941,5943-5944,5948,5957,5960,5962
+  s_11e3bd56f51733::t_5e5a05d417f01c 5498-5501,5516,5518
+docs/ARCHITECTURE.md
+  s_11e3bd56f51733::t_2596c68a1ce71f 144
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_f763b74161c9b3 3907-3913,3917-4028
+  s_11e3bd56f51733::t_41f0adc8b365a9 1813-1815
+  s_11e3bd56f51733::t_bfa8f4eddecd5a 4029
+Dosai/AnalysisEvidence.cs
+  s_11e3bd56f51733::t_5c8fc6e39b24da 21-27
+docs/commands.md
+  s_11e3bd56f51733::t_2596c68a1ce71f 322
+docs/compiler-engineering.md
+  s_11e3bd56f51733::t_2596c68a1ce71f 457-458,507
+Dosai/TargetFrameworkDetection.cs
+  s_11e3bd56f51733::t_5c8fc6e39b24da 131-153
+  s_11e3bd56f51733::t_4b9c8c9efce198 130
+Dosai/UnboundCalls.cs
+  s_11e3bd56f51733::t_fb927d55e96713 154-155,246,259
+  s_11e3bd56f51733::t_0be2c29c5434d4 1-153,156-245,247-258,260-433
+Dosai/Reachability.cs
+  s_11e3bd56f51733::t_89e6c98837629c 707-709,713
+Dosai/Transparency.cs
+  s_11e3bd56f51733::t_89e6c98837629c 732-734
+Dosai.Tests/Issue144CandidateCallTests.cs
+  s_11e3bd56f51733::t_58abb79616158c 194,268
+  s_11e3bd56f51733::t_09b158d8a826ef 451,478,493-495
+docs/migration-5.0.md
+  s_11e3bd56f51733::t_2596c68a1ce71f 239-241
+Dosai/PathSegments.cs
+  s_11e3bd56f51733::t_cb46efed0ef3ca 100-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b4eca8b7c72a0fb75da114687810224b82a9adf3",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
