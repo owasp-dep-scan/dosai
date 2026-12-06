@@ -1,0 +1,24 @@
+Dosai.Tests/StateMachineFlowReviewTests.cs
+  s_11e3bd56f51733::t_292a3cdef2c4a2 1-2,4-5,117-153
+  s_11e3bd56f51733::t_cbcac890451524 154
+Dosai/Transparency.cs
+  s_11e3bd56f51733::t_012aab3c950a88 933-939
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_11e3bd56f51733::t_012aab3c950a88 417-420,422-423,425-430
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6953494a5ce066f63081c9c46343fb3554f88805",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
