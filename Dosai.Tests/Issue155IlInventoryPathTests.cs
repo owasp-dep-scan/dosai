@@ -217,7 +217,11 @@ public sealed class Issue155IlInventoryPathTests
         var node = JsonSerializer.SerializeToNode(slice, options);
         MaskRunOwnedValues(node);
         var json = node?.ToJsonString(options) ?? string.Empty;
-        return json.Replace(root, "ROOT", StringComparison.Ordinal).Replace(root.Replace('\\', '/'), "ROOT", StringComparison.Ordinal);
+        // A diagnostic can name the root inside a JSON string, where a Windows path's
+        // backslashes are escaped, so the escaped form is masked first.
+        return json.Replace(root.Replace("\\", "\\\\", StringComparison.Ordinal), "ROOT", StringComparison.Ordinal)
+            .Replace(root, "ROOT", StringComparison.Ordinal)
+            .Replace(root.Replace('\\', '/'), "ROOT", StringComparison.Ordinal);
     }
 
     private static void MaskRunOwnedValues(System.Text.Json.Nodes.JsonNode? node)
