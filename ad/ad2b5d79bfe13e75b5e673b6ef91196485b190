@@ -1,0 +1,23 @@
+Dosai.Tests/Issue142143IlEndpointTests.cs
+  s_6d2fedc9b22512::t_862d6c81da39f0 49,103,133,159,194,260,288,306,329
+  s_6d2fedc9b22512::t_037eacf8ef10fb 79,244
+  s_6d2fedc9b22512::t_d7079deb187455 107
+  s_6d2fedc9b22512::t_cedba1efba95ef 1-22,24-48,50-78,80-102,104-106,108-132,134-158,160-193,195-243,245-259,261-287,289-305,307-328,330-339
+  s_6d2fedc9b22512::t_9f94d0eed4ebd9 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "adad2b5d79bfe13e75b5e673b6ef91196485b190",
+  "prompts": {},
+  "sessions": {
+    "s_6d2fedc9b22512": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dfd50bcc-89d3-4253-a45d-5d1257a2dac6",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
