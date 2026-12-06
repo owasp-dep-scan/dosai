@@ -4434,7 +4434,9 @@ public static partial class Dosai
                         if (nsSymbol is not null)
                         {
                             var nsMembers = nsSymbol.GetNamespaceMembers();
-                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name));
+                            // Ordinal order: the symbol table's order differs between the runtimes a base
+                            // can come from (macOS and Linux disagreed).
+                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name).Order(StringComparer.Ordinal));
                             assembly = nsSymbol.ContainingAssembly?.ToDisplayString();
                             module = nsSymbol.ContainingModule?.ToDisplayString();
                             namespaceType = nsSymbol.ContainingNamespace?.ToDisplayString();
@@ -4520,7 +4522,9 @@ public static partial class Dosai
                         if (nsSymbol is not null)
                         {
                             var nsMembers = nsSymbol.GetNamespaceMembers();
-                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name));
+                            // Ordinal order: the symbol table's order differs between the runtimes a base
+                            // can come from (macOS and Linux disagreed).
+                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name).Order(StringComparer.Ordinal));
                             assembly = nsSymbol.ContainingAssembly?.ToDisplayString();
                             module = nsSymbol.ContainingModule?.ToDisplayString();
                             namespaceType = nsSymbol.ContainingNamespace?.ToDisplayString();

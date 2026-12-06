@@ -37,4 +37,29 @@ public class ReferenceSetSideFindingTests
         Assert.False(FrameworkReferences.HasAssemblyRow(modulePath));
         Assert.False(FrameworkReferences.HasAssemblyRow(nativePath));
     }
+
+    // NamespaceMembers came out in symbol-table order, which differs between the runtimes a
+    // base reference set can come from (macOS and Linux disagreed on the same tree).
+    [Fact]
+    public void Methods_NamespaceMembersAreInOrdinalOrder()
+    {
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        File.WriteAllText(Path.Combine(fixture.Path, "Program.cs"), """
+            using Outer;
+
+            namespace Outer.zeta { public class Z { } }
+            namespace Outer.Alpha { public class A { } }
+            namespace Outer.beta { public class B { } }
+            namespace Outer.Gamma { public class G { } }
+
+            public static class Program
+            {
+                public static void Main() { }
+            }
+            """);
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), RoadmapTemporaryDirectory.JsonOptions)!;
+        var outer = Assert.Single(slice.Dependencies ?? [], dependency => dependency.Name == "Outer");
+        Assert.Equal(["Alpha", "Gamma", "beta", "zeta"], outer.NamespaceMembers);
+    }
 }
