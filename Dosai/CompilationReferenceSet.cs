@@ -149,6 +149,13 @@ internal sealed class CompilationReferenceSet
     public List<PortableExecutableReference> References() => _slots.ConvertAll(entry => entry.Reference);
 
     /// <summary>
+    ///     The references in claim order with a project's extern aliases applied by assembly simple
+    ///     name (issue #157): the kept copy of a name takes the aliases whichever origin supplied it.
+    /// </summary>
+    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName) =>
+        AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+
+    /// <summary>
     ///     The kept references the tree's build or restore output gave, by simple name with their
     ///     file: one copy of each assembly for the whole tree, which can be another project's
     ///     version of a package (<see cref="PackageUrlResolver.UnionBindingDiagnostic" />).

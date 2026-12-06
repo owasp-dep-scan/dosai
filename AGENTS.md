@@ -297,7 +297,9 @@ dotnet test ./Dosai.sln
   `packages.config`) never falls through to the tree-wide tables: another project's package of
   a framework assembly's name is not its own (issue #82). The exception is a name the project
   references by file (`<Reference>` with a hint path outside a `packages.config` folder), which no
-  closure lists; a hint path into a `packages.config` folder names its package exactly. Call-graph nodes are shared across
+  closure lists; a hint path into a `packages.config` folder names its package exactly. A record
+  bound to such a file-referenced assembly that no package names gets no purl, never one guessed
+  from its namespace (issue #157: a vendored DLL beside a package of the same namespace). Call-graph nodes are shared across
   projects and resolve tree-wide unless every call site sits in such a project and agrees
   (`ScopeNodesToTheirCallers`); edges resolve both endpoints at their call site. Sources are read in path order so the tree-wide answer never
   depends on the file system, and `VersionDiagnostics` belong in every report's `Diagnostics`.
@@ -396,6 +398,23 @@ dotnet test ./Dosai.sln
   into (`SourceIndex.LookupAcross`), so keep new dispatch inference behind the index. Each family resolves its base through
   `FrameworkReferences.ForFamily(root, moniker)` (same resolution as `ForTree`, pinned to the
   family's own most modern target). The partition's diagnostics replace the old mixed-tree note.
+- Extern aliases (issue #157) are per project in a build, so a project that gives a reference
+  an alias compiles on its own (`PartitionPlan.AliasPlans`, built at the end of
+  `PartitionSources`; with none, nothing below runs and the partition is unchanged). Aliases
+  come from `ExternAliases.ForTree` (`Aliases` on `PackageReference`, `Reference` and
+  `ProjectReference`, read through `MsBuildImports`, attribute or child element) and from the
+  compile assets' `aliases` (`NuGetRestoreCache.GetCompileAliasesByProject`). The family
+  compilation keeps every tree, so the other projects bind as before; `AliasCompilations.Add`
+  builds the plan's compilation from its own tree instances, its family's references with its
+  aliases applied by simple name (`CompilationReferenceSet.References(aliases)`), and the
+  family compilation without those trees as a `CompilationReference`. An aliased
+  `ProjectReference` is a binding-only compilation of that project's trees, referenced with its
+  aliases. The home map moves the plan's files onto its compilation, and every pipeline
+  (methods, dataflows, crypto) does the same. A DLL under an aliased project's directory is
+  offered to that project's compilation only (`OffersShared`/`OffersAliasPlan`). An
+  `extern alias` that no reference of its home compilation carries (an alias set by a target
+  on `ReferencePath`, as in Hangfire) is named by `ExternAliases.UnappliedDiagnostic`; keep
+  `ExternAliases.ResetCache` in the MCP per-call reset.
 - Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
   (or `ForFamily` for one family of a mixed tree; methods, dataflows and crypto all do), never
   from `typeof(object).Assembly.Location` or

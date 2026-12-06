@@ -316,6 +316,29 @@ public static class Program
     }
 
     [Fact]
+    public void Methods_UsingAliasQualifier_StaysOnTheUnresolvedName()
+    {
+        using var fixture = new TempDir();
+        // A using alias stands for a namespace of its own, so its qualifier is not dropped the
+        // way an extern alias's is (generated gRPC code writes `pbr::FileDescriptor`).
+        WriteProject(fixture.Path, "App", """    <PackageReference Include="Clock" Version="1.0.0" />""", null);
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", """
+using pbr = global::Clock.Reflection;
+namespace App;
+public static class Program
+{
+    public static long Main() => pbr::Descriptor.Read(1);
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var call = CallIn(slice, "App", "Read", 5);
+        Assert.Equal(AnalysisEvidenceKind.SourceUnresolved, call.EvidenceKind);
+        Assert.Equal("Unresolved:pbr::Descriptor.Read", call.TargetId);
+    }
+
+    [Fact]
     public void Methods_RestoredTreeWithAnUnresolvedCall_DoesNotAdviseRestoring()
     {
         using var fixture = new TempDir();

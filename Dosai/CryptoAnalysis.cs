@@ -553,7 +553,7 @@ public static partial class CryptoAnalyzer
             result.Diagnostics.Add(familyDiagnostic);
         }
 
-        var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition);
+        var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition, out var aliasReferences);
         var csharpTrees = files.Where(file => Path.GetExtension(file).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(file => SafeFileRead.TryReadAllText(file, out var content)
                 ? CSharpSourceParser.Parse(content, file, basePath, familyPartition.ParseVersion(file))
@@ -619,6 +619,19 @@ public static partial class CryptoAnalyzer
                     }
                 }
             }
+        }
+
+        // The projects whose references carry an extern alias (issue #157), each on its own.
+        AliasCompilations.Add(familyPartition, "Dosai.Crypto.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        {
+            if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            {
+                result.Diagnostics.Add(diagnostic);
+            }
+        });
+        if (ExternAliases.UnappliedDiagnostic(basePath, csharpTrees.Where(tree => csharpHomeByPath.ContainsKey(tree.FilePath)).Select(tree => ((SyntaxTree)tree, (Compilation)csharpHomeByPath[tree.FilePath]))) is { } unappliedAliases)
+        {
+            result.Diagnostics.Add(unappliedAliases);
         }
 
         var vbCompilations = new List<VisualBasicCompilation>();
@@ -1848,7 +1861,7 @@ public static partial class CryptoAnalyzer
     ///     single-family tree keeps exactly the set and diagnostics order the previous
     ///     single-set builder produced.
     /// </summary>
-    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition)
+    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
         PortableExecutableReference? CreateReference(string referencePath)
         {
@@ -1898,13 +1911,43 @@ public static partial class CryptoAnalyzer
             return buildOutputs;
         }
 
+        // A project whose references carry an extern alias compiles on its own (issue #157): its
+        // family's base and offers, the assemblies under its own directory instead of other
+        // aliased projects', and its aliases applied by assembly name.
+        List<string>? aliasBuildOutputs = null;
+        aliasReferences = plan =>
+        {
+            var family = partition.IsSingleFamily ? null : plan.Family;
+            var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
+            var set = new CompilationReferenceSet(familyBase.References, path);
+            foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
+            {
+                set.AddBuildOutput(offer, CreateReference);
+            }
+
+            var restoreOffers = family is null
+                ? NuGetRestoreCache.GetReferencePaths(path)
+                : NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(family, project.ProjectDirectory)).SelectMany(project => project.Paths);
+            foreach (var offer in restoreOffers.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+            {
+                set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            foreach (var diagnostic in set.Diagnostics())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            return set.References(plan.Project.ByAssemblyName);
+        };
+
         if (partition.IsSingleFamily)
         {
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
             var references = new CompilationReferenceSet(frameworkReferences.References, path);
-            foreach (var offer in CollectBuildOutputs())
+            foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
@@ -1936,7 +1979,7 @@ public static partial class CryptoAnalyzer
             AddDiagnostic(familyBase.Diagnostic);
             var references = new CompilationReferenceSet(familyBase.References, path);
             // A family compiles against the output and restore assets of its own projects only.
-            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
+            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }

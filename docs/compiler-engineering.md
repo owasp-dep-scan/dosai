@@ -329,6 +329,52 @@ join it. A loose file without top-level statements is no entry point and follows
 the root. The note on a plan says which version it parses at and names the projects that build
 lower; there is no note when every file of a plan already builds at its version.
 
+### Projects with extern aliases (issue #157)
+
+A reference's extern aliases belong to the project that gives them, not to the assembly: one
+project can reference NodaTime as `Time` and another without an alias, and a third can alias a
+vendored `FakeNoda.dll` because it declares `NodaTime.Instant` too. Roslyn merges references of
+one identity and unions their aliases, so one compilation per family cannot give each project
+its own. `ExternAliases.ForTree` reads, per C# project, the `aliases` its
+`project.assets.json` writes on a package's compile assets (only the direct package's assets
+carry them; `NuGetRestoreCache.GetCompileAliasesByProject` parses only an assets file that holds
+the text `"aliases"`), and the `Aliases` of its `<PackageReference>`, `<Reference>` and
+`<ProjectReference>` items through `MsBuildImports`, so items from imported files and
+`Directory.Build` files count. A project expansion without the word `Aliases` is not scanned
+for items.
+
+`SourceFamilies.PartitionSources` then makes an `AliasPlan` for each project whose references
+carry an alias other than `global`. The family plans do not change: their compilations keep
+every tree, the aliased projects' included, so the other projects' calls into an aliased
+project bind exactly as before. `AliasCompilations.Add` builds, after the family compilations,
+one compilation per plan, with the pipeline's own compilation name. It holds the
+implicit-usings tree and the project's own trees (the same instances the family compilation
+holds), the family's references with the project's aliases applied by assembly simple name
+(`CompilationReferenceSet.References(aliases)`, so the kept copy of a name takes them whichever
+origin supplied it), and the rest of the family as one compilation reference: the family
+compilation with the project's trees removed, so no type is declared twice. The plan's files
+move to that compilation in the home map (`CSharpHomeByPath`), so they are analyzed there
+only; their copies in the family compilation bind other projects' calls and are never read.
+A `<ProjectReference Aliases>` gets its target project's trees as a compilation of its own,
+named as that project builds, bound against the family's references and the rest of the
+family, referenced under the aliases; those trees leave the rest's compilation reference. That
+compilation only binds. Because a call into it binds a symbol of another assembly, its row's
+`Assembly` is the referenced project's name, while its `TargetId` is the referenced method's
+id, so the edge reaches the analyzed node.
+
+Assemblies follow their owner. A DLL under an aliased project's directory (its `lib/`, its
+build output) is offered to that project's compilation and to no other, which is what keeps a
+vendored `FakeNoda.dll` out of the plain projects' compilation where it made `NodaTime.Instant`
+ambiguous. Every other offer reaches the aliased project's compilation as it reaches its
+family's. A tree without aliases has no alias plan, its family compilations take exactly the
+offers they took before, and its output is byte-identical. The dispatch lookup of an aliased
+project's call sites also asks the family compilation's index (`SourceIndex.LookupAcross`),
+which knows the implementers in the rest of the family. An `extern alias` directive whose
+alias no reference of its compilation carries is reported by a syntactic check against the
+compilation's reference aliases (`ExternAliases.UnappliedDiagnostic`, nothing is bound);
+aliases that a custom target sets on `ReferencePath` are named there and nowhere else, because
+Dosai does not run targets.
+
 Known limitation: inside one family the lower-version projects parse at the family's version, so
 a construct that binds differently under the newer rules (a `field` identifier in an accessor, an
 array's `Reverse()` where the span extension applies) binds the newer way in them. Exact

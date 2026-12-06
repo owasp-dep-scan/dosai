@@ -155,6 +155,191 @@ public static class NuGetRestoreCache
 
     private static readonly Dictionary<string, List<(string ProjectDirectory, IReadOnlyList<string> Paths)>> ProjectOffersByRoot = new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly Dictionary<string, List<(string ProjectDirectory, IReadOnlyDictionary<string, ImmutableArray<string>> AliasesByAssembly)>> AliasesByRoot = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The extern aliases each project's restore output gives its compile assets (issue #157),
+    ///     one entry per assets file that names any, in path order, keyed by the project's
+    ///     directory. NuGet writes a <c>PackageReference</c>'s <c>Aliases</c> onto the compile
+    ///     assets of that package alone (a transitive package's assets carry none), as
+    ///     <c>"lib/net8.0/NodaTime.dll": { "aliases": "Time" }</c>; the result maps the asset's
+    ///     assembly simple name (its file name) to the aliases, across every target of the file.
+    ///     An assets file without the text <c>"aliases"</c> is not parsed.
+    /// </summary>
+    internal static IReadOnlyList<(string ProjectDirectory, IReadOnlyDictionary<string, ImmutableArray<string>> AliasesByAssembly)> GetCompileAliasesByProject(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return [];
+        }
+
+        string canonicalRoot;
+        try
+        {
+            canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
+
+        lock (ResultsLock)
+        {
+            if (AliasesByRoot.TryGetValue(canonicalRoot, out var cached))
+            {
+                return cached;
+            }
+
+            var result = new List<(string, IReadOnlyDictionary<string, ImmutableArray<string>>)>();
+            var assetsFiles = 0;
+            try
+            {
+                foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(canonicalRoot, "project.assets.json"))
+                {
+                    if (assetsFiles >= MaxAssetsFiles)
+                    {
+                        break;
+                    }
+
+                    if (PathSegments.IsUnderNodeModules(canonicalRoot, assetsFile))
+                    {
+                        continue;
+                    }
+
+                    assetsFiles++;
+                    if (!SafeFileRead.TryReadAllText(assetsFile, out var text) || !text.Contains("\"aliases\"", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (ReadCompileAliases(text) is { Aliases.Count: > 0 } read && OwningProjectDirectory(assetsFile, read.ProjectPath, canonicalRoot) is { } projectDirectory)
+                    {
+                        result.Add((projectDirectory, read.Aliases));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Best effort: what was read before the failure counts.
+            }
+
+            AliasesByRoot[canonicalRoot] = result;
+            return result;
+        }
+    }
+
+    /// <summary>
+    ///     Whether every C#, Visual Basic and F# project under <paramref name="root" /> has its
+    ///     restore output in the default place (<c>obj/project.assets.json</c> beside it): then a
+    ///     restore would change nothing, and advising one is wrong. A tree without projects, or with
+    ///     any project that has none (a legacy project, another output layout), answers false.
+    /// </summary>
+    internal static bool IsEveryProjectRestored(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return false;
+        }
+
+        try
+        {
+            var canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+            var any = false;
+            foreach (var pattern in new[] { "*.csproj", "*.vbproj", "*.fsproj" })
+            {
+                foreach (var project in SafeFileRead.EnumerateTreeFiles(canonicalRoot, pattern))
+                {
+                    if (MsBuildImports.IsUnderBuildDirectory(canonicalRoot, project) || PathSegments.IsUnderNodeModules(canonicalRoot, project))
+                    {
+                        continue;
+                    }
+
+                    any = true;
+                    if (!File.Exists(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project))!, "obj", "project.assets.json")))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return any;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static (string? ProjectPath, Dictionary<string, ImmutableArray<string>> Aliases)? ReadCompileAliases(string text)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var projectPath = root.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
+                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
+                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
+                ? projectPathElement.GetString()
+                : null;
+            var aliases = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+            if (!root.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
+            {
+                return (projectPath, aliases);
+            }
+
+            // Targets in name order, so a name two targets alias differently keeps one answer
+            // whatever order the file lists them in.
+            foreach (var target in targets.EnumerateObject().OrderBy(target => target.Name, StringComparer.Ordinal))
+            {
+                if (target.Value.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                foreach (var library in target.Value.EnumerateObject())
+                {
+                    if (library.Value.ValueKind != JsonValueKind.Object || !library.Value.TryGetProperty("compile", out var compile) || compile.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    foreach (var asset in compile.EnumerateObject())
+                    {
+                        if (asset.Value.ValueKind != JsonValueKind.Object
+                            || !asset.Value.TryGetProperty("aliases", out var value) || value.ValueKind != JsonValueKind.String
+                            || !asset.Name.EndsWith(Constants.AssemblyExtension, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var name = Path.GetFileNameWithoutExtension(asset.Name.Replace('\\', '/').Split('/')[^1]);
+                        var parsed = ExternAliases.Parse(value.GetString());
+                        if (name.Length > 0 && parsed.Length > 0)
+                        {
+                            aliases.TryAdd(name, parsed);
+                        }
+                    }
+                }
+            }
+
+            return (projectPath, aliases);
+        }
+    }
+
     /// <summary>
     ///     Forgets every per-root result. The MCP server calls this before each tool call so a tree
     ///     restored or edited between two calls is read fresh, as a new process would read it.
@@ -165,6 +350,7 @@ public static class NuGetRestoreCache
         {
             ResultsByRoot.Clear();
             ProjectOffersByRoot.Clear();
+            AliasesByRoot.Clear();
         }
     }
 

@@ -1009,3 +1009,48 @@ algorithm) are reported; the chosen overload can differ from the one the build b
 argument's type is unknown. `crypto` now skips `obj/`, `bin/` and `*.g.cs` sources as
 `methods` and `dataflows` do, so it no longer reports findings from generated or build-output
 copies.
+
+
+## Calls through an `extern alias` bind (issue #157, behavioral)
+
+A project can give a reference an extern alias: `Aliases="Time"` on a `<PackageReference>`
+(restore writes it onto the package's compile assets in `project.assets.json`), on a
+`<Reference>` to a DLL, or on a `<ProjectReference>`. Dosai used to add every reference
+without the alias and compile every project of a target family into one compilation, so a
+call written as `Time::NodaTime.Instant.FromUnixTimeSeconds(0)` was a `SourceUnresolved`
+row with the namespace `Time::NodaTime` and no purl, the call around it lost its row, and the
+package's reachability fell to `Low`. A DLL that one project aliases to tell it apart from a
+package of the same namespaces also entered every other project's compilation without the
+alias and made their calls into the package ambiguous.
+
+A C# project whose references carry an alias other than `global` now compiles on its own.
+Its references are those of its family, with its aliases applied by assembly simple name
+(the restore output names a package's assemblies; an item's own name or hint path names a
+DLL), the DLLs under its own directory, and the rest of the family as a compilation
+reference. Every other project keeps the family's compilation, which no longer takes the
+DLLs under an aliased project's directory. A tree without aliases compiles as before and
+its output does not change. The visible changes on an aliased tree:
+
+- Calls through an alias are `SourceRoslynDirect` rows with the bound assembly, namespace
+  and purl, the calls around them keep their rows, and `PackageReachability` counts them.
+  `dataflows` keeps the slices and `crypto` the findings that depended on those calls.
+- A call the build binds to a DLL the project references by file (`<Reference>` with a hint
+  path outside a `packages.config` folder) no longer carries the purl of a package whose
+  name matches the call's namespace: the vendored `FakeNoda.dll` that declares
+  `NodaTime.Instant` is not `pkg:nuget/NodaTime`. This holds on trees without aliases too.
+- A call through a `<ProjectReference Aliases>` binds to the referenced project's method,
+  so the method leaves `DeadCode`. Its row's `Assembly` is the referenced project's
+  assembly name (`Lib, Version=0.0.0.0, ...`), because the referenced project is compiled as
+  an assembly of its own to carry the alias.
+- An unresolved row loses an extern alias qualifier (`Time::`, named by an `extern alias`
+  directive in scope) along with `global::`, so its `Namespace` is the namespace written after
+  it and resolves a purl the way an unaliased call does. A using alias's qualifier
+  (`pbr::FileDescriptor` in generated gRPC code) stands for a namespace of its own and stays.
+- New `Diagnostics` lines name the projects that compile on their own and their aliases,
+  and the extern alias directives whose alias no reference of their project carries, with
+  the project (the build's CS0430). An alias that a custom target sets on `ReferencePath`
+  (Hangfire's test projects do this) is named as such: Dosai does not run targets.
+- The `Semantic binding failed for N call sites` diagnostic no longer advises restoring or
+  building when every project of the tree has its `obj/project.assets.json`: it says what
+  else leaves a call unresolved, and points to the extern alias diagnostic when that one is
+  present.

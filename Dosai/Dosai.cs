@@ -744,7 +744,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path)));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -877,9 +877,20 @@ public static partial class Dosai
     ///     carry these on a mixed tree, whose per-family bases the root set does not name), else
     ///     the generic missing-or-conflicting message.
     /// </summary>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics)
+    /// <param name="unresolvedCallCount">How many unresolved call rows the slice has.</param>
+    /// <param name="treeReferences">The root's framework reference set.</param>
+    /// <param name="sourceDiagnostics">The source pass's diagnostics.</param>
+    /// <param name="treeRestored">
+    ///     Whether every project of the tree has its restore output (issue #157): then restoring
+    ///     or building again binds none of the sites, and the generic message says what does
+    ///     leave a call unresolved instead of advising it.
+    /// </param>
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false)
     {
-        var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>();
+        var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
+        var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
+            ? " Some of them are written through an extern alias that no reference of their project carries (see the extern alias diagnostic)."
+            : string.Empty;
         return FrameworkReferences.Current.References.Count == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: Dosai resolved no framework metadata references (see the framework-reference diagnostic), so every framework call is unresolved regardless of the tree's restore state.")
             : treeReferences.Diagnostic is { } treeNote && treeNote.Contains("No reference pack", StringComparison.Ordinal)
@@ -888,7 +899,9 @@ public static partial class Dosai
                     ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the .NET Framework reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
                     : notes.Any(note => note.Contains(FrameworkReferences.NetStandardPackAbsentMarker, StringComparison.Ordinal))
                         ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the netstandard reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
-                        : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+                        : treeRestored
+                            ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites.{aliasNote} Every project's restore output was read, so restoring or building the tree again does not bind them: a call also stays unresolved when one of its arguments or its receiver does not bind, when it is late bound (dynamic), or when its target's assembly is not among the tree's references.")
+                            : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references.{aliasNote} Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
     }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
@@ -3062,7 +3075,7 @@ public static partial class Dosai
     ///     hostile input (an InvalidCastException on the dotnet/runtime tree); that is logged,
     ///     never fatal.
     /// </summary>
-    private static void LogDeclarationErrors(Compilation compilation, bool hasTrees)
+    private static void LogDeclarationErrors(Compilation compilation, bool hasTrees, Func<SyntaxTree, bool>? counts = null)
     {
         if (!hasTrees)
         {
@@ -3088,7 +3101,7 @@ public static partial class Dosai
             var serial = compilation.WithOptions(compilation.Options.WithConcurrentBuild(false));
             foreach (var diagnostic in serial.GetDeclarationDiagnostics())
             {
-                if (diagnostic.Severity == DiagnosticSeverity.Error)
+                if (diagnostic.Severity == DiagnosticSeverity.Error && (counts is null || diagnostic.Location.SourceTree is not { } errorTree || counts(errorTree)))
                 {
                     errors[diagnostic.Id] = errors.GetValueOrDefault(diagnostic.Id) + 1;
                     if (diagnostic.Location.SourceTree is { } tree)
@@ -3362,7 +3375,7 @@ public static partial class Dosai
             [
                 (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
                     frameworkReferences,
-                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null))
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null, familyPartition.OffersShared))
             ];
         }
         else
@@ -3372,13 +3385,13 @@ public static partial class Dosai
             {
                 var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
-                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan)));
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan, familyPartition.OffersShared)));
             }
 
             purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
         }
 
-        CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family)
+        CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family, Func<string, bool> takesBuildOutput)
         {
             // A metadata copy of an assembly the tree builds from source (its own bin/ output, a
             // NuGet package of the same name) duplicates the source's types: extension calls into
@@ -3389,7 +3402,9 @@ public static partial class Dosai
             // project restores must not stand in for the netstandard2.0 build of a library.
             foreach (var offer in buildOutputOffers)
             {
-                if (family is not null && !familyPartition.Offers(family, offer))
+                // A DLL under the directory of a project with extern aliases (its lib/ folder,
+                // its build output) belongs to that project's own compilation (issue #157).
+                if (family is not null && !familyPartition.Offers(family, offer) || !takesBuildOutput(offer))
                 {
                     continue;
                 }
@@ -3558,6 +3573,25 @@ public static partial class Dosai
             }
         }
 
+        // A project whose references carry an extern alias compiles on its own (issue #157), against
+        // its family's base, the family's offers with its own directory's assemblies instead of
+        // other aliased projects', its aliases applied by assembly name, and the rest of the
+        // family as a compilation reference. A tree without aliases has no such plan.
+        var aliasReferenceSets = new List<(string? Family, CompilationReferenceSet Set)>();
+        AliasCompilations.Add(familyPartition, "Dosai.SourceAnalysis.CSharp", csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
+        {
+            var family = familyPartition.IsSingleFamily ? null : plan.Family;
+            var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
+            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), family, offer => familyPartition.OffersAliasPlan(plan, offer));
+            aliasReferenceSets.Add((family?.Moniker, set));
+            foreach (var setDiagnostic in set.Diagnostics().Where(setDiagnostic => !mergedDiagnostics.Contains(setDiagnostic, StringComparer.Ordinal)))
+            {
+                mergedDiagnostics.Add(setDiagnostic);
+            }
+
+            return set.References(plan.Project.ByAssemblyName);
+        }, mergedDiagnostics.Add);
+
         DebugLog.Count("csharp syntax trees", csharpCompilations.Sum(compilation => compilation.SyntaxTrees.Count()));
         var vbSources = sourcesToInspect
             .Where(source => Path.GetExtension(source).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
@@ -3654,6 +3688,15 @@ public static partial class Dosai
                 }
             }
         }
+        // An extern alias no reference carries is the build's CS0430 (issue #157): the calls
+        // through it cannot bind, and the note names the alias and its project.
+        if (ExternAliases.UnappliedDiagnostic(path, csharpTreesByPath.Values
+                .Where(tree => csharpHomeByPath.ContainsKey(tree.FilePath))
+                .Select(tree => ((SyntaxTree)tree, (Compilation)csharpHomeByPath[tree.FilePath]))) is { } unappliedAliases)
+        {
+            mergedDiagnostics.Add(unappliedAliases);
+        }
+
         var vbTreesByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
         foreach (var tree in vbCompilations.SelectMany(compilation => compilation.SyntaxTrees).OfType<VisualBasicSyntaxTree>())
         {
@@ -3689,7 +3732,7 @@ public static partial class Dosai
         // several families, issue #146) also look for implementers in those families: each
         // family's dispatch index knows only its own types.
         var dispatchSiblingsByPath = new Dictionary<string, DispatchResolver.SourceIndex[]>(SafeFileRead.PathComparer);
-        if (!familyPartition.IsSingleFamily)
+        if (!familyPartition.IsSingleFamily || familyPartition.AliasPlans.Count > 0)
         {
             var siblingLists = new Dictionary<string, List<DispatchResolver.SourceIndex>>(SafeFileRead.PathComparer);
             foreach (var compilation in csharpCompilations)
@@ -4743,7 +4786,10 @@ public static partial class Dosai
         {
             foreach (var compilation in csharpCompilations)
             {
-                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0);
+                // A tree another compilation analyzes (an aliased project's, issue #157) is
+                // counted there: in the family's compilation its aliases are not applied.
+                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0,
+                    tree => !csharpHomeByPath.TryGetValue(tree.FilePath, out var treeHome) || ReferenceEquals(treeHome, compilation));
             }
 
             foreach (var compilation in vbCompilations)
@@ -4886,13 +4932,13 @@ public static partial class Dosai
         {
             AddMapping(method, "Method");
         }
-        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set))), new Frameworks.SourceCompilations
+        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set)).Concat(aliasReferenceSets)), new Frameworks.SourceCompilations
         {
             CSharp = csharpCompilations.FirstOrDefault(),
             CSharpAll = csharpCompilations,
             VisualBasic = vbCompilations.FirstOrDefault(),
             VisualBasicAll = vbCompilations,
-            CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
+            CSharpHomeByPath = familyPartition.IsSingleFamily && familyPartition.AliasPlans.Count == 0 ? null : csharpHomeByPath
         }, mergedDiagnostics);
 
         // What the source compilations kept (issue #148), by name and version: a record whose
@@ -5585,7 +5631,7 @@ public static partial class Dosai
 
         private UnresolvedCallSite? UnresolvedSite(SyntaxNode syntax, SyntaxNode calleeSyntax)
         {
-            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax));
+            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax), calleeSyntax);
             if (string.IsNullOrWhiteSpace(cleanName))
             {
                 return null;
@@ -5875,15 +5921,46 @@ public static partial class Dosai
             return string.Join(".", segments);
         }
 
-        private static string CleanUnresolvedName(string name)
+        private static string CleanUnresolvedName(string name, SyntaxNode site)
         {
+            // An alias qualifier that names a root namespace goes: `global::` and an extern
+            // alias's `Time::` (issue #157), so the namespace that follows is what resolves a
+            // package. A using alias's qualifier (`pbr::` for `using pbr = ...Reflection;`)
+            // stands for a namespace of its own and stays.
             var cleaned = name.Replace("global::", string.Empty, StringComparison.Ordinal).Trim();
+            var qualifier = cleaned.IndexOf("::", StringComparison.Ordinal);
+            if (qualifier > 0 && cleaned.AsSpan(0, qualifier).IndexOfAny(" .<(") < 0 &&
+                IsExternAliasInScope(site, cleaned[..qualifier]))
+            {
+                cleaned = cleaned[(qualifier + 2)..].Trim();
+            }
             var genericIndex = cleaned.IndexOf('<');
             if (genericIndex >= 0)
             {
                 cleaned = cleaned[..genericIndex].Trim();
             }
             return cleaned;
+        }
+
+        private static bool IsExternAliasInScope(SyntaxNode site, string alias)
+        {
+            foreach (var ancestor in site.Ancestors())
+            {
+                var externs = ancestor switch
+                {
+                    CompilationUnitSyntax unit => unit.Externs,
+                    BaseNamespaceDeclarationSyntax declaration => declaration.Externs,
+                    _ => default
+                };
+                foreach (var directive in externs)
+                {
+                    if (string.Equals(directive.Identifier.ValueText, alias, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>
