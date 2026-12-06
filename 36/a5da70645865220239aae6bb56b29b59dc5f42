@@ -1,0 +1,21 @@
+Dosai/Dosai.csproj
+  s_11e3bd56f51733::t_7e4eeca8ece77c 18
+Dosai.Tests/Goldens/graph-exports/crypto-cyclonedx.json
+  h_6a4cc5cdf68def 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36a5da70645865220239aae6bb56b29b59dc5f42",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
