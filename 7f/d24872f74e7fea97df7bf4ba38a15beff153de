@@ -1,0 +1,22 @@
+Dosai.Tests/Issue157ExternAliasTests.cs
+  s_11e3bd56f51733::t_acdf7fc6a117c2 1-109,111-145,147-254,257-313,315-317,341-350,352-356,358-409
+  s_11e3bd56f51733::t_d5db00be62f3ab 255
+  s_11e3bd56f51733::t_a3788ea6ca55dc 110,146,314,351,357
+  s_11e3bd56f51733::t_7f3543e8550c8e 256
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7fd24872f74e7fea97df7bf4ba38a15beff153de",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
