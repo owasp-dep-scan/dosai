@@ -1,0 +1,23 @@
+Dosai/AssemblyEndpointAnalyzer.cs
+  s_11e3bd56f51733::t_012aab3c950a88 35-39,1053,1215,1244
+Dosai/DataFlowAssembly.cs
+  s_11e3bd56f51733::t_012aab3c950a88 581-585,1582,2057-2063,2233,2686-2689,2974-2982,2986-2996,4498-4505,5196-5199,5201,5354-5358,5360,5364-5366,5373-5374,5376,5378-5379,5382-5387,5389,5393-5398,5412-5413
+Dosai.Tests/StateMachineFlowReviewTests.cs
+  s_11e3bd56f51733::t_292a3cdef2c4a2 1-113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "28ad804993eda0d1ddfd53347f74af15de8437d7",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
