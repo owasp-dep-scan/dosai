@@ -1,0 +1,54 @@
+docs/compiler-engineering.md
+  s_11e3bd56f51733::t_9e7be317bca5e4 332-377
+Dosai/AliasCompilations.cs
+  s_11e3bd56f51733::t_80b493a8e32a0e 1-147
+Dosai/McpServer.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 159
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 439,532-544,609,2083,2149-2179,2186,2228
+Dosai/ExternAliases.cs
+  s_11e3bd56f51733::t_3458258ab4d600 296,423
+  s_11e3bd56f51733::t_e300af4766a378 1-32,36-295,297-392,394-422,424-428
+  s_11e3bd56f51733::t_ccbcfe984585e7 33-35,393
+Dosai/PackageUrlResolver.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 635-642
+Dosai/SourceFamilies.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 99-107,147-204,486-579
+AGENTS.md
+  s_11e3bd56f51733::t_42ad321c52b6f3 300-302
+  s_11e3bd56f51733::t_8b58d356df95bc 401-417
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_db38eac9f69f12 5361
+  s_11e3bd56f51733::t_aebba6ca2f0ef4 5601,5603-5606,5609-5610
+  s_11e3bd56f51733::t_2875f8fc4d8302 5622-5642
+  s_11e3bd56f51733::t_24e3464e3bbe62 747,880-888,890-893,902-904,3061,3087,3328,3338,3344,3355-3357,3526-3544,3641-3649,3685,4713-4716,4858,4864,5608,5611-5613
+Dosai/NuGetRestoreCache.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 158-342,353
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_f36ad343e4226e 975-1006,1011-1018
+  s_11e3bd56f51733::t_4e6442d7988d2c 1007-1010
+Dosai.Tests/Issue157ExternAliasTests.cs
+  s_11e3bd56f51733::t_5c3804c8ee9caf 319-340
+  s_11e3bd56f51733::t_d206c683ab48a5 318
+Dosai/CryptoAnalysis.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 556,624-636,1864,1914-1943,1950,1982
+Dosai/CompilationReferenceSet.cs
+  s_11e3bd56f51733::t_24e3464e3bbe62 152-157
+  s_11e3bd56f51733::t_e50393551bd84e 151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fea0d87a1818731650759159fc9bd0ea6fe0142",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
