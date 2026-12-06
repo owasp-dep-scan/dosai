@@ -3,6 +3,34 @@ Dosai.Tests/Issue157ExternAliasTests.cs
   s_11e3bd56f51733::t_d5db00be62f3ab 255
   s_11e3bd56f51733::t_a3788ea6ca55dc 110,146,314,351,357
   s_11e3bd56f51733::t_7f3543e8550c8e 256
+  s_11e3bd56f51733::t_575fa4c10ef1d3 319-340
+Dosai/SourceFamilies.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 99-107,147-204,486-579
+Dosai/CryptoAnalysis.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 556,624-636,1864,1914-1943,1950,1982
+Dosai/ExternAliases.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 1-428
+Dosai/AliasCompilations.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 1-147
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_c859c723c515f0 1013
+  s_11e3bd56f51733::t_575fa4c10ef1d3 1012,1014-1056
+Dosai/CompilationReferenceSet.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 152-157
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 439,532-544,609,2077,2143-2173,2180,2222
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 747,880-888,890-893,902-904,3078,3104,3378,3388,3394,3405-3407,3576-3594,3691-3699,3735,4789-4792,4935,4941,5634,5924,5926-5929,5931-5936,5945-5963
+Dosai/NuGetRestoreCache.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 158-342,353
+Dosai/McpServer.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 159
+Dosai/PackageUrlResolver.cs
+  s_11e3bd56f51733::t_575fa4c10ef1d3 635-642
+AGENTS.md
+  s_11e3bd56f51733::t_575fa4c10ef1d3 300-302,401-417
+docs/compiler-engineering.md
+  s_11e3bd56f51733::t_575fa4c10ef1d3 332-377
 ---
 {
   "schema_version": "authorship/3.0.0",
