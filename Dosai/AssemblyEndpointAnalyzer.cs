@@ -32,7 +32,11 @@ internal static class AssemblyEndpointAnalyzer
     };
 
     /// <summary>One endpoint's handler: its assembly, metadata token, and the call-graph / data-flow id.</summary>
-    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route);
+    /// <param name="ExposingAssemblyPath">
+    ///     The assembly that exposes the route: the controller's file for an action (an inherited
+    ///     action's method may live in a package), the registering assembly for a minimal API.
+    /// </param>
+    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route, string ExposingAssemblyPath);
 
     internal sealed record Result(List<ApiEndpoint> Endpoints, List<EntryPoint> EntryPoints, List<Handler> Handlers)
     {
@@ -1046,7 +1050,7 @@ internal static class AssemblyEndpointAnalyzer
             Evidence = new AnalysisEvidence { Kind = AnalysisEvidenceKind.AssemblyIlDirect, Source = "assembly-il", Description = $"Controller action declared by {action.Declaring.MetadataName} in {scan.FileNames[declaringFile]}." }
         };
         ApplyAuthorization(endpoint, [.. action.ChainAttributes, .. controllerAttributes], anonymousKeepsAuthorization: true);
-        Add(result, endpoint, "HttpController", methodId, declaringPath, MetadataTokens.GetToken(action.Handle), declaringReader);
+        Add(result, endpoint, "HttpController", methodId, declaringPath, MetadataTokens.GetToken(action.Handle), declaringReader, scan.AssemblyPaths[controllerFile]);
     }
 
     /// <summary>
@@ -1208,7 +1212,7 @@ internal static class AssemblyEndpointAnalyzer
         return null;
     }
 
-    private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader)
+    private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader, string? exposingAssemblyPath = null)
     {
         if (token != 0)
         {
@@ -1237,7 +1241,7 @@ internal static class AssemblyEndpointAnalyzer
         });
         if (methodId is not null)
         {
-            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty));
+            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty, exposingAssemblyPath ?? assemblyPath));
         }
     }
 

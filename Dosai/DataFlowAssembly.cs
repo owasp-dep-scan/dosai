@@ -578,7 +578,11 @@ public static partial class DataFlowAnalyzer
                 var members = new List<MethodDefinitionHandle>();
                 foreach (var generatedHandle in reader.GetTypeDefinition(machineHandle).GetMethods())
                 {
-                    if (memberNames.Contains(reader.GetString(reader.GetMethodDefinition(generatedHandle).Name)))
+                    // The compiler names the interface members of a state machine as explicit
+                    // implementations (`System.Collections.Generic.IEnumerable<T>.GetEnumerator`,
+                    // `System.IDisposable.Dispose`), so the simple name is the part after the last dot.
+                    var generatedName = reader.GetString(reader.GetMethodDefinition(generatedHandle).Name);
+                    if (memberNames.Contains(generatedName[(generatedName.LastIndexOf('.') + 1)..]))
                     {
                         members.Add(generatedHandle);
                     }
@@ -1575,7 +1579,7 @@ public static partial class DataFlowAnalyzer
                     var key = $"{OwnAssemblyName(assembly.Reader)}\u001f{summary.Method}";
                     if (!summaries.TryGetValue(key, out var existing) || existing.Merge(summary))
                     {
-                        summaries[key] = existing ?? summary;
+                        lookup.Set(key, existing ?? summary);
                         changed = true;
                     }
                 }
@@ -2050,7 +2054,13 @@ public static partial class DataFlowAnalyzer
             if (opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn)
             {
                 // The pointer carries its load site as the origin, so the delegate constructor
-                // that takes it can name the wrapped member.
+                // that takes it can name the wrapped member. ldvirtftn consumes the object whose
+                // virtual slot it reads.
+                if (opCode == OpCodes.Ldvirtftn)
+                {
+                    _ = state.Pop();
+                }
+
                 state.Push(null, instruction.Offset);
                 EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
@@ -2220,7 +2230,7 @@ public static partial class DataFlowAnalyzer
                 state.DelegateTargets[instruction.Offset] = wrapped;
             }
         }
-        else if (member.HasThis && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var target) &&
+        else if (member.HasThis && member.Name == "Invoke" && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var target) &&
                  target.ParameterCount == member.ParameterCount)
         {
             // Invoke on a delegate whose target this method built: the arguments are the
@@ -2673,6 +2683,10 @@ public static partial class DataFlowAnalyzer
             if (handler is not null)
             {
                 node.Properties["route"] = handler.Route;
+                if (!context.IsDependency(handler.ExposingAssemblyPath))
+                {
+                    context.ApplicationRouteSources.Add(node.Id);
+                }
             }
             argumentTaints[ilIndex] = new AssemblyTaint([node.Id], ToTaintKinds(matched), []);
         }
@@ -2957,17 +2971,29 @@ public static partial class DataFlowAnalyzer
             return;
         }
 
-        if (summaryDelegateTarget is { } delegateTarget && member.HasThis &&
-            (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
-            member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount)
-        {
-            member = delegateTarget;
-        }
-
+        // Invoke on the delegate this method built over its one ldftn target is a call to that
+        // target. A delegate that derives from a parameter is a caller's callback, not the
+        // target, so it keeps the plain Invoke. The delegate object is popped as the Invoke's
+        // receiver either way; the target never sees it as its own receiver.
+        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
+                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
+                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
+                                 state.Stack.Count > member.ParameterCount &&
+                                 !(state.Stack[^(member.ParameterCount + 1)]?.ParameterIndexes.Exists(index => index >= 0) ?? false);
         var argumentTaints = new List<AssemblySummaryTaint?>();
         for (var i = 0; i < member.ParameterCount; i++) argumentTaints.Add(state.Pop());
         argumentTaints.Reverse();
-        var receiverTaint = member.HasThis && opCode != OpCodes.Newobj ? state.Pop() : null;
+        AssemblySummaryTaint? receiverTaint;
+        if (invokesOwnDelegate)
+        {
+            _ = state.Pop();
+            receiverTaint = null;
+            member = summaryDelegateTarget!;
+        }
+        else
+        {
+            receiverTaint = member.HasThis && opCode != OpCodes.Newobj ? state.Pop() : null;
+        }
         AssemblySummaryTaint? TaintAt(int index) => index == ReceiverIndex ? receiverTaint : index >= 0 && index < argumentTaints.Count ? argumentTaints[index] : null;
 
         // A helper that returns a source: the caller's value is the source.
@@ -4469,6 +4495,14 @@ public static partial class DataFlowAnalyzer
 
         public bool IsDependency(string assemblyPath) => Dependencies.IsDependency(assemblyPath);
 
+        /// <summary>
+        ///     Source nodes seeded from a route an application assembly exposes. A flow from one
+        ///     keeps application scope even when the handler's IL lives in a package (issue
+        ///     #142's M18: a base action of a package under the application's controller); a
+        ///     route a package exposes itself stays the package's own behaviour.
+        /// </summary>
+        public HashSet<string> ApplicationRouteSources { get; } = new(StringComparer.Ordinal);
+
         private DependencyAssemblies Dependencies => _dependencies ??= new DependencyAssemblies(basePath, _purlResolver);
 
         /// <summary>Each analyzed file is classified together with its byte-identical copies (issue #83).</summary>
@@ -5159,11 +5193,12 @@ public static partial class DataFlowAnalyzer
 
             // A flow whose every node lies in a dependency assembly is the package's own
             // behaviour (issue #78): it stays in the graph, scoped and capped at low severity.
-            // A source seeded from a route handler is the application's own entry point even
-            // when the handler's IL lives in a package (issue #142's M18: a base action in a
-            // package under the application's route), so such a slice keeps application scope.
+            // A source seeded from a route the application exposes is the application's own entry
+            // point even when the handler's IL lives in a package (issue #142's M18: a base
+            // action in a package under the application's controller), so such a slice keeps
+            // application scope. A route a package exposes itself does not lift its flows.
             var dependencyScoped = sliceNodes.Count > 0 && sliceNodes.All(node => TransparencyBuilder.IsDependencyNode(node!)) &&
-                                   !(sourceNode?.Properties.ContainsKey("route") ?? false);
+                                   !(sourceNode is not null && ApplicationRouteSources.Contains(sourceNode.Id));
             var severity = TransparencyBuilder.SeverityForPattern(sliceCategory, sinkPattern?.Severity, effectiveConfidence);
             var dependencyNote = dependencyScoped ? "; the flow stays inside dependency code" : string.Empty;
             result.Slices.Add(new DataFlowSlice
@@ -5316,37 +5351,50 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     The method summaries a call site can find: by the callee's exact symbol first, then
-    ///     by the symbol opened over its generic arguments and arity markers (issue #158). The
-    ///     open index trails the exact dictionary and is rebuilt when the exact one grows.
+    ///     The method summaries a call site can find. Summaries are kept under their declaring
+    ///     assembly and symbol (<c>assembly\u001fsymbol</c>); a call finds its callee's exact
+    ///     symbol in that assembly first, then the symbol opened over its generic arguments and
+    ///     arity markers (issue #158). The open indexes are kept up to date as summaries are
+    ///     added, first entry winning, which is the order a rebuild over the dictionary gives.
     /// </summary>
-    private sealed class AssemblySummaryLookup(IReadOnlyDictionary<string, AssemblyMethodSummary> summaries) : IReadOnlyDictionary<string, AssemblyMethodSummary>
+    private sealed class AssemblySummaryLookup(Dictionary<string, AssemblyMethodSummary> summaries) : IReadOnlyDictionary<string, AssemblyMethodSummary>
     {
         private const char Separator = '\u001f';
 
-        private Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
-        private Dictionary<string, AssemblyMethodSummary> _byAssemblyOpen = new(StringComparer.Ordinal);
-        private int _openBuiltTo;
+        private readonly Dictionary<string, AssemblyMethodSummary> _byAssemblyOpen = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
 
         public int Count => summaries.Count;
         public IEnumerable<string> Keys => summaries.Keys;
         public IEnumerable<AssemblyMethodSummary> Values => summaries.Values;
         public bool ContainsKey(string key) => TryGetValue(key, out _);
 
-        public bool TryGetValue(string key, out AssemblyMethodSummary summary)
+        /// <summary>Stores a summary under its assembly-scoped key and indexes a new key.</summary>
+        public void Set(string key, AssemblyMethodSummary summary)
         {
-            if (summaries.TryGetValue(key, out summary))
+            if (!summaries.TryAdd(key, summary))
             {
-                return true;
+                summaries[key] = summary;
+                return;
             }
 
-            if (_openBuiltTo != summaries.Count)
+            var separator = key.IndexOf(Separator);
+            var symbol = separator >= 0 ? key[(separator + 1)..] : key;
+            var openSymbol = DependencyReachIndex.OpenMethodSymbol(symbol);
+            _bySymbol.TryAdd(symbol, summary);
+            _byOpenSymbol.TryAdd(openSymbol, summary);
+            if (separator > 0)
             {
-                RebuildOpenIndex();
+                _byAssemblyOpen.TryAdd($"{key.AsSpan(0, separator)}{Separator}{openSymbol}", summary);
             }
-
-            return _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenMethodSymbol(key), out summary);
         }
+
+        /// <summary>The whole-set lookup by bare symbol, exact then open.</summary>
+        public bool TryGetValue(string key, out AssemblyMethodSummary summary) =>
+            summaries.TryGetValue(key, out summary!) ||
+            _bySymbol.TryGetValue(key, out summary!) ||
+            _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenMethodSymbol(key), out summary!);
 
         /// <summary>
         ///     The summary of the call's own shape: resolved inside the assembly the call's parent
@@ -5361,33 +5409,8 @@ public static partial class DataFlowAnalyzer
                 return TryGetValue(symbol, out summary);
             }
 
-            if (_openBuiltTo != summaries.Count)
-            {
-                RebuildOpenIndex();
-            }
-
-            return summaries.TryGetValue($"{declaringAssembly}{Separator}{symbol}", out summary) ||
-                   _byAssemblyOpen.TryGetValue($"{declaringAssembly}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary);
-        }
-
-        private void RebuildOpenIndex()
-        {
-            var open = new Dictionary<string, AssemblyMethodSummary>(StringComparer.Ordinal);
-            var byAssembly = new Dictionary<string, AssemblyMethodSummary>(StringComparer.Ordinal);
-            foreach (var (method, summary) in summaries)
-            {
-                var openSymbol = DependencyReachIndex.OpenMethodSymbol(method);
-                open.TryAdd(openSymbol, summary);
-                var separator = method.IndexOf(Separator);
-                if (separator > 0)
-                {
-                    byAssembly.TryAdd($"{method.AsSpan(0, separator)}{Separator}{openSymbol.AsSpan(separator + 1)}", summary);
-                }
-            }
-
-            _byOpenSymbol = open;
-            _byAssemblyOpen = byAssembly;
-            _openBuiltTo = summaries.Count;
+            return summaries.TryGetValue($"{declaringAssembly}{Separator}{symbol}", out summary!) ||
+                   _byAssemblyOpen.TryGetValue($"{declaringAssembly}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary!);
         }
 
         public AssemblyMethodSummary this[string key] => TryGetValue(key, out var summary) ? summary : throw new KeyNotFoundException(key);
