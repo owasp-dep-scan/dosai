@@ -150,6 +150,16 @@ public static class Program
             .Where(value => value.GetType().Name.StartsWith("ConditionalWeakTable", StringComparison.Ordinal) || value.GetType().Name.StartsWith("ConcurrentDictionary", StringComparison.Ordinal))
             .ToList();
         Assert.NotEmpty(tables);
-        Assert.All(tables, table => Assert.Empty(table.Cast<object>()));
+        // Other tests run at the same time and hold their own runs' entries, so only this
+        // run's context (keyed by its base path, which the run may resolve through /private)
+        // must be gone.
+        var runDirectory = Path.GetFileName(fixture.Path);
+        Assert.All(tables, table => Assert.DoesNotContain(table.Cast<object>(), entry => RunBasePath(entry)?.EndsWith(runDirectory, StringComparison.Ordinal) == true));
+    }
+
+    private static string? RunBasePath(object entry)
+    {
+        var key = entry.GetType().GetProperty("Key")?.GetValue(entry);
+        return key?.GetType().GetProperty("BasePath")?.GetValue(key) as string;
     }
 }
