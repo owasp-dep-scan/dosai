@@ -414,14 +414,20 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     ///     them. The table is memoized per controller symbol for the provider run (issue #142's
     ///     M20): a flat equivalent of a deep chain re-reads the same bases once per controller.
     /// </summary>
-    private List<ActionModel> ActionsOf(FrameworkContext ctx, INamedTypeSymbol controller) =>
-        _actionsByController.TryGetValue(controller, out var actions)
+    private List<ActionModel> ActionsOf(FrameworkContext ctx, INamedTypeSymbol controller)
+    {
+        var table = _actionsByRun.GetValue(ctx, static _ => new System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, List<ActionModel>>(SymbolEqualityComparer.Default));
+        return table.TryGetValue(controller, out var actions)
             ? actions
-            : _actionsByController.GetOrAdd(controller, static (key, args) => args.self.BuildActions(args.ctx, key), (self: this, ctx));
+            : table.GetOrAdd(controller, static (key, args) => args.self.BuildActions(args.ctx, key), (self: this, ctx));
+    }
 
-    // Concurrent because parallel scans of different trees share the provider instance; the
-    // keys are symbols, which never cross compilations, so one run never reads another's entry.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, List<ActionModel>> _actionsByController = new(SymbolEqualityComparer.Default);
+    // One table per run, held by the run's FrameworkContext: the provider instance is the
+    // registry's process-wide singleton, so a table on the instance kept every scanned
+    // compilation alive through its symbols (the MCP server scans many trees in one process,
+    // and a methods run must release its compilations before the IL phase). Concurrent because
+    // parallel scans of different trees share the provider instance.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkContext, System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, List<ActionModel>>> _actionsByRun = new();
 
     private List<ActionModel> BuildActions(FrameworkContext ctx, INamedTypeSymbol controller)
     {

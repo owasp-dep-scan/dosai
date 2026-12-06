@@ -930,7 +930,13 @@ public static class TransparencyBuilder
     {
         var trimmed = inputPath.TrimEnd('/', '\\');
         var name = trimmed.Split('/', '\\').LastOrDefault() ?? string.Empty;
-        return name.Length > 0 ? name : ".";
+        // A file-system root ("/", "C:\\") has no name of its own; it is named as typed.
+        if (name.Length == 0 || name.EndsWith(':'))
+        {
+            return string.IsNullOrWhiteSpace(inputPath) ? "." : inputPath;
+        }
+
+        return name;
     }
 
     /// <summary>

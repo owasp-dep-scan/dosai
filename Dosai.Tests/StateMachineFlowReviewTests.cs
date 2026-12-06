@@ -1,4 +1,8 @@
+using System.Reflection;
+using System.Text.Json;
 using Depscan;
+using Depscan.Frameworks;
+using Dosai.Tests.Roadmap;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
@@ -109,5 +113,43 @@ public static class Program
 
         Assert.Contains(result.Slices, slice => slice.SinkCategory == "command");
         Assert.DoesNotContain(result.Diagnostics ?? [], diagnostic => diagnostic.Contains("Program.Main", StringComparison.Ordinal) && diagnostic.Contains("budget", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The MVC provider is a process-wide singleton: its per-controller action table must not
+    // outlive the run, or every scanned compilation stays reachable through its symbols.
+    [Fact]
+    public void Methods_MvcActionTableIsReleasedWithTheRun()
+    {
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        File.WriteAllText(Path.Combine(fixture.Path, "Controllers.cs"), """
+            namespace Microsoft.AspNetCore.Mvc
+            {
+                public abstract class ControllerBase { }
+                public sealed class HttpGetAttribute : System.Attribute { public HttpGetAttribute(string template) { } }
+            }
+
+            public class ItemsController : Microsoft.AspNetCore.Mvc.ControllerBase
+            {
+                [Microsoft.AspNetCore.Mvc.HttpGet("items")]
+                public string List() => "items";
+            }
+            """);
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), RoadmapTemporaryDirectory.JsonOptions)!;
+        Assert.Contains(slice.ApiEndpoints ?? [], endpoint => endpoint.MethodName == "List");
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var providers = (IEnumerable<IFrameworkProvider>)typeof(FrameworkRegistry).GetField("Providers", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        var mvc = providers.Single(provider => provider.GetType().Name == "AspNetCoreMvcProvider");
+        var tables = mvc.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Instance)
+            .Select(field => field.GetValue(mvc))
+            .OfType<System.Collections.IEnumerable>()
+            .Where(value => value.GetType().Name.StartsWith("ConditionalWeakTable", StringComparison.Ordinal) || value.GetType().Name.StartsWith("ConcurrentDictionary", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(tables);
+        Assert.All(tables, table => Assert.Empty(table.Cast<object>()));
     }
 }
