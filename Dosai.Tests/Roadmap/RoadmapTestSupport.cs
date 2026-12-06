@@ -74,6 +74,8 @@ public sealed class RoadmapTemporaryDirectory : IDisposable
 public static class RoadmapStubs
 {
     public const string MvcStubs = """
+using Microsoft.AspNetCore.Mvc;
+
 namespace Microsoft.AspNetCore.Mvc
 {
     public class RouteAttribute : System.Attribute { public RouteAttribute(string template) { } }

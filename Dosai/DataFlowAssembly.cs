@@ -5154,7 +5154,11 @@ public static partial class DataFlowAnalyzer
 
             // A flow whose every node lies in a dependency assembly is the package's own
             // behaviour (issue #78): it stays in the graph, scoped and capped at low severity.
-            var dependencyScoped = sliceNodes.Count > 0 && sliceNodes.All(node => TransparencyBuilder.IsDependencyNode(node!));
+            // A source seeded from a route handler is the application's own entry point even
+            // when the handler's IL lives in a package (issue #142's M18: a base action in a
+            // package under the application's route), so such a slice keeps application scope.
+            var dependencyScoped = sliceNodes.Count > 0 && sliceNodes.All(node => TransparencyBuilder.IsDependencyNode(node!)) &&
+                                   !(sourceNode?.Properties.ContainsKey("route") ?? false);
             var severity = TransparencyBuilder.SeverityForPattern(sliceCategory, sinkPattern?.Severity, effectiveConfidence);
             var dependencyNote = dependencyScoped ? "; the flow stays inside dependency code" : string.Empty;
             result.Slices.Add(new DataFlowSlice

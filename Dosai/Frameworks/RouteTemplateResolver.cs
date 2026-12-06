@@ -172,11 +172,14 @@ public static class RouteTemplateResolver
 
     /// <summary>
     ///     Expands a conventional routing pattern such as "{controller=Home}/{action=Index}/{id?}"
-    ///     for one concrete (controller, action) pair. Controller/action segments are replaced with
-    ///     the concrete value (or the declared default); other parameter segments are normalized and
-    ///     recorded. Returns null when neither a controller nor an action value is available.
+    ///     for one concrete (controller, action, area) triple. A route key substitutes its concrete
+    ///     value, falling back to the parameter's own default ({area=Admin}); a route key neither
+    ///     the action nor a default supplies ({area:exists} under a controller without an [Area])
+    ///     leaves the pattern unsatisfied and the expansion returns null. Every other parameter
+    ///     segment stays verbatim ({id?}, {id:int}, {*slug}), the shape ASP.NET serves (issue
+    ///     #143's M16).
     /// </summary>
-    public static ResolvedRouteTemplate ExpandConventional(string? pattern, string? controller, string? action)
+    public static ResolvedRouteTemplate? ExpandConventional(string? pattern, string? controller, string? action, string? area = null)
     {
         if (string.IsNullOrWhiteSpace(pattern) || (controller is null && action is null))
         {
@@ -192,35 +195,44 @@ public static class RouteTemplateResolver
         {
             if (TryNormalizeParameterSegment(segment, out var parameter, out var normalized))
             {
-                var isController = string.Equals(parameter.Name, "controller", StringComparison.OrdinalIgnoreCase);
-                var isAction = string.Equals(parameter.Name, "action", StringComparison.OrdinalIgnoreCase);
-                if (isController)
+                string? routeKeyValue;
+                if (parameter.Name.Equals("controller", StringComparison.OrdinalIgnoreCase))
                 {
-                    outputSegments.Add(controller ?? parameter.DefaultValue ?? parameter.Name);
+                    routeKeyValue = controller ?? parameter.DefaultValue;
+                }
+                else if (parameter.Name.Equals("action", StringComparison.OrdinalIgnoreCase))
+                {
+                    routeKeyValue = action ?? parameter.DefaultValue;
+                }
+                else if (parameter.Name.Equals("area", StringComparison.OrdinalIgnoreCase))
+                {
+                    routeKeyValue = area ?? parameter.DefaultValue;
+                }
+                else
+                {
+                    routeKeyValue = null;
+                }
+
+                if (routeKeyValue is not null)
+                {
+                    outputSegments.Add(routeKeyValue);
                     continue;
                 }
 
-                if (isAction)
+                if (IsRouteKeyParameter(parameter))
                 {
-                    outputSegments.Add(action ?? parameter.DefaultValue ?? parameter.Name);
-                    continue;
+                    // The action cannot supply this key ({area:exists} with no [Area]); an
+                    // optional segment contributes nothing, a required one kills the pair.
+                    if (parameter.Optional)
+                    {
+                        continue;
+                    }
+
+                    return null;
                 }
 
                 parameters.Add(parameter);
-                // An optional parameter without a default ({id?}) contributes no path segment;
-                // it is recorded as a parameter rather than emitted as a mandatory {id} segment.
-                if (parameter.Optional && parameter.DefaultValue is null && !parameter.CatchAll)
-                {
-                    continue;
-                }
-
-                if (parameter.DefaultValue is { } inlineDefault)
-                {
-                    outputSegments.Add($"{normalized}={inlineDefault}");
-                    continue;
-                }
-
-                outputSegments.Add(normalized);
+                outputSegments.Add(segment);
             }
             else
             {
@@ -242,6 +254,31 @@ public static class RouteTemplateResolver
             HasMalformedSegment = malformed
         };
     }
+
+    /// <summary>Whether the pattern carries a parameter of this name ({id:int}, {id?}, {*id} alike).</summary>
+    public static bool HasParameter(string? pattern, string name)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            return false;
+        }
+
+        foreach (var segment in SplitSegments(pattern))
+        {
+            if (TryNormalizeParameterSegment(segment, out var parameter, out _) &&
+                parameter.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsRouteKeyParameter(RouteParameter parameter) =>
+        parameter.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) ||
+        parameter.Name.Equals("action", StringComparison.OrdinalIgnoreCase) ||
+        parameter.Name.Equals("area", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     ///     Strips a trailing "Async" suffix the way ASP.NET Core names actions by default

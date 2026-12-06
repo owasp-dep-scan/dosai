@@ -35,6 +35,8 @@ public class AspNetCoreMvcProviderTests : IDisposable
     public void Dispose() => _tempDirectory.Dispose();
 
     private const string MvcStubs = """
+using Microsoft.AspNetCore.Mvc;
+
 namespace Microsoft.AspNetCore.Mvc
 {
     public class RouteAttribute : System.Attribute { public RouteAttribute(string template) { } }
@@ -452,7 +454,9 @@ public class Program
 }
 """));
 
-        Assert.Contains(slice.ApiEndpoints ?? [], e => e is { RoutingKind: "Conventional", Confidence: "medium", Path: "/Orders/Index" });
+        // Conventional paths keep their parameter segments verbatim ({id?}), the shape ASP.NET
+// serves (issue #143's ground truth); only the confidence tier is under test here.
+        Assert.Contains(slice.ApiEndpoints ?? [], e => e is { RoutingKind: "Conventional", Confidence: "medium", Path: "/Orders/Index/{id?}" });
     }
 
     [Fact]

@@ -22,6 +22,9 @@ public sealed class ApiEndpoint
     public string? FileName { get; set; }
     public string? Namespace { get; set; }
     public string? ClassName { get; set; }
+
+    /// <summary>The type that declares the endpoint's method: a base controller for an inherited action.</summary>
+    public string? DeclaringType { get; set; }
     public string? MethodName { get; set; }
     public string? HttpMethod { get; set; }
 

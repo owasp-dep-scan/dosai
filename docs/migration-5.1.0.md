@@ -908,3 +908,58 @@ are analyzed, one package's summary could answer another assembly's same-shaped 
 joined flows between unrelated packages and raised a package's reachability without a call
 from the application. A parent that resolves to no assembly keeps the whole-set lookup those
 shapes always had.
+
+## MVC endpoints read the model ASP.NET routes by (issues #142 and #143, behavioral)
+
+The MVC provider builds one controller model per controller symbol, shared by the
+attribute and conventional passes, and the assembly-only pass follows the same rules on
+metadata. The output changes below match what `MapControllers()` and the conventional maps
+register, checked against ASP.NET Core 11.0.0 on every fixture of the report.
+
+Actions are inherited. A controller exposes the public instance members of itself and of
+every base up to `ControllerBase`, `Controller` or `object`: an override replaces its base,
+both members of a `new` pair stay, and routing attributes come from the nearest method of
+the override chain that declares any, so an override with its own `[HttpPost]` replaces the
+base's `[HttpGet]` and an override without attributes inherits the base's. `[NonAction]`,
+`[ActionName]`, `[Authorize]`, `[AllowAnonymous]`, `[Area]` and `[ApiController]` are
+inherited the same way, and a `[NonController]` or `[Controller]` on any base decides the
+derived type. A base's `[Route]` (nearest declaring type wins, at any depth) prefixes every
+action, and a generic base contributes its actions to each closed controller
+(`CrudController<T>` to `ItemsController`). Class routes, areas and authorization are read
+from the symbol, so a base that lives in a package or another project applies too.
+Partial controllers are one controller: the symbol merges the parts, so `[NonController]`,
+abstract, `[Route]` and `[Authorize]` on any part decide, and the service is listed once.
+
+Routing is decided per action. An action is attribute-routed when the controller carries a
+class `[Route]` or any of its routing attributes carries a template (`[Route("")]`
+included); every other action is conventional, with the verbs of its templateless
+attributes (`[HttpGet]` without a template is a conventional GET, `[AcceptVerbs("POST")]` a
+conventional POST). `[ApiController]` excludes its controller from conventional routing.
+Static, generic, and `object`-override members are not actions; only the implementation of
+`IDisposable.Dispose` is skipped, so a `new Dispose()` is an action.
+
+Conventional expansion follows the registered patterns. `{controller}`, `{action}` and
+`{area}` substitute their concrete values (the area from an inherited `[Area]`), every
+other parameter segment stays verbatim (`{id?}`), and a pattern is not applied to an action
+whose route values it cannot take: `{area:exists}` matches only controllers with an area, a
+controller with an `[Area]` matches only patterns that carry an `{area}` parameter, and a
+`defaults:` entry for a key the pattern has no parameter for constrains the pattern to the
+named controller (`blog/...` with `defaults: new { controller = "Blog" }` maps the blog
+controller's actions only). When no conventional pattern is registered anywhere in the
+scanned set and the set contains the host's startup code, no conventional endpoints are
+invented; a scan that cannot see the host keeps the `{controller}/{action}` fallback.
+
+Two id and linking changes follow:
+
+- Operation ids carry the path for `ANY` endpoints (`...#Any:/v1/things`), where they were
+  the action name alone: an action under two class routes, or an inherited action exposed
+  by two controllers, used to collapse into one id.
+- An endpoint names the type that declares the action in its new `DeclaringType` field
+  (`ToolsBase` under `ClassName: ToolsController`), and its location follows the declaring
+  method's own file. With every inherited action carrying its own entry point, a flow links
+  to its own method's route instead of falling back to the nearest route above it in the
+  file, which used to attribute an inherited action's flow to an unrelated route; a method
+  exposed by several controllers links to the first of its routes.
+- A slice whose source is a parameter seeded from the application's own route handler keeps
+  application scope even when the rest of the flow lies in package code, where every node
+  in dependency code used to cap it at low.
