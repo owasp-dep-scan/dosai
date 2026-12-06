@@ -8,7 +8,7 @@ using Xunit;
 
 namespace Depscan.Tests;
 
-/// <summary>Side findings of the issue #157 triage: pack files that are no reference, and platform-dependent member order.</summary>
+/// <summary>Side findings of the issue #157 triage: pack files that are no reference, in-tree package folders, and platform-dependent member order.</summary>
 public class ReferenceSetSideFindingTests
 {
     // The net48 reference pack holds System.EnterpriseServices.Thunk.dll (native) and
@@ -36,6 +36,33 @@ public class ReferenceSetSideFindingTests
         Assert.True(FrameworkReferences.HasAssemblyRow(assembly));
         Assert.False(FrameworkReferences.HasAssemblyRow(modulePath));
         Assert.False(FrameworkReferences.HasAssemblyRow(nativePath));
+    }
+
+    // Hangfire's NuGet.config names %USERPROFILE%, which restore on macOS and Linux creates
+    // literally inside the tree. Its packages are the restore cache: offered as build output,
+    // every target framework of every package competed with the reference packs. The file the
+    // restore assets select must still be heard when the build-output walk saw it first.
+    [Fact]
+    public void ReferenceSet_InTreePackageFolderIsRestoreCacheNotBuildOutput()
+    {
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        var package = Path.Combine(fixture.Path, "%USERPROFILE%", ".nuget", "packages", "sample.lib", "1.0.0");
+        var selected = Path.Combine(package, "lib", "netstandard2.0");
+        var other = Path.Combine(package, "lib", "net45");
+        Directory.CreateDirectory(selected);
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(package, ".nupkg.metadata"), "{}");
+        var selectedPath = IlDataFlowParityTests.EmitAssembly(selected, "public class FromPackage { }", assemblyName: "Sample.Lib");
+        var otherPath = IlDataFlowParityTests.EmitAssembly(other, "public class FromOtherTarget { }", assemblyName: "Sample.Other");
+
+        var set = new CompilationReferenceSet([], fixture.Path);
+        set.AddBuildOutput(otherPath, path => MetadataReference.CreateFromFile(path));
+        set.AddBuildOutput(selectedPath, path => MetadataReference.CreateFromFile(path));
+        set.AddRestoreCache(selectedPath, path => MetadataReference.CreateFromFile(path));
+
+        var reference = Assert.Single(set.References());
+        Assert.Equal(selectedPath, reference.FilePath);
+        Assert.Contains(set.Diagnostics(), diagnostic => diagnostic.StartsWith("2 assembly file(s) inside a restored NuGet package folder", StringComparison.Ordinal));
     }
 
     // NamespaceMembers came out in symbol-table order, which differs between the runtimes a

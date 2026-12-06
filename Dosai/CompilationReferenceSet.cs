@@ -79,6 +79,10 @@ internal sealed class CompilationReferenceSet
     private int _equalVersionTieCount;
     private int _droppedQuietly;
     private int _runtimeImplementationCount;
+    private int _packageFolderSkips;
+    private string? _packageFolderExample;
+    private readonly HashSet<string> _packageFolderSkipped = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, bool> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
 
     /// <param name="framework">The framework references, in their claim order (<see cref="FrameworkReferences.ForTree" />).</param>
     /// <param name="root">
@@ -181,6 +185,11 @@ internal sealed class CompilationReferenceSet
     public List<string> Diagnostics()
     {
         var diagnostics = new List<string>();
+        if (_packageFolderSkips > 0)
+        {
+            diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{_packageFolderSkips} assembly file(s) inside a restored NuGet package folder in the tree (such as {NameForDiagnostic(_packageFolderExample!)}) were not offered as build output: the folder is a restore cache, which the package's restore assets select from."));
+        }
+
         if (_runtimeImplementationCount > 0)
         {
             diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{_runtimeImplementationCount} runtime implementation assembly file(s) from the tree's build or restore output were left out of the source compilation ({Summarize(_runtimeImplementations, _runtimeImplementations.Count)}): the app runs on them but compiles against the reference packs, and the corlib comes from the framework references."));
@@ -214,6 +223,29 @@ internal sealed class CompilationReferenceSet
 
     private void Offer(string path, Origin origin, Func<string, PortableExecutableReference?> create)
     {
+        // A restored package folder inside the tree (Hangfire's NuGet.config names
+        // %USERPROFILE%, which restore on macOS and Linux creates literally under the tree) is
+        // the restore cache, not build output: offered as output, every target framework of
+        // every package competed with the reference packs, and two families of the tree reported
+        // tens of thousands of CS0518 errors. The check runs before the path is recorded as
+        // offered: the restore assets offer the same file again, and that offer must be heard.
+        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path))
+        {
+            if (!_packageFolderSkipped.Add(path))
+            {
+                return;
+            }
+
+            _packageFolderSkips++;
+            _packageFolderExample ??= path;
+            if (string.CompareOrdinal(path, _packageFolderExample) < 0)
+            {
+                _packageFolderExample = path;
+            }
+
+            return;
+        }
+
         if (!_offered.Add(path))
         {
             return;
@@ -329,6 +361,39 @@ internal sealed class CompilationReferenceSet
         // root's prefix, so the choice it made is the one this line describes.
         _equalVersionTies.TryAdd(name, $"{name} {Display(version)}: kept {NameForDiagnostic(kept)}, left out {NameForDiagnostic(dropped)}");
         return true;
+    }
+
+    /// <summary>
+    ///     Whether a file sits in a restored package folder: a directory at most four levels
+    ///     above it (<c>&lt;id&gt;/&lt;version&gt;/lib/&lt;tfm&gt;/</c>) holds the
+    ///     <c>.nupkg.metadata</c> marker NuGet writes into every package it extracts. The walk
+    ///     stops at the scan root, and each directory's answer is kept for the set.
+    /// </summary>
+    private bool InRestoredPackageFolder(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        for (var depth = 0; depth < 4 && !string.IsNullOrEmpty(directory); depth++)
+        {
+            if (_root is not null && !directory.StartsWith(_root, SafeFileRead.PathComparison))
+            {
+                return false;
+            }
+
+            if (!_packageFolderByDirectory.TryGetValue(directory, out var marked))
+            {
+                marked = File.Exists(Path.Combine(directory, ".nupkg.metadata"));
+                _packageFolderByDirectory[directory] = marked;
+            }
+
+            if (marked)
+            {
+                return true;
+            }
+
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        return false;
     }
 
     /// <summary>The path a diagnostic names: root-relative when the set knows the root, else as offered.</summary>
