@@ -58,19 +58,24 @@ public static partial class DataFlowAnalyzer
         var assemblies = new List<AnalyzedAssembly>();
         try
         {
+            var opened = new List<string>();
             foreach (var assemblyPath in copies.Distinct)
             {
                 if (OpenAnalyzedAssembly(assemblyPath, result) is { } assembly)
                 {
                     assemblies.Add(assembly);
                     context.AddAnalyzedDirectory(assemblyPath);
-                    // Controller actions and minimal-API handlers of an assembly-only input: their
-                    // parameters are request input, attributed to the route.
-                    foreach (var handler in AssemblyEndpointAnalyzer.Handlers(path, assemblyPath, assembly.PeReader))
-                    {
-                        context.RegisterHandler(assemblyPath, handler);
-                    }
+                    opened.Add(assemblyPath);
                 }
+            }
+
+            // Controller actions and minimal-API handlers of an assembly-only input: their
+            // parameters are request input, attributed to the route. The handler list needs the
+            // whole set at once: an action may be declared by a base of another file (issue
+            // #142's M2).
+            foreach (var handler in AssemblyEndpointAnalyzer.Handlers(path, opened))
+            {
+                context.RegisterHandler(handler.AssemblyPath, handler);
             }
 
             PruneUnreachableDependencyMethods(assemblies, context, result, DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts));

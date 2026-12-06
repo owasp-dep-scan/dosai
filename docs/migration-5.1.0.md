@@ -949,6 +949,15 @@ controller's actions only). When no conventional pattern is registered anywhere 
 scanned set and the set contains the host's startup code, no conventional endpoints are
 invented; a scan that cannot see the host keeps the `{controller}/{action}` fallback.
 
+The assembly-only pass reads the same model from metadata, across the files of the scanned
+set: a controller's bases are followed into every opened assembly, so an action declared by
+a base of a referenced library keeps its templates, attributes and declaring type, and the
+anonymous object a `defaults:` argument builds is decoded from the constructor call. A
+property or event accessor is not an action there, the way reflection's `GetMethods()` never
+returns one, and a `new` slot that hides a base member keeps none of the hidden member's
+attributes, where the slot inheritance of overrides still applies. A controller chain that
+carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the source pass does.
+
 Two id and linking changes follow:
 
 - Operation ids carry the path for `ANY` endpoints (`...#Any:/v1/things`), where they were
