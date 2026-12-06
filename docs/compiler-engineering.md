@@ -329,6 +329,52 @@ join it. A loose file without top-level statements is no entry point and follows
 the root. The note on a plan says which version it parses at and names the projects that build
 lower; there is no note when every file of a plan already builds at its version.
 
+### Projects with extern aliases (issue #157)
+
+A reference's extern aliases belong to the project that gives them, not to the assembly: one
+project can reference NodaTime as `Time` and another without an alias, and a third can alias a
+vendored `FakeNoda.dll` because it declares `NodaTime.Instant` too. Roslyn merges references of
+one identity and unions their aliases, so one compilation per family cannot give each project
+its own. `ExternAliases.ForTree` reads, per C# project, the `aliases` its
+`project.assets.json` writes on a package's compile assets (only the direct package's assets
+carry them; `NuGetRestoreCache.GetCompileAliasesByProject` parses only an assets file that holds
+the text `"aliases"`), and the `Aliases` of its `<PackageReference>`, `<Reference>` and
+`<ProjectReference>` items through `MsBuildImports`, so items from imported files and
+`Directory.Build` files count. A project expansion without the word `Aliases` is not scanned
+for items.
+
+`SourceFamilies.PartitionSources` then makes an `AliasPlan` for each project whose references
+carry an alias other than `global`. The family plans do not change: their compilations keep
+every tree, the aliased projects' included, so the other projects' calls into an aliased
+project bind exactly as before. `AliasCompilations.Add` builds, after the family compilations,
+one compilation per plan, with the pipeline's own compilation name. It holds the
+implicit-usings tree and the project's own trees (the same instances the family compilation
+holds), the family's references with the project's aliases applied by assembly simple name
+(`CompilationReferenceSet.References(aliases)`, so the kept copy of a name takes them whichever
+origin supplied it), and the rest of the family as one compilation reference: the family
+compilation with the project's trees removed, so no type is declared twice. The plan's files
+move to that compilation in the home map (`CSharpHomeByPath`), so they are analyzed there
+only; their copies in the family compilation bind other projects' calls and are never read.
+A `<ProjectReference Aliases>` gets its target project's trees as a compilation of its own,
+named as that project builds, bound against the family's references and the rest of the
+family, referenced under the aliases; those trees leave the rest's compilation reference. That
+compilation only binds. Because a call into it binds a symbol of another assembly, its row's
+`Assembly` is the referenced project's name, while its `TargetId` is the referenced method's
+id, so the edge reaches the analyzed node.
+
+Assemblies follow their owner. A DLL under an aliased project's directory (its `lib/`, its
+build output) is offered to that project's compilation and to no other, which is what keeps a
+vendored `FakeNoda.dll` out of the plain projects' compilation where it made `NodaTime.Instant`
+ambiguous. Every other offer reaches the aliased project's compilation as it reaches its
+family's. A tree without aliases has no alias plan, its family compilations take exactly the
+offers they took before, and its output is byte-identical. The dispatch lookup of an aliased
+project's call sites also asks the family compilation's index (`SourceIndex.LookupAcross`),
+which knows the implementers in the rest of the family. An `extern alias` directive whose
+alias no reference of its compilation carries is reported by a syntactic check against the
+compilation's reference aliases (`ExternAliases.UnappliedDiagnostic`, nothing is bound);
+aliases that a custom target sets on `ReferencePath` are named there and nowhere else, because
+Dosai does not run targets.
+
 Known limitation: inside one family the lower-version projects parse at the family's version, so
 a construct that binds differently under the newer rules (a `field` identifier in an accessor, an
 array's `Reverse()` where the span extension applies) binds the newer way in them. Exact
@@ -454,6 +500,8 @@ The graph builder guarantees that every edge endpoint exists as a node. External
 
 Source and binary call graph extraction share a small CHA/RTA-style dispatch resolver. For source, it indexes concrete application types, interface implementations, overrides, and instantiated types observed from object creations. Instantiation evidence is **symbol-exact**: the created type's symbol (and, for a constructed generic, its original definition) marks exactly that type instantiated, because every symbol below the scan resolves through its family's compilation (issue #146; before that, through the one compilation of the whole tree). The string aliases this replaced also matched any same-named type in another namespace, which promoted unrelated types to RTA rank (`My.Own.Task` marking `System.Threading.Tasks.Task` instantiated). The index is built once per Roslyn compilation (its object-creation scan runs per syntax tree on the worker team and reads the created type with `GetTypeInfo` rather than building an operation tree; that still binds the creation's enclosing statement - for a creation heading a fluent chain, the whole chain, which is super-linear to bind - so creations inside members `OperationDepthGuard` skips are skipped here too. `GetTypeInfo` also knows the created type when the constructor call fails to bind, where the operation form was an `IInvalidOperation`, so `new T(unresolvedArgument)` - routine in unrestored trees - counts as instantiating `T`), buckets concrete types by interface and base-type original definition, and memoizes each (target, receiver) lookup for the per-file walkers. Only virtual invocations get candidates - `base.M()` runs exactly the bound method - and a call site keeps at most 16, instantiated types first. Interface implementations resolve through `FindImplementationForInterfaceMember` with the member as the interface declares it (`ConstructedFrom`): handed a generic method constructed with a call's type arguments, Roslyn throws. For assemblies, it matches known methods against decoded type metadata, base types, implemented interfaces, and instantiated IL types. Inferred virtual and interface edges carry a dispatch confidence tier: `exact` when the static receiver type is sealed or a struct, `rta-candidate` when the implementing type is instantiated in the compilation, or `cha-candidate`.
 
+Calls that do not bind cleanly keep their rows (issue #144). The source walker visits every `IInvalidOperation`, `IDynamicInvocationOperation` and `IDynamicObjectCreationOperation` whose syntax is a call (an invocation, an object creation, a constructor initializer or a primary-constructor base) and asks `GetSymbolInfo` what Roslyn knows (`UnboundCalls.Classify`). A call with candidates gives a `SourceCandidate` row: the candidates are those Roslyn names for `OverloadResolutionFailure`, `Ambiguous`, `Inaccessible`, `NotInvocable` and `LateBound`, narrowed to the ones each argument whose type is known converts to (`ClassifyConversion`; an argument of an error, `dynamic` or type-parameter type admits every candidate). When every narrowed candidate lies in one assembly the row targets the first by rendered signature, which is a member of that assembly, so package reachability is credited as surely as for a bound call. Candidates in several assemblies give a `Candidates:<name>` target with no purl, and a call on a `dynamic` receiver, which has no candidates, gives `Dynamic:<name>`. A late-bound call (a `dynamic` argument) gives one row per narrowed candidate, up to 64, since the runtime binder may pick any of them; this is what lets a projector's `When((dynamic)@event)` reach every `When` overload. When every candidate is declared in source, the ones in the caller's own project are preferred, so two projects declaring the same type each keep their own target. A call with no symbol and no candidates is `SourceUnresolved` (`Unresolved:<name>`), now also when the receiver's type resolved but has no member of that name the compilation can see, as for an extension method of a package that was not restored; a call on the result of an inner call that itself failed gives no row, because the inner call has one. Every source method named as a candidate, kept or not, is left out of `DeadCode`. Single-target candidate rows do not use up the per-file cap for unresolved sites; a dynamic receiver and a late-bound call with several candidates do. A slice diagnostic counts the kept and dropped sites by reason. The data-flow and crypto walkers read the same classification: data flow matches sinks over the candidates, and crypto records the call and runs its argument checks when every candidate is the same API and each argument passes to a parameter of the same name in all of them (a `Pbkdf2` overload set). All three commands select source files by one rule (`PathSegments.IsBuildOutputOrGeneratedSource`), so crypto no longer reads `obj/` copies that the others skip. Source generators are not run, so a call into generated code (System.Text.Json's `JsonSerializerContext`, `[LibraryImport]`) still fails to bind; the classification above is what keeps its row.
+
 Instantiated-generic IL ids (`Method<args>`) never match a source id exactly because the instantiation rewrites parameter types too, so the merged graph normalizes them onto the source original-definition node keyed by an instantiation-free identity, keeping the original instantiated id in `MethodNode.GenericInstantiation`.
 
 Source-to-assembly mapping prefers exact stable signatures. If a fallback name match is needed, it only maps methods when parameter count, available parameter types, and available return type leave a single unambiguous assembly candidate. Mapped assembly name and module metadata come from the matched on-disk method, not the synthetic Roslyn compilation. This avoids corrupting mappings for overloads and keeps PURL enrichment tied to the compiled representation.
@@ -502,7 +550,7 @@ Keys are normalized Roslyn symbol display strings. Values are ordered node trace
 - return edges
 - sink argument flows
 - sink receiver flows, e.g. `model.File.CopyTo(stream)`
-- fallback invalid-operation sink matching for projects with unresolved legacy frameworks
+- sink matching for calls that did not bind cleanly: when Roslyn names candidates (an argument the compilation cannot type, or a `dynamic` call), the sink patterns are matched against the candidates' qualified names and an argument is a sink argument when it passes to a sink parameter of any admitted candidate; the text match on the call's code remains the fallback for calls with no candidates (projects with unresolved legacy frameworks)
 - branch-aware sanitizer guards for validators such as `Regex.IsMatch`, recorded as sanitized flows (negative evidence)
 
 Summaries iterate to a fixpoint (capped rounds), so wrapper-to-wrapper-to-sink chains attribute to the outermost method, and `TaintKinds` survive across summary hops.

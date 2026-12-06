@@ -85,8 +85,14 @@ public sealed class Issue84AsyncParameterSourceTests
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // The node MoveNext's calls are attributed to is the async or iterator method itself.
-        foreach (var (method, line, readLine) in new[] { ("Lib.Store.LoadAsync(string)", 16, 18), ("Lib.Store.Lines(string)", 22, 23) })
+        // The node MoveNext's calls are attributed to is the async or iterator method itself,
+        // under the inventory's id (issue #155): an assembly-only input has no source rows, so
+        // the id is the inventory signature, whose parameter types render as FullName.
+        foreach (var (method, line, readLine) in new[]
+        {
+            ("Lib.Store.LoadAsync(System.String):System.Threading.Tasks.Task", 16, 18),
+            ("Lib.Store.Lines(System.String):System.Collections.Generic.IEnumerable`1", 22, 23)
+        })
         {
             var owner = Assert.Single(slice.CallGraph!.Nodes, node => node.Id.StartsWith(method, StringComparison.Ordinal));
             Assert.Equal((line, 5), (owner.LineNumber, owner.ColumnNumber));

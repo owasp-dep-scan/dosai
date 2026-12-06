@@ -255,8 +255,10 @@ public static class FrameworkIds
     /// <summary>e.g. op:svc:grpc:pkg/Greeter#/greet.Greeter/SayHello</summary>
     public static string Operation(string serviceId, string? httpMethod, string? path, string operationName)
     {
+        // An ANY endpoint is told apart by its path too: one action under two class routes, or
+        // an inherited action exposed by two controllers, must not share one operation id (M16).
         var discriminator = string.IsNullOrWhiteSpace(httpMethod) || string.Equals(httpMethod, "ANY", StringComparison.OrdinalIgnoreCase)
-            ? operationName
+            ? $"{operationName}:{path ?? operationName}"
             : $"{httpMethod.ToUpperInvariant()}:{path ?? operationName}";
         return $"op:{serviceId}#{discriminator}";
     }

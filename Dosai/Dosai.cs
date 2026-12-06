@@ -744,7 +744,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path)));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -877,9 +877,20 @@ public static partial class Dosai
     ///     carry these on a mixed tree, whose per-family bases the root set does not name), else
     ///     the generic missing-or-conflicting message.
     /// </summary>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics)
+    /// <param name="unresolvedCallCount">How many unresolved call rows the slice has.</param>
+    /// <param name="treeReferences">The root's framework reference set.</param>
+    /// <param name="sourceDiagnostics">The source pass's diagnostics.</param>
+    /// <param name="treeRestored">
+    ///     Whether every project of the tree has its restore output (issue #157): then restoring
+    ///     or building again binds none of the sites, and the generic message says what does
+    ///     leave a call unresolved instead of advising it.
+    /// </param>
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false)
     {
-        var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>();
+        var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
+        var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
+            ? " Some of them are written through an extern alias that no reference of their project carries (see the extern alias diagnostic)."
+            : string.Empty;
         return FrameworkReferences.Current.References.Count == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: Dosai resolved no framework metadata references (see the framework-reference diagnostic), so every framework call is unresolved regardless of the tree's restore state.")
             : treeReferences.Diagnostic is { } treeNote && treeNote.Contains("No reference pack", StringComparison.Ordinal)
@@ -888,7 +899,9 @@ public static partial class Dosai
                     ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the .NET Framework reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
                     : notes.Any(note => note.Contains(FrameworkReferences.NetStandardPackAbsentMarker, StringComparison.Ordinal))
                         ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: the netstandard reference assemblies are missing from the NuGet cache (see the framework-reference diagnostic); restoring the tree fetches them.")
-                        : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references. Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+                        : treeRestored
+                            ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites.{aliasNote} Every project's restore output was read, so restoring or building the tree again does not bind them: a call also stays unresolved when one of its arguments or its receiver does not bind, when it is late bound (dynamic), or when its target's assembly is not among the tree's references.")
+                            : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references.{aliasNote} Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
     }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
@@ -1219,7 +1232,8 @@ public static partial class Dosai
             or AnalysisEvidenceKind.SourceRoslynSummary
             or AnalysisEvidenceKind.SourceRoslynVirtualCandidate
             or AnalysisEvidenceKind.SourceRoslynDelegateTarget
-            or AnalysisEvidenceKind.SourceUnresolved;
+            or AnalysisEvidenceKind.SourceUnresolved
+            or AnalysisEvidenceKind.SourceCandidate;
 
         ForEachItem(methods, method =>
         {
@@ -1230,6 +1244,14 @@ public static partial class Dosai
         ForEachItem(dependencies, dependency => dependency.Purl = dependency.DeclaredPurl ?? resolver.Resolve(dependency.Assembly, dependency.Module, dependency.Name, dependency.Namespace, null, dependency.Path));
         ForEachItem(methodCalls, call =>
         {
+            // A candidate row without a member target (candidates in several assemblies, or a
+            // dynamic receiver) credits no package: choosing one would invent reachability.
+            if (call.EvidenceKind == AnalysisEvidenceKind.SourceCandidate && IsCandidateWithoutTarget(call.TargetId))
+            {
+                call.Purl = null;
+                return;
+            }
+
             // Unresolved call sites carry no assembly identity, so the first Resolve pass sees
             // only the bare call name. The namespace recovered from syntax (a qualified
             // receiver) is the one fact that still maps to a package, for a namespace the
@@ -1288,7 +1310,7 @@ public static partial class Dosai
 
         string? NodePurl(MethodNode node, string? location)
         {
-            if (IsTreeDeclaredNode(node))
+            if (IsTreeDeclaredNode(node) || IsCandidateWithoutTarget(node.Id))
             {
                 return null;
             }
@@ -1499,6 +1521,10 @@ public static partial class Dosai
         GraphAssembly.AssignEdgeIds(target.Edges, "e");
     }
 
+    /// <summary>The ids of call-graph nodes that stand for a call with no member target (issue #144): candidates in several assemblies, or a dynamic receiver.</summary>
+    internal static bool IsCandidateWithoutTarget(string? id) => id is not null
+        && (id.StartsWith("Candidates:", StringComparison.Ordinal) || id.StartsWith("Dynamic:", StringComparison.Ordinal));
+
     private static AnalysisEvidenceKind ResolveCallEvidenceKind(MethodCalls call)
     {
         if (call.EvidenceKind != AnalysisEvidenceKind.Unknown)
@@ -1519,6 +1545,7 @@ public static partial class Dosai
         {
             AnalysisEvidenceKind.SourceRoslynDirect => "roslyn-source",
             AnalysisEvidenceKind.SourceUnresolved => "roslyn-source-unresolved",
+            AnalysisEvidenceKind.SourceCandidate => "roslyn-source-candidate",
             AnalysisEvidenceKind.LanguageFrontend => "language-frontend",
             _ => "unknown"
         },
@@ -1526,6 +1553,7 @@ public static partial class Dosai
         {
             AnalysisEvidenceKind.SourceRoslynDirect => "Call edge discovered from source semantic operations.",
             AnalysisEvidenceKind.SourceUnresolved => "Call site discovered from syntax; the target assembly was not available to the compilation.",
+            AnalysisEvidenceKind.SourceCandidate => "Call site that did not bind cleanly; the target is one of the candidates Roslyn named for it.",
             AnalysisEvidenceKind.LanguageFrontend => "Call edge discovered from language frontend source scanning.",
             _ => "Call edge discovered without producer-specific evidence metadata."
         },
@@ -1810,7 +1838,9 @@ public static partial class Dosai
                 // Unresolved-target nodes keep the weakest evidence kind; summary evidence
                 // would claim binding that never happened and mask the degraded analysis.
                 var evidenceKind = node.IsExternal
-                    ? node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) ? AnalysisEvidenceKind.SourceUnresolved : AnalysisEvidenceKind.ExternalSummary
+                    ? node.Id.StartsWith("Unresolved:", StringComparison.Ordinal) ? AnalysisEvidenceKind.SourceUnresolved
+                    : IsCandidateWithoutTarget(node.Id) ? AnalysisEvidenceKind.SourceCandidate
+                    : AnalysisEvidenceKind.ExternalSummary
                     : AnalysisEvidenceKind.Unknown;
                 identity = MethodIdentityFactory.FromParts(node.Id, null, node.Id, node.Id, node.Assembly, node.Module, node.Namespace, node.ClassName, node.Name, 0, node.Purl, evidenceKind);
             }
@@ -2235,6 +2265,9 @@ public static partial class Dosai
         /// <summary>The identity to mark done: set once the first type is read.</summary>
         public string? Identity { get; set; }
 
+        /// <summary>Whether the assembly loaded but the read added no member.</summary>
+        public bool EmptyRead { get; set; }
+
         /// <summary>Simple names of the referenced assemblies the load could not find.</summary>
         public HashSet<string> MissingReferences { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -2279,6 +2312,9 @@ public static partial class Dosai
         var assemblyMethods = new List<Method>();
         var processedAssemblyIdentities = new HashSet<string>();
         var sharedFrameworkDirs = GetSharedFrameworkProbingPaths(path);
+        // The root the inventory paths are relative to (issue #155): the inspected directory,
+        // or a file's directory, spelled the way every other record spells a tree file.
+        var scanRoot = SourceDocumentPaths.Root(path);
         // The scanned directory itself (a file's own directory): never the parent of the scan
         // path, which for `--path .` or a bare relative name is empty and probed the current
         // directory (issue #111).
@@ -2351,6 +2387,11 @@ public static partial class Dosai
                     }
 
                     assemblyMethods.AddRange(attempt.Methods);
+                    if (attempt.EmptyRead)
+                    {
+                        diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{DescribeInspectedFile(assemblyFilePath)} loaded as assembly '{assemblyName.Name}' but gave the inventory no members; its types could not be read or it declares none."));
+                    }
+
                     if (attempt.Identity is not null)
                     {
                         processedAssemblyIdentities.Add(attempt.Identity);
@@ -2400,10 +2441,10 @@ public static partial class Dosai
 
         if (refusedReferenceAssemblies.Count > 0)
         {
-            var scanRoot = File.Exists(path) ? Path.GetDirectoryName(path) ?? string.Empty : path;
+            var refusedRoot = File.Exists(path) ? Path.GetDirectoryName(path) ?? string.Empty : path;
             var example = refusedReferenceAssemblies.Min(StringComparer.Ordinal)!;
             diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{refusedReferenceAssemblies.Count} reference assemblies (ReferenceAssemblyAttribute, such as {SourceDocumentPaths.RelativePath(scanRoot, example)}) were not loaded for inspection: they carry no implementation and the runtime refuses to load them, so their members are not in the assembly inventory."));
+                $"{refusedReferenceAssemblies.Count} reference assemblies (ReferenceAssemblyAttribute, such as {SourceDocumentPaths.RelativePath(refusedRoot, example)}) were not loaded for inspection: they carry no implementation and the runtime refuses to load them, so their members are not in the assembly inventory."));
         }
 
         return assemblyMethods;
@@ -2448,9 +2489,15 @@ public static partial class Dosai
         {
             var assemblyFilePath = read.FilePath;
             var fileName = Path.GetFileName(assemblyFilePath);
-            var assembly = loadContext.LoadFromAssemblyName(assemblyName);
+            var assembly = LoadInspectedAssembly(assemblyFilePath, Path.GetDirectoryName(assemblyFilePath) ?? string.Empty, assemblyName, loadContext);
             var methods = read.Methods;
             var warnings = read.Warnings;
+            // A member is inventoried when the loaded assembly declared it, not when its
+            // assembly name happens to match the file name (issue #155): a dll renamed after
+            // its build, or one whose name differs only in case, gave no members under the
+            // name comparison. Inherited members declared in another assembly still drop,
+            // which is what the comparison is for.
+            bool DeclaredInInspected(Module? module) => ReferenceEquals(module?.Assembly, assembly);
             Type[] types;
             try
             {
@@ -2487,7 +2534,7 @@ public static partial class Dosai
             {
                 foreach (var method in type.GetMethods())
                 {
-                    if ($"{method.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" != fileName) continue;
+                    if (!DeclaredInInspected(method.Module)) continue;
 
                     var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
                     var paramString = string.Join(",", parameters);
@@ -2519,11 +2566,42 @@ public static partial class Dosai
                     ));
                 }
                 read.Identity ??= assembly.FullName;
-                methods.AddRange(from ctor in type.GetConstructors() where $"{ctor.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
-                methods.AddRange(from prop in type.GetProperties() where $"{prop.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(prop, assemblyFilePath, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
-                methods.AddRange(from field in type.GetFields() where $"{field.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(field, assemblyFilePath, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
-                methods.AddRange(from evt in type.GetEvents() where $"{evt.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
+                methods.AddRange(from ctor in type.GetConstructors() where DeclaredInInspected(ctor.Module) let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
+                methods.AddRange(from prop in type.GetProperties() where DeclaredInInspected(prop.Module) select CreateMethodObjectFromMember(prop, assemblyFilePath, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
+                methods.AddRange(from field in type.GetFields() where DeclaredInInspected(field.Module) select CreateMethodObjectFromMember(field, assemblyFilePath, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
+                methods.AddRange(from evt in type.GetEvents() where DeclaredInInspected(evt.Module) select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
             }
+
+            if (methods.Count == 0)
+            {
+                read.EmptyRead = true;
+            }
+        }
+
+        /// <summary>
+        ///     Loads the inspected file. The by-name load stays when it names this file: it is
+        ///     the load the shared context answers from its cache when a neighbour already
+        ///     pulled the assembly in as a dependency (issue #76), and a second by-value copy
+        ///     of every dependency doubled the inspection's heap on large trees. A file
+        ///     renamed after its build, or one whose name differs from its assembly's only in
+        ///     case on a case-sensitive file system, is missed by the probe, so the inspected
+        ///     file itself is loaded instead (issue #155).
+        /// </summary>
+        Assembly LoadInspectedAssembly(string assemblyFilePath, string fileDirectory, AssemblyName assemblyName, InspectionAssemblyLoadContext loadContext)
+        {
+            if (ProbesThisFile(fileDirectory, assemblyFilePath, assemblyName) || ProbesThisFile(probeRoot, assemblyFilePath, assemblyName))
+            {
+                return loadContext.LoadFromAssemblyName(assemblyName);
+            }
+
+            return loadContext.LoadWithoutLockingFile(assemblyFilePath);
+        }
+
+        /// <summary>Whether the by-name probe's first hit in <paramref name="directory" /> is the inspected file itself.</summary>
+        bool ProbesThisFile(string directory, string assemblyFilePath, AssemblyName assemblyName)
+        {
+            var candidate = Path.Combine(directory, assemblyName.Name + Constants.AssemblyExtension);
+            return SafeFileRead.PathComparer.Equals(candidate, assemblyFilePath);
         }
 
         InspectionAssemblyLoadContext ContextFor(string directory)
@@ -2535,6 +2613,24 @@ public static partial class Dosai
             }
 
             return context;
+        }
+
+        // A diagnostic names an inspected file the way the records do, relative to the scan root.
+        string DescribeInspectedFile(string file)
+        {
+            if (scanRoot is null)
+            {
+                return file;
+            }
+
+            try
+            {
+                return SourceDocumentPaths.RelativePath(scanRoot, Path.GetFullPath(file));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return file;
+            }
         }
 
         // The runtime type loader reads one copy of an assembly, and a class library's own bin
@@ -2688,9 +2784,33 @@ public static partial class Dosai
             var baseType = typ?.BaseType?.Name;
             var implementedInterfaces = typ?.GetInterfaces().Select(i => i.Name).ToList() ?? [];
 
+            // A row read from an assembly names the file the way every other record names a tree
+            // file: relative to the scan root with forward slashes (issue #155). The full path
+            // travels beside it, out of the JSON, for the readers that match rows back to the
+            // inspected file. A file outside the root (none the enumeration produces) keeps the
+            // path it was found under.
+            var fullPath = filePath;
+            if (scanRoot is not null)
+            {
+                try
+                {
+                    fullPath = Path.GetFullPath(filePath);
+                    var relative = SourceDocumentPaths.RelativePath(scanRoot, fullPath);
+                    if (relative.Length > 0 && !relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+                    {
+                        filePath = relative;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    fullPath = filePath;
+                }
+            }
+
             return new Method
             {
                 Path = filePath,
+                FullPath = fullPath,
                 FileName = file,
                 Module = typ?.Module.ToString(),
                 Namespace = typ?.Namespace,
@@ -2955,7 +3075,7 @@ public static partial class Dosai
     ///     hostile input (an InvalidCastException on the dotnet/runtime tree); that is logged,
     ///     never fatal.
     /// </summary>
-    private static void LogDeclarationErrors(Compilation compilation, bool hasTrees)
+    private static void LogDeclarationErrors(Compilation compilation, bool hasTrees, Func<SyntaxTree, bool>? counts = null)
     {
         if (!hasTrees)
         {
@@ -2981,7 +3101,7 @@ public static partial class Dosai
             var serial = compilation.WithOptions(compilation.Options.WithConcurrentBuild(false));
             foreach (var diagnostic in serial.GetDeclarationDiagnostics())
             {
-                if (diagnostic.Severity == DiagnosticSeverity.Error)
+                if (diagnostic.Severity == DiagnosticSeverity.Error && (counts is null || diagnostic.Location.SourceTree is not { } errorTree || counts(errorTree)))
                 {
                     errors[diagnostic.Id] = errors.GetValueOrDefault(diagnostic.Id) + 1;
                     if (diagnostic.Location.SourceTree is { } tree)
@@ -3035,6 +3155,36 @@ public static partial class Dosai
     /// </summary>
     private const int MaxUnresolvedCalleeSegments = 64;
 
+    /// <summary>
+    ///     Issue #144's accounting: call sites that did not bind cleanly but named their
+    ///     candidates and were kept as <c>SourceCandidate</c> rows, and those that still give no
+    ///     row, each broken down by reason in ordinal order. Null when there were none.
+    /// </summary>
+    internal static string? UnboundCallDiagnostic(IReadOnlyDictionary<string, int> kept, IReadOnlyDictionary<string, int> dropped)
+    {
+        static string Breakdown(IReadOnlyDictionary<string, int> counts) => string.Join(", ", counts.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => string.Create(CultureInfo.InvariantCulture, $"{entry.Key} {entry.Value}")));
+        var keptTotal = kept.Values.Sum();
+        var droppedTotal = dropped.Values.Sum();
+        if (keptTotal == 0 && droppedTotal == 0)
+        {
+            return null;
+        }
+
+        var parts = new List<string>(3);
+        if (keptTotal > 0)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{keptTotal} call site(s) did not bind cleanly but Roslyn named their candidate targets; they are kept as SourceCandidate rows ({Breakdown(kept)})."));
+        }
+
+        if (droppedTotal > 0)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{droppedTotal} call site(s) that did not bind give no row ({Breakdown(dropped)}); an OnFailedInnerCall site is a call on the result of a call that did not bind, and that inner call carries the row."));
+        }
+
+        parts.Add("Methods named as candidates of such sites are left out of DeadCode.");
+        return string.Join(" ", parts);
+    }
+
     private sealed class SourceFileSymbols
     {
         public List<Method> Methods { get; } = [];
@@ -3052,6 +3202,9 @@ public static partial class Dosai
         public int DroppedUnresolvedSites { get; set; }
         public string? FirstKeptPackagePurl { get; set; }
         public int KeptPackageSites { get; set; }
+        public IReadOnlyDictionary<string, int>? KeptCandidateSites { get; set; }
+        public IReadOnlyDictionary<string, int>? DroppedUnboundSites { get; set; }
+        public IReadOnlyCollection<string>? CandidateMethodIds { get; set; }
     }
 
     private static Method CreateMethodFromSymbol(
@@ -3222,7 +3375,7 @@ public static partial class Dosai
             [
                 (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
                     frameworkReferences,
-                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References), null))
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null, familyPartition.OffersShared))
             ];
         }
         else
@@ -3232,13 +3385,13 @@ public static partial class Dosai
             {
                 var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
-                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References), plan)));
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan, familyPartition.OffersShared)));
             }
 
             purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
         }
 
-        CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family)
+        CompilationReferenceSet OfferTreeReferences(CompilationReferenceSet set, SourceFamilies.FamilyPlan? family, Func<string, bool> takesBuildOutput)
         {
             // A metadata copy of an assembly the tree builds from source (its own bin/ output, a
             // NuGet package of the same name) duplicates the source's types: extension calls into
@@ -3249,7 +3402,9 @@ public static partial class Dosai
             // project restores must not stand in for the netstandard2.0 build of a library.
             foreach (var offer in buildOutputOffers)
             {
-                if (family is not null && !familyPartition.Offers(family, offer))
+                // A DLL under the directory of a project with extern aliases (its lib/ folder,
+                // its build output) belongs to that project's own compilation (issue #157).
+                if (family is not null && !familyPartition.Offers(family, offer) || !takesBuildOutput(offer))
                 {
                     continue;
                 }
@@ -3418,6 +3573,25 @@ public static partial class Dosai
             }
         }
 
+        // A project whose references carry an extern alias compiles on its own (issue #157), against
+        // its family's base, the family's offers with its own directory's assemblies instead of
+        // other aliased projects', its aliases applied by assembly name, and the rest of the
+        // family as a compilation reference. A tree without aliases has no such plan.
+        var aliasReferenceSets = new List<(string? Family, CompilationReferenceSet Set)>();
+        AliasCompilations.Add(familyPartition, "Dosai.SourceAnalysis.CSharp", csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
+        {
+            var family = familyPartition.IsSingleFamily ? null : plan.Family;
+            var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
+            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), family, offer => familyPartition.OffersAliasPlan(plan, offer));
+            aliasReferenceSets.Add((family?.Moniker, set));
+            foreach (var setDiagnostic in set.Diagnostics().Where(setDiagnostic => !mergedDiagnostics.Contains(setDiagnostic, StringComparer.Ordinal)))
+            {
+                mergedDiagnostics.Add(setDiagnostic);
+            }
+
+            return set.References(plan.Project.ByAssemblyName);
+        }, mergedDiagnostics.Add);
+
         DebugLog.Count("csharp syntax trees", csharpCompilations.Sum(compilation => compilation.SyntaxTrees.Count()));
         var vbSources = sourcesToInspect
             .Where(source => Path.GetExtension(source).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
@@ -3514,6 +3688,15 @@ public static partial class Dosai
                 }
             }
         }
+        // An extern alias no reference carries is the build's CS0430 (issue #157): the calls
+        // through it cannot bind, and the note names the alias and its project.
+        if (ExternAliases.UnappliedDiagnostic(path, csharpTreesByPath.Values
+                .Where(tree => csharpHomeByPath.ContainsKey(tree.FilePath))
+                .Select(tree => ((SyntaxTree)tree, (Compilation)csharpHomeByPath[tree.FilePath]))) is { } unappliedAliases)
+        {
+            mergedDiagnostics.Add(unappliedAliases);
+        }
+
         var vbTreesByPath = new Dictionary<string, VisualBasicSyntaxTree>(StringComparer.Ordinal);
         foreach (var tree in vbCompilations.SelectMany(compilation => compilation.SyntaxTrees).OfType<VisualBasicSyntaxTree>())
         {
@@ -3549,7 +3732,7 @@ public static partial class Dosai
         // several families, issue #146) also look for implementers in those families: each
         // family's dispatch index knows only its own types.
         var dispatchSiblingsByPath = new Dictionary<string, DispatchResolver.SourceIndex[]>(SafeFileRead.PathComparer);
-        if (!familyPartition.IsSingleFamily)
+        if (!familyPartition.IsSingleFamily || familyPartition.AliasPlans.Count > 0)
         {
             var siblingLists = new Dictionary<string, List<DispatchResolver.SourceIndex>>(SafeFileRead.PathComparer);
             foreach (var compilation in csharpCompilations)
@@ -4344,7 +4527,9 @@ public static partial class Dosai
                         if (nsSymbol is not null)
                         {
                             var nsMembers = nsSymbol.GetNamespaceMembers();
-                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name));
+                            // Ordinal order: the symbol table's order differs between the runtimes a base
+                            // can come from (macOS and Linux disagreed).
+                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name).Order(StringComparer.Ordinal));
                             assembly = nsSymbol.ContainingAssembly?.ToDisplayString();
                             module = nsSymbol.ContainingModule?.ToDisplayString();
                             namespaceType = nsSymbol.ContainingNamespace?.ToDisplayString();
@@ -4430,7 +4615,9 @@ public static partial class Dosai
                         if (nsSymbol is not null)
                         {
                             var nsMembers = nsSymbol.GetNamespaceMembers();
-                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name));
+                            // Ordinal order: the symbol table's order differs between the runtimes a base
+                            // can come from (macOS and Linux disagreed).
+                            namespaceMembers.AddRange(nsMembers.Select(m => m.Name).Order(StringComparer.Ordinal));
                             assembly = nsSymbol.ContainingAssembly?.ToDisplayString();
                             module = nsSymbol.ContainingModule?.ToDisplayString();
                             namespaceType = nsSymbol.ContainingNamespace?.ToDisplayString();
@@ -4459,7 +4646,7 @@ public static partial class Dosai
                     => (csharpHomeByPath.TryGetValue(tree.FilePath, out var csharpHome) && !ReferenceEquals(csharpHome, compilation))
                        || (vbHomeByPath.TryGetValue(tree.FilePath, out var vbHome) && !ReferenceEquals(vbHome, compilation));
 
-                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], dispatchSiblingsByPath.TryGetValue(sourceFilePath, out var dispatchSiblings) ? dispatchSiblings : [], familyPartition.IsSingleFamily ? null : tree => IsBridgedInto(tree, model.Compilation), allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver);
+                var walker = new MethodCallOperationWalker(model, dispatchIndexes[model.Compilation], dispatchSiblingsByPath.TryGetValue(sourceFilePath, out var dispatchSiblings) ? dispatchSiblings : [], familyPartition.IsSingleFamily ? null : tree => IsBridgedInto(tree, model.Compilation), allMethodCalls, sourceFilePath, fileName, relativePath, renderCache, purlResolver, path);
                 var operationNodes = csRoot is not null
                     // A primary constructor's base-type arguments (`class D(int x) : B(x)`) are its
                     // constructor initializer.
@@ -4488,6 +4675,9 @@ public static partial class Dosai
                 symbols.DroppedUnresolvedSites = walker.DroppedUnresolvedSites;
                 symbols.FirstKeptPackagePurl = walker.FirstKeptPackagePurl;
                 symbols.KeptPackageSites = walker.KeptPackageSites;
+                symbols.KeptCandidateSites = walker.KeptCandidateSites;
+                symbols.DroppedUnboundSites = walker.DroppedUnboundSites;
+                symbols.CandidateMethodIds = walker.CandidateMethodIds;
             }
 
             return symbols;
@@ -4508,6 +4698,9 @@ public static partial class Dosai
         var keptPackageSites = 0;
         string? firstAbandonedDispatch = null;
         string? firstKeptPackagePurl = null;
+        var keptCandidateSites = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var droppedUnboundSites = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var unboundCallCandidates = new HashSet<string>(StringComparer.Ordinal);
         foreach (var fileResult in fileSymbols)
         {
             if (fileResult is null)
@@ -4528,6 +4721,17 @@ public static partial class Dosai
             droppedInitializerCalls += fileResult.DroppedInitializerCalls;
             firstKeptPackagePurl ??= fileResult.FirstKeptPackagePurl;
             keptPackageSites += fileResult.KeptPackageSites;
+            foreach (var (reason, count) in fileResult.KeptCandidateSites ?? new Dictionary<string, int>())
+            {
+                keptCandidateSites[reason] = keptCandidateSites.GetValueOrDefault(reason) + count;
+            }
+
+            foreach (var (reason, count) in fileResult.DroppedUnboundSites ?? new Dictionary<string, int>())
+            {
+                droppedUnboundSites[reason] = droppedUnboundSites.GetValueOrDefault(reason) + count;
+            }
+
+            unboundCallCandidates.UnionWith(fileResult.CandidateMethodIds ?? []);
             if (fileResult.DroppedUnresolvedSites > 0)
             {
                 filesAtUnresolvedCallCap++;
@@ -4537,6 +4741,11 @@ public static partial class Dosai
                     firstFilesAtUnresolvedCallCap.Add(capFile);
                 }
             }
+        }
+
+        if (UnboundCallDiagnostic(keptCandidateSites, droppedUnboundSites) is { } unboundDiagnostic)
+        {
+            mergedDiagnostics.Add(unboundDiagnostic);
         }
 
         if (droppedInitializerCalls > 0)
@@ -4577,7 +4786,10 @@ public static partial class Dosai
         {
             foreach (var compilation in csharpCompilations)
             {
-                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0);
+                // A tree another compilation analyzes (an aliased project's, issue #157) is
+                // counted there: in the family's compilation its aliases are not applied.
+                LogDeclarationErrors(compilation, compilation.SyntaxTrees.Count() > 0,
+                    tree => !csharpHomeByPath.TryGetValue(tree.FilePath, out var treeHome) || ReferenceEquals(treeHome, compilation));
             }
 
             foreach (var compilation in vbCompilations)
@@ -4696,6 +4908,7 @@ public static partial class Dosai
             Edges = callEdges,
             Nodes = methodNodes
         };
+        callGraph.UnboundCallCandidates.UnionWith(unboundCallCandidates);
         // Source-to-Assembly Mapping Logic
         var assemblyMemberLookup = new Dictionary<string, object>();
         var assemblyNameLookup = new Dictionary<string, List<Method>>(StringComparer.Ordinal);
@@ -4719,13 +4932,13 @@ public static partial class Dosai
         {
             AddMapping(method, "Method");
         }
-        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set))), new Frameworks.SourceCompilations
+        return (mergedMethods, mergedUsings, mergedMethodCalls, mergedProperties, mergedFields, mergedEvents, mergedConstructors, callGraph, sourceAssemblyMappings, sourceMode, TreeBoundAssemblyNames(familyReferenceSets.Select(family => (family.Plan.Moniker, family.Set)).Concat(aliasReferenceSets)), new Frameworks.SourceCompilations
         {
             CSharp = csharpCompilations.FirstOrDefault(),
             CSharpAll = csharpCompilations,
             VisualBasic = vbCompilations.FirstOrDefault(),
             VisualBasicAll = vbCompilations,
-            CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
+            CSharpHomeByPath = familyPartition.IsSingleFamily && familyPartition.AliasPlans.Count == 0 ? null : csharpHomeByPath
         }, mergedDiagnostics);
 
         // What the source compilations kept (issue #148), by name and version: a record whose
@@ -5010,7 +5223,7 @@ public static partial class Dosai
         return string.Empty;
     }
 
-    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver) : DataFlowAnalyzer.DepthBoundedOperationWalker
+    private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver, string rootPath) : DataFlowAnalyzer.DepthBoundedOperationWalker
     {
         // The bound is the Dosai-level MaxUnresolvedCallsPerFile (see there).
         private int capCountedSites;
@@ -5172,37 +5385,108 @@ public static partial class Dosai
 
         public override void VisitInvalid(IInvalidOperation operation)
         {
-            AddUnresolvedCall(operation);
+            AddUnboundCall(operation, lateBound: false);
             base.VisitInvalid(operation);
         }
 
-        /// <summary>
-        ///     A missing package assembly turns its call sites into <c>IInvalidOperation</c>, so
-        ///     <see cref="VisitInvocation" /> never fires and the call would silently vanish
-        ///     from the graph - the exact silent degradation that collapses package reachability
-        ///     to the dependency-only fallback on unbuilt trees. Record the site from syntax
-        ///     with the weakest evidence kind, so consumers can tell "called but unresolvable"
-        ///     from "not called at all". C# syntax only: the other frontends own their
-        ///     inventories, and <c>IInvalidOperation</c> also covers non-call syntax. The
-        ///     admission decision runs on syntax alone, before any semantic binding: a hostile
-        ///     file of call sites that never bind must pay the cap's cheap path, not a Roslyn
-        ///     binding per site.
-        /// </summary>
-        private void AddUnresolvedCall(IInvalidOperation operation)
+        /// <summary>A late-bound call (issue #144): <c>When((dynamic)@event)</c> dispatches at run time among the overloads Roslyn names.</summary>
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
         {
-            if (operation.Syntax is not (InvocationExpressionSyntax or ObjectCreationExpressionSyntax))
+            AddUnboundCall(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            AddUnboundCall(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        // Issue #144 accounting for this file: distinct call sites kept as SourceCandidate rows
+        // and sites that still give no row, by reason (roots overlap, so a site is counted once).
+        private readonly HashSet<(int Start, int End)> countedUnboundSites = [];
+        private readonly Dictionary<string, int> keptCandidateSites = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> droppedUnboundSites = new(StringComparer.Ordinal);
+        private readonly HashSet<string> candidateMethodIds = new(StringComparer.Ordinal);
+        private readonly HashSet<(string SiteKey, string CallerId, string TargetId)> recordedCandidateRows = [];
+        private string? callerProjectDirectory;
+        private bool callerProjectResolved;
+
+        /// <summary>Call sites of this file kept as <c>SourceCandidate</c> rows, by candidate reason.</summary>
+        public IReadOnlyDictionary<string, int> KeptCandidateSites => keptCandidateSites;
+
+        /// <summary>Call sites of this file that did not bind and give no row, by reason.</summary>
+        public IReadOnlyDictionary<string, int> DroppedUnboundSites => droppedUnboundSites;
+
+        /// <summary>
+        ///     Ids of the source methods named as a candidate by any call site of this file that
+        ///     did not bind cleanly, kept or dropped: DeadCode must not call them unreachable, as
+        ///     the call may well reach them.
+        /// </summary>
+        public IReadOnlyCollection<string> CandidateMethodIds => candidateMethodIds;
+
+        private void CountUnboundSite(Dictionary<string, int> counts, (int Start, int End) siteId, string reason)
+        {
+            if (countedUnboundSites.Add(siteId))
+            {
+                counts[reason] = counts.GetValueOrDefault(reason) + 1;
+            }
+        }
+
+        /// <summary>
+        ///     Among candidates that are all declared in source (two projects of one family that
+        ///     both declare <c>Tools.Helpers</c>), the ones in the caller's own project: the
+        ///     nearest project directory of each file, which is a pure function of the tree.
+        /// </summary>
+        private bool InCallerProject(IMethodSymbol candidate)
+        {
+            if (!callerProjectResolved)
+            {
+                callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(rootPath, sourceFilePath, ".csproj");
+                callerProjectResolved = true;
+            }
+
+            if (callerProjectDirectory is null)
+            {
+                return false;
+            }
+
+            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
+            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(rootPath, file, ".csproj") is { } candidateProject
+                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
+        }
+
+        /// <summary>
+        ///     A call site that bound to an invalid or late-bound operation. Roslyn's own symbol
+        ///     information for the site decides what it becomes (issue #144): named candidates give
+        ///     <c>SourceCandidate</c> rows, no symbol and no candidates mean the target itself is
+        ///     missing (<c>SourceUnresolved</c>, even when the receiver's type resolves, as for an
+        ///     extension method from a package that was not restored), and a call on the result of
+        ///     an inner call that failed is left to that inner call. C# syntax only: the other
+        ///     frontends own their inventories. The cap and the callee-size check run on syntax
+        ///     alone, before any semantic binding: a hostile file of call sites that never bind
+        ///     must pay the cap's cheap path, not a Roslyn binding per site.
+        /// </summary>
+        private void AddUnboundCall(IOperation operation, bool lateBound)
+        {
+            var syntax = operation.Syntax;
+            if (!UnboundCalls.IsCallShape(syntax))
             {
                 return;
             }
-            var calleeSyntax = operation.Syntax is InvocationExpressionSyntax invocation
-                ? (SyntaxNode)invocation.Expression
-                : ((ObjectCreationExpressionSyntax)operation.Syntax).Type;
+
+            SyntaxNode? calleeSyntax = syntax switch
+            {
+                InvocationExpressionSyntax invocation => invocation.Expression,
+                ObjectCreationExpressionSyntax created => created.Type,
+                _ => null
+            };
             // Cheapest checks first: a callee that is itself a long call chain has no name to
             // record, and a hostile file of such chains must not pay a line lookup, a rendering
             // or a semantic binding per site. FullSpan, not Span: a node's Span trims its trivia,
             // which walks down the first and last token paths, so on a deep chain every Span
             // costs the chain's depth.
-            if (calleeSyntax.FullSpan.Length > MaxUnresolvedCalleeTextLength && !HasMemberName(calleeSyntax))
+            if (calleeSyntax is not null && calleeSyntax.FullSpan.Length > MaxUnresolvedCalleeTextLength && !HasMemberName(calleeSyntax))
             {
                 return;
             }
@@ -5211,81 +5495,198 @@ public static partial class Dosai
             // two calls of one chain never share. The two starts used here before collapsed
             // every call of a chain into the chain's first site, and the cap stopped counting
             // past it.
-            var siteId = (operation.Syntax.FullSpan.Start, calleeSyntax.FullSpan.End);
+            var siteId = (syntax.FullSpan.Start, (calleeSyntax ?? syntax).FullSpan.End);
             var siteIsKnown = recordedSites.Contains(siteId);
-            var underCap = siteIsKnown || capCountedSites < MaxUnresolvedCallsPerFileSize;
-            (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution = default;
-            var overloadFailure = false;
-            if (underCap && !PassesUnresolvedSiteFilters(operation, out resolution, out overloadFailure))
+            if (!siteIsKnown && capCountedSites >= MaxUnresolvedCallsPerFileSize)
             {
-                // The filters run before the cap counts the site, so only sites that give rows
-                // use up the cap, as they always did.
+                AddPastCapUnresolvedCall(operation, calleeSyntax, lateBound);
                 return;
             }
-            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax));
+
+            var resolution = ResolveCallers(operation, UnboundCalls.CallerPosition(syntax));
+            if (resolution.Callers.Count == 0)
+            {
+                return;
+            }
+
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, InCallerProject);
+            foreach (var candidate in call.Candidates)
+            {
+                if (candidate.Locations.Any(location => location.IsInSource))
+                {
+                    candidateMethodIds.Add(renderCache.Signature(candidate));
+                }
+            }
+
+            switch (call.Kind)
+            {
+                case UnboundCallKind.Missing when calleeSyntax is not null:
+                    if (UnresolvedSite(syntax, calleeSyntax) is { } missing)
+                    {
+                        RecordSite(siteId, siteIsKnown);
+                        AddUnresolvedRows(missing, resolution.Callers, resolution.FromInitializer, overloadFailure: false, receiverResolves: ReceiverResolves(syntax));
+                    }
+
+                    return;
+                // On a mixed tree a library's file also compiles into the other families, where a
+                // signature that needs a package no restore output supplies (System.Memory beside a
+                // net48 caller) fails overload resolution against methods that do exist. That call
+                // stays the unresolved site it always was; a single-family tree never takes this arm.
+                case UnboundCallKind.Candidates when calleeSyntax is not null && IsOverloadFailureIntoBridgedSource(call):
+                    if (UnresolvedSite(syntax, calleeSyntax) is { } bridged)
+                    {
+                        RecordSite(siteId, siteIsKnown);
+                        AddUnresolvedRows(bridged, resolution.Callers, resolution.FromInitializer, overloadFailure: true, receiverResolves: true);
+                    }
+
+                    return;
+                case UnboundCallKind.Candidates or UnboundCallKind.DynamicReceiver:
+                    // A site that gives one row for a member that exists costs what a bound call
+                    // costs, so it does not use up the cap. A dynamic receiver's own node, and a
+                    // late-bound site that gives a row per candidate, count against it.
+                    RecordSite(siteId, siteIsKnown, countsAgainstCap: call.Kind == UnboundCallKind.DynamicReceiver || (call.IsLateBound && call.Narrowed.Count > 1));
+                    AddCandidateRows(operation, call, resolution.Callers, resolution.FromInitializer);
+                    CountUnboundSite(keptCandidateSites, siteId, call.Kind == UnboundCallKind.DynamicReceiver ? "DynamicReceiver" : call.Reason == CandidateReason.None ? "LateBound" : call.Reason.ToString());
+                    return;
+                default:
+                    CountUnboundSite(droppedUnboundSites, siteId, call.Kind switch
+                    {
+                        UnboundCallKind.OnFailedInnerCall => "OnFailedInnerCall",
+                        UnboundCallKind.Missing => "MissingWithoutName",
+                        _ => call.Reason.ToString()
+                    });
+                    return;
+            }
+        }
+
+        private void RecordSite((int Start, int End) siteId, bool siteIsKnown, bool countsAgainstCap = true)
+        {
+            if (!siteIsKnown && countsAgainstCap)
+            {
+                capCountedSites++;
+            }
+
+            recordedSites.Add(siteId);
+        }
+
+        private bool IsOverloadFailureIntoBridgedSource(UnboundCall call) =>
+            isBridgedTree is not null
+            && call.Reason == CandidateReason.OverloadResolutionFailure
+            && call.Candidates.All(candidate => candidate.Locations.Any(location => location.IsInSource))
+            // Only a candidate that another family's library brought into this compilation
+            // can fail for a signature the family's own references do not supply; a
+            // candidate in the family's own trees binds as it always did.
+            && call.Candidates.Any(candidate => candidate.Locations.Any(location => location.SourceTree is { } tree && isBridgedTree(tree)));
+
+        /// <summary>
+        ///     Past the cap, a site is kept only when its explicit namespace qualification resolves
+        ///     to a package the slice's resolver knows and its target is missing, the first per
+        ///     resolved purl per file: declaring packages is not free to an attacker, and the bound
+        ///     keeps the output linear in file size. The purl is resolved from syntax first, so a
+        ///     file of padding pays no semantic binding per site.
+        /// </summary>
+        private void AddPastCapUnresolvedCall(IOperation operation, SyntaxNode? calleeSyntax, bool lateBound)
+        {
+            var syntax = operation.Syntax;
+            if (calleeSyntax is null || UnresolvedSite(syntax, calleeSyntax) is not { } site)
+            {
+                var position = syntax.GetLocation().GetLineSpan().StartLinePosition;
+                droppedSiteKeys.Add(string.Create(CultureInfo.InvariantCulture, $"{position.Line}:{position.Character}:{syntax.RawKind}"));
+                return;
+            }
+
+            var purl = lateBound || site.Namespace is null
+                ? null
+                : purlResolver.Resolve(namespaceName: site.Namespace, location: sourceFilePath);
+            if (purl is null || keptPackagePurls.Contains(purl))
+            {
+                droppedSiteKeys.Add(site.Key);
+                return;
+            }
+
+            var resolution = ResolveCallers(operation, syntax.SpanStart);
+            if (resolution.Callers.Count == 0 || UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false).Kind != UnboundCallKind.Missing)
+            {
+                droppedSiteKeys.Add(site.Key);
+                return;
+            }
+
+            keptPackagePurls.Add(purl);
+            FirstKeptPackagePurl ??= purl;
+            recordedSites.Add((syntax.FullSpan.Start, calleeSyntax.FullSpan.End));
+            AddUnresolvedRows(site, resolution.Callers, resolution.FromInitializer, overloadFailure: false, receiverResolves: ReceiverResolves(syntax));
+        }
+
+        /// <summary>What an unresolved row records of its site, all from syntax.</summary>
+        private readonly record struct UnresolvedCallSite(
+            string CleanName,
+            string[] Segments,
+            bool IsCreation,
+            string? Namespace,
+            string? ClassName,
+            int Line,
+            int Column,
+            string Key,
+            List<string> ArgumentTexts);
+
+        private UnresolvedCallSite? UnresolvedSite(SyntaxNode syntax, SyntaxNode calleeSyntax)
+        {
+            var cleanName = CleanUnresolvedName(UnresolvedCalleeText(calleeSyntax), calleeSyntax);
             if (string.IsNullOrWhiteSpace(cleanName))
             {
-                return;
+                return null;
             }
-            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
-            var isCreation = operation.Syntax is ObjectCreationExpressionSyntax;
+
+            var location = syntax.GetLocation().GetLineSpan().StartLinePosition;
+            var isCreation = syntax is ObjectCreationExpressionSyntax;
             var segments = cleanName.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             // The type part of the name: everything for a constructor call, everything but
             // the method name for an invocation ("JsonConvert.SerializeObject" -> "JsonConvert").
             var typeSegments = isCreation ? segments : segments.Length > 1 ? segments[..^1] : segments;
+            var argumentTexts = syntax switch
+            {
+                InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList(),
+                ObjectCreationExpressionSyntax created => created.ArgumentList?.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList() ?? [],
+                _ => []
+            };
             // A namespace is recorded ONLY when the receiver's own qualification states it
             // ("Newtonsoft.Json.JsonConvert.SerializeObject"). Guessing from the file's using
             // directives fabricates reachability: an unresolvable type in a file that imports
             // exactly one package would promote that innocent package from dependency-only to
             // reachable, and ReachabilityKind is what downstream consumers trust. Unqualified
             // receivers keep a null namespace, a null purl, and the dependency-only fallback.
-            string? namespaceGuess = null;
-            var className = typeSegments.Length > 0 ? typeSegments[^1] : null;
-            if (typeSegments.Length >= 2 && IsNamespaceQualification(operation.Syntax, typeSegments[..^1]))
-            {
-                namespaceGuess = string.Join(".", typeSegments[..^1]);
-            }
+            var namespaceGuess = typeSegments.Length >= 2 && IsNamespaceQualification(syntax, typeSegments[..^1])
+                ? string.Join(".", typeSegments[..^1])
+                : null;
+            return new UnresolvedCallSite(cleanName, segments, isCreation, namespaceGuess, typeSegments.Length > 0 ? typeSegments[^1] : null,
+                location.Line, location.Character, $"{location.Line}:{location.Character}:{cleanName}", argumentTexts);
+        }
 
-            var siteKey = $"{location.Line}:{location.Character}:{cleanName}";
-            if (!underCap)
+        /// <summary>
+        ///     Records an unresolved site from syntax with the weakest evidence kind, so consumers
+        ///     can tell "called but unresolvable" from "not called at all".
+        /// </summary>
+        private void AddUnresolvedRows(UnresolvedCallSite site, IReadOnlyList<IMethodSymbol> callers, bool fromInitializer, bool overloadFailure, bool receiverResolves)
+        {
+            var description = (fromInitializer, overloadFailure, receiverResolves) switch
             {
-                // Past the cap, a site is kept only when its explicit namespace qualification
-                // resolves to a package the slice's resolver knows, the first per resolved purl
-                // per file: declaring packages is not free to an attacker, and the bound keeps
-                // the output linear in file size. The purl is resolved from syntax first, so a
-                // file of padding pays no semantic binding per site.
-                var purl = namespaceGuess is null
-                    ? null
-                    : purlResolver.Resolve(namespaceName: namespaceGuess, location: sourceFilePath);
-                if (purl is null || keptPackagePurls.Contains(purl) || !PassesUnresolvedSiteFilters(operation, out resolution, out overloadFailure))
-                {
-                    droppedSiteKeys.Add(siteKey);
-                    return;
-                }
-                keptPackagePurls.Add(purl);
-                FirstKeptPackagePurl ??= purl;
-            }
-            else if (!siteIsKnown)
-            {
-                capCountedSites++;
-            }
-            recordedSites.Add(siteId);
-            var callers = resolution.Callers ?? [];
-            var fromInitializer = resolution.FromInitializer;
-
-            var argumentTexts = operation.Syntax switch
-            {
-                InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList(),
-                ObjectCreationExpressionSyntax created => created.ArgumentList?.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList() ?? [],
-                _ => []
+                (_, true, _) => "Call site did not bind: no overload of the target accepts the argument types this family's compilation resolved, usually because a package the signature needs was not restored. Restoring the projects gives the call its target.",
+                (_, _, true) => "Call site did not bind: the receiver resolved, but the compilation has no member of this name that it can see (an extension method from a package that was not restored, a member a source generator adds, or an internal type or member of a referenced assembly).",
+                (true, _, _) => "Call site did not bind; the target assembly was not available to the compilation. The caller is the constructor the compiler generates from the member initializer.",
+                _ => "Call site did not bind; the target assembly was not available to the compilation."
             };
+            if (fromInitializer && receiverResolves && !overloadFailure)
+            {
+                description += " The caller is the constructor the compiler generates from the member initializer.";
+            }
+
             foreach (var callerSymbol in callers)
             {
                 var sourceId = renderCache.Signature(callerSymbol);
                 // A repeated visit of an admitted site records only the callers that have no
                 // row yet: roots overlap, and the same site is handed to the walker once per
                 // enclosing block.
-                if (!recordedSiteCallers.Add((siteKey, sourceId)))
+                if (!recordedSiteCallers.Add((site.Key, sourceId)))
                 {
                     continue;
                 }
@@ -5294,16 +5695,16 @@ public static partial class Dosai
                 {
                     Path = relativePath,
                     FileName = fileName,
-                    Namespace = namespaceGuess,
-                    ClassName = className,
-                    CalledMethod = isCreation ? className ?? cleanName : segments[^1],
-                    LineNumber = location.Line + 1,
-                    ColumnNumber = location.Character + 1,
-                    Arguments = argumentTexts,
-                    ArgumentExpressions = argumentTexts,
-                    CallType = isCreation ? CallType.ConstructorCall : CallType.MethodCall,
+                    Namespace = site.Namespace,
+                    ClassName = site.ClassName,
+                    CalledMethod = site.IsCreation ? site.ClassName ?? site.CleanName : site.Segments[^1],
+                    LineNumber = site.Line + 1,
+                    ColumnNumber = site.Column + 1,
+                    Arguments = site.ArgumentTexts,
+                    ArgumentExpressions = site.ArgumentTexts,
+                    CallType = site.IsCreation ? CallType.ConstructorCall : CallType.MethodCall,
                     SourceId = sourceId,
-                    TargetId = $"Unresolved:{cleanName}",
+                    TargetId = $"Unresolved:{site.CleanName}",
                     CallerMethod = renderCache.MemberName(callerSymbol),
                     CallerNamespace = renderCache.Display(callerSymbol.ContainingNamespace),
                     CallerClass = GetNamedContainingTypeName(callerSymbol),
@@ -5316,15 +5717,10 @@ public static partial class Dosai
                             Kind = AnalysisEvidenceKind.SourceUnresolved,
                             Source = "roslyn-source-unresolved",
                             Confidence = "Low",
-                            Description = (fromInitializer, overloadFailure) switch
-                            {
-                                (_, true) => "Call site did not bind: no overload of the target accepts the argument types this family's compilation resolved, usually because a package the signature needs was not restored. Restoring the projects gives the call its target.",
-                                (true, _) => "Call site did not bind; the target assembly was not available to the compilation. The caller is the constructor the compiler generates from the member initializer.",
-                                _ => "Call site did not bind; the target assembly was not available to the compilation."
-                            },
+                            Description = description,
                             FileName = fileName,
-                            LineNumber = location.Line + 1,
-                            ColumnNumber = location.Character + 1
+                            LineNumber = site.Line + 1,
+                            ColumnNumber = site.Column + 1
                         }
                     ]
                 });
@@ -5332,51 +5728,114 @@ public static partial class Dosai
         }
 
         /// <summary>
-        ///     The walker's per-site filters, in their historical order: the site has a caller,
-        ///     and its target itself is missing. An invocation into an available method can
-        ///     still bind to <c>IInvalidOperation</c> when an argument carries a poisoned (error)
-        ///     type and overload resolution fails - GetSymbolInfo then returns real candidates,
-        ///     and emitting an unresolved edge for it would blame a reference that exists.
+        ///     Rows for a call whose candidates Roslyn named (issue #144). A call that did not bind
+        ///     targets the first candidate its bound arguments admit, in ordinal signature order
+        ///     (the overload is a guess when several remain, and the confidence says so); a
+        ///     late-bound call targets every admitted candidate, as the run time picks among them;
+        ///     candidates in more than one assembly, or a <c>dynamic</c> receiver, give one row with
+        ///     no member target and no package (<c>Candidates:&lt;name&gt;</c>,
+        ///     <c>Dynamic:&lt;name&gt;</c>), because choosing one would credit a package the call
+        ///     may never reach.
         /// </summary>
-        private bool PassesUnresolvedSiteFilters(IInvalidOperation operation, out (IReadOnlyList<IMethodSymbol> Callers, bool FromInitializer) resolution, out bool overloadFailure)
+        private void AddCandidateRows(IOperation operation, UnboundCall call, IReadOnlyList<IMethodSymbol> callers, bool fromInitializer)
         {
-            resolution = ResolveCallers(operation, operation.Syntax.SpanStart);
-            overloadFailure = false;
-            if (resolution.Callers.Count == 0)
+            var syntax = operation.Syntax;
+            var location = syntax.GetLocation().GetLineSpan().StartLinePosition;
+            var argumentExpressions = call.Arguments.Select(argument => SafeSyntaxText.Text(argument.Expression)).ToList();
+            var isCreation = syntax is not InvocationExpressionSyntax;
+            IReadOnlyList<IMethodSymbol?> targets = call.Kind == UnboundCallKind.DynamicReceiver || call.Target is null
+                ? new IMethodSymbol?[] { null }
+                : call.IsLateBound ? call.Narrowed.Take(MaxLateBoundTargets).ToList<IMethodSymbol?>() : new IMethodSymbol?[] { call.Target };
+            var reason = call.Kind == UnboundCallKind.DynamicReceiver ? "late-bound on a dynamic receiver" : call.Reason == CandidateReason.None ? "LateBound" : call.Reason.ToString();
+            var confidence = targets[0] is null || (!call.IsLateBound && call.Narrowed.Count > 1) ? "Low" : "Medium";
+            var description = call.Kind == UnboundCallKind.DynamicReceiver
+                ? "Late-bound call on a dynamic receiver: the member is looked up at run time, so the row names it without a target."
+                : call.Target is null
+                    ? $"Call site did not bind ({reason}); its {Count(call.Narrowed.Count)} candidate(s) live in more than one assembly, so the row credits no member and no package."
+                    : call.IsLateBound
+                        ? $"Late-bound call; the run time picks among the {Count(call.Narrowed.Count)} candidate(s) Roslyn names for it, and this is one of them."
+                        : call.Narrowed.Count > 1
+                            ? $"Call site did not bind ({reason}); the target is the first, in ordinal signature order, of the {Count(call.Narrowed.Count)} candidate(s) its bound arguments admit."
+                            : $"Call site did not bind ({reason}); the target is the only candidate its bound arguments admit.";
+            if (fromInitializer)
             {
-                return false;
+                description += " The caller is the constructor the compiler generates from the member initializer.";
             }
 
-            if (IsMissingTarget(operation.Syntax))
+            foreach (var target in targets)
             {
-                return true;
+                var targetId = target is null
+                    ? (call.Kind == UnboundCallKind.DynamicReceiver ? "Dynamic:" : "Candidates:") + call.MemberName
+                    : renderCache.Signature(target);
+                if (string.IsNullOrWhiteSpace(targetId))
+                {
+                    continue;
+                }
+
+                var parameters = target is null ? null : UnboundCalls.ParametersFor(target, call.Arguments);
+                var argumentList = parameters is null
+                    ? argumentExpressions
+                    : parameters.Select(parameter => parameter is null ? string.Empty : renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
+                var isInMetadata = target?.Locations.Any(locationInfo => locationInfo.IsInMetadata) == true;
+                var isInSource = target?.Locations.Any(locationInfo => locationInfo.IsInSource) == true;
+                var isInternal = target is not null && (isInSource || SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, model.Compilation.Assembly)) && !isInMetadata;
+                var calledMethod = target is null
+                    ? call.MemberName
+                    : target.MethodKind == MethodKind.Constructor
+                        ? target.ContainingType?.Name ?? target.Name
+                        : IsNestedFunction(target) ? renderCache.MemberName(target) : renderCache.NormalizedErrorMessage(target);
+                var siteKey = string.Create(CultureInfo.InvariantCulture, $"{location.Line}:{location.Character}:{syntax.FullSpan.End}");
+                foreach (var callerSymbol in callers)
+                {
+                    var sourceId = renderCache.Signature(callerSymbol);
+                    if (string.IsNullOrWhiteSpace(sourceId) || !recordedCandidateRows.Add((siteKey, sourceId, targetId)))
+                    {
+                        continue;
+                    }
+
+                    methodCalls.Add(new MethodCalls
+                    {
+                        Path = relativePath,
+                        FileName = fileName,
+                        Assembly = target is null ? null : renderCache.Display(target.ContainingAssembly),
+                        Module = target is null ? null : renderCache.Display(target.ContainingModule),
+                        Namespace = target is null ? null : renderCache.Display(target.ContainingNamespace),
+                        ClassName = target is null ? null : GetNamedContainingTypeName(target),
+                        CalledMethod = calledMethod,
+                        LineNumber = location.Line + 1,
+                        ColumnNumber = location.Character + 1,
+                        Arguments = argumentList,
+                        ArgumentExpressions = argumentExpressions,
+                        CallType = isCreation ? CallType.ConstructorCall : CallType.MethodCall,
+                        SourceId = sourceId,
+                        TargetId = targetId,
+                        CallerMethod = renderCache.MemberName(callerSymbol),
+                        CallerNamespace = renderCache.Display(callerSymbol.ContainingNamespace),
+                        CallerClass = GetNamedContainingTypeName(callerSymbol),
+                        IsInternal = isInternal,
+                        EvidenceKind = AnalysisEvidenceKind.SourceCandidate,
+                        Evidence =
+                        [
+                            new AnalysisEvidence
+                            {
+                                Kind = AnalysisEvidenceKind.SourceCandidate,
+                                Source = "roslyn-source-candidate",
+                                Confidence = confidence,
+                                Description = description,
+                                FileName = fileName,
+                                LineNumber = location.Line + 1,
+                                ColumnNumber = location.Character + 1
+                            }
+                        ]
+                    });
+                }
             }
 
-            // On a mixed tree a library's file also compiles into the other families, where a
-            // signature that needs a package no restore output supplies (System.Memory beside a
-            // net48 caller) fails overload resolution against methods that do exist. The call
-            // stays on the graph as an unresolved site instead of vanishing; a single-family
-            // tree keeps the rule above.
-            overloadFailure = isBridgedTree is not null && IsOverloadFailureIntoSource(operation.Syntax);
-            return overloadFailure;
+            static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
         }
 
-        private bool IsOverloadFailureIntoSource(Microsoft.CodeAnalysis.SyntaxNode syntax)
-        {
-            var info = syntax switch
-            {
-                InvocationExpressionSyntax invocation => model.GetSymbolInfo(invocation),
-                ObjectCreationExpressionSyntax created => model.GetSymbolInfo(created),
-                _ => default
-            };
-            return info.CandidateReason == CandidateReason.OverloadResolutionFailure
-                && info.CandidateSymbols.Length > 0
-                && info.CandidateSymbols.All(candidate => candidate.Locations.Any(location => location.IsInSource))
-                // Only a candidate that another family's library brought into this compilation
-                // can fail for a signature the family's own references do not supply; a
-                // candidate in the family's own trees binds as it always did.
-                && info.CandidateSymbols.Any(candidate => candidate.Locations.Any(location => location.SourceTree is { } tree && isBridgedTree!(tree)));
-        }
+        /// <summary>The most targets one late-bound call site gives rows for; a member group larger than this is cut in ordinal order.</summary>
+        private const int MaxLateBoundTargets = 64;
 
         /// <summary>
         ///     Whether a member name can be walked out of the callee at all: the top node is one
@@ -5462,15 +5921,46 @@ public static partial class Dosai
             return string.Join(".", segments);
         }
 
-        private static string CleanUnresolvedName(string name)
+        private static string CleanUnresolvedName(string name, SyntaxNode site)
         {
+            // An alias qualifier that names a root namespace goes: `global::` and an extern
+            // alias's `Time::` (issue #157), so the namespace that follows is what resolves a
+            // package. A using alias's qualifier (`pbr::` for `using pbr = ...Reflection;`)
+            // stands for a namespace of its own and stays.
             var cleaned = name.Replace("global::", string.Empty, StringComparison.Ordinal).Trim();
+            var qualifier = cleaned.IndexOf("::", StringComparison.Ordinal);
+            if (qualifier > 0 && cleaned.AsSpan(0, qualifier).IndexOfAny(" .<(") < 0 &&
+                IsExternAliasInScope(site, cleaned[..qualifier]))
+            {
+                cleaned = cleaned[(qualifier + 2)..].Trim();
+            }
             var genericIndex = cleaned.IndexOf('<');
             if (genericIndex >= 0)
             {
                 cleaned = cleaned[..genericIndex].Trim();
             }
             return cleaned;
+        }
+
+        private static bool IsExternAliasInScope(SyntaxNode site, string alias)
+        {
+            foreach (var ancestor in site.Ancestors())
+            {
+                var externs = ancestor switch
+                {
+                    CompilationUnitSyntax unit => unit.Externs,
+                    BaseNamespaceDeclarationSyntax declaration => declaration.Externs,
+                    _ => default
+                };
+                foreach (var directive in externs)
+                {
+                    if (string.Equals(directive.Identifier.ValueText, alias, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -5516,41 +6006,38 @@ public static partial class Dosai
         };
 
         /// <summary>
-        ///     True when the call's TARGET (the receiver it is made on, or the type being
-        ///     created) resolved to nothing. An <c>IInvalidOperation</c> at a call site has two
-        ///     very different causes: a missing reference makes the receiver/type an error
-        ///     symbol (worth reporting), while a resolved receiver reached with a poisoned
-        ///     argument or an inexpressible overload fails resolution downstream - a symptom of
-        ///     some OTHER missing reference, and blaming it here would flag APIs that exist.
-        ///     The receiver is therefore the decisive signal: a valid receiver type, or a
-        ///     namespace receiver that resolves (the <c>Path</c> in <c>Path.GetFileName</c>),
-        ///     means the call is not an unresolved-target site.
+        ///     Whether the call's receiver (or the created type) resolved, which decides how an
+        ///     unresolved row explains itself: when it did, the member is what the compilation
+        ///     lacks, not the receiver's assembly. A namespace or type receiver (the <c>Path</c> in
+        ///     <c>Path.GetFileName</c>) has no type and resolves through its symbol.
         /// </summary>
-        private bool IsMissingTarget(Microsoft.CodeAnalysis.SyntaxNode syntax)
+        private bool ReceiverResolves(SyntaxNode syntax)
         {
             if (syntax is ObjectCreationExpressionSyntax created)
             {
-                return IsErrorSymbol(model.GetSymbolInfo(created.Type).Symbol);
+                return !IsErrorSymbol(model.GetSymbolInfo(created.Type).Symbol);
             }
-            if (syntax is not InvocationExpressionSyntax invocation)
+
+            if (syntax is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax memberAccess })
             {
                 return false;
             }
-            if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+
+            // An internal type of a referenced assembly is found but inaccessible: the assembly
+            // is there, so the call is not blamed on a missing one.
+            var receiverInfo = model.GetSymbolInfo(memberAccess.Expression);
+            if (receiverInfo.CandidateReason == CandidateReason.Inaccessible && receiverInfo.CandidateSymbols.Any(candidate => candidate is INamedTypeSymbol))
             {
-                // A bare identifier is a method group with no receiver to vouch for it: with
-                // no symbol and no candidates, no method of that name was found anywhere.
-                var identifierInfo = model.GetSymbolInfo(invocation.Expression);
-                return identifierInfo.Symbol is null && identifierInfo.CandidateSymbols.Length == 0;
+                return true;
             }
-            var receiver = memberAccess.Expression;
-            var receiverType = model.GetTypeInfo(receiver).Type;
+
+            var receiverType = model.GetTypeInfo(memberAccess.Expression).Type;
             if (receiverType is not null)
             {
-                return receiverType.TypeKind == TypeKind.Error || receiverType.Kind == SymbolKind.ErrorType;
+                return receiverType.TypeKind != TypeKind.Error && receiverType.Kind != SymbolKind.ErrorType;
             }
-            // Namespace receivers have no type; resolve the symbol instead (Path, System.Console).
-            return IsErrorSymbol(model.GetSymbolInfo(receiver).Symbol);
+
+            return !IsErrorSymbol(receiverInfo.Symbol);
         }
 
         private static bool IsErrorSymbol(ISymbol? symbol) => symbol is null || symbol.Kind == SymbolKind.ErrorType;
@@ -6064,10 +6551,13 @@ public static partial class Dosai
                     skippedBuildOutput++;
                     continue;
                 }
-                if (PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
-                    (sourceExtensions.Contains(extension) && PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "bin")) ||
-                    PathSegments.IsUnderNodeModules(path, inputFile) ||
-                    inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
+                // Source files follow the rule dataflows and crypto apply; assemblies are read
+                // from bin/ and skipped only in obj/, node_modules/ or by a generated name.
+                if (sourceExtensions.Contains(extension)
+                        ? PathSegments.IsBuildOutputOrGeneratedSource(path, inputFile)
+                        : PathSegments.HasDirectorySegmentBelowRoot(path, inputFile, "obj") ||
+                          PathSegments.IsUnderNodeModules(path, inputFile) ||
+                          inputFile.EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
                 {
                     skippedBuildOutput++;
                     continue;

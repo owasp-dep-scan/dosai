@@ -300,7 +300,8 @@ public class RouteTemplateResolverTests
     public void ExpandConventional_ReplacesControllerAndAction()
     {
         var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}/{id?}", "Orders", "List");
-        Assert.Equal("/Orders/List", resolved.Path);
+        // Parameter segments stay verbatim, the shape ASP.NET serves (issue #143's ground truth).
+        Assert.Equal("/Orders/List/{id?}", resolved.Path);
         var parameter = Assert.Single(resolved.Parameters);
         Assert.Equal("id", parameter.Name);
         Assert.True(parameter.Optional);
@@ -331,7 +332,7 @@ public class RouteTemplateResolverTests
     public void ExpandConventional_ConstraintsOnControllerSegmentAreIgnored()
     {
         var resolved = RouteTemplateResolver.ExpandConventional("{controller:alpha}/{id:int}", "Orders", "List");
-        Assert.Equal("/Orders/{id}", resolved.Path);
+        Assert.Equal("/Orders/{id:int}", resolved.Path);
     }
 
     [Fact]

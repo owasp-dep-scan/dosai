@@ -110,7 +110,9 @@ public sealed class ReferenceAssemblyInspectionTests
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        Assert.Contains(slice.Methods!, method => method.Path == consumer && method.Name == "Count");
+        // The row's Path is the root-relative form every record gives (issue #155); the file
+        // sits directly under the fixture root.
+        Assert.Contains(slice.Methods!, method => method.Path == "pack1/RefPackConsumer.dll" && method.FileName == "RefPackConsumer.dll" && method.Name == "Count");
         Assert.DoesNotContain(slice.Methods!, method => method.FileName is "RefPackCore.dll" or "RefPackExtras.dll");
         var diagnostic = Assert.Single(slice.Diagnostics!, entry => entry.Contains("reference assemblies (ReferenceAssemblyAttribute", StringComparison.Ordinal));
         Assert.StartsWith("6 reference assemblies", diagnostic, StringComparison.Ordinal);

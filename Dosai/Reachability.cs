@@ -704,9 +704,13 @@ public static class ReachabilityAnalyzer
         var truncated = false;
         foreach (var node in callGraph.Nodes.OrderBy(node => node.Id, StringComparer.Ordinal))
         {
+            // A candidate of a call that did not bind cleanly (issue #144) may be what the call
+            // reaches, so it is unknown rather than unreachable, like a node the budget left
+            // unvisited.
             if (!factsByNodeId.TryGetValue(node.Id, out var facts) ||
                 facts.Reachable ||
                 facts.KeepAlive ||
+                callGraph.UnboundCallCandidates.Contains(node.Id) ||
                 node.IsExternal ||
                 node.Kind is not ("Method" or "Constructor") ||
                 !IsSourceLocation(node.FileName) ||

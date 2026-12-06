@@ -32,7 +32,11 @@ internal static class AssemblyEndpointAnalyzer
     };
 
     /// <summary>One endpoint's handler: its assembly, metadata token, and the call-graph / data-flow id.</summary>
-    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route);
+    /// <param name="ExposingAssemblyPath">
+    ///     The assembly that exposes the route: the controller's file for an action (an inherited
+    ///     action's method may live in a package), the registering assembly for a minimal API.
+    /// </param>
+    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route, string ExposingAssemblyPath);
 
     internal sealed record Result(List<ApiEndpoint> Endpoints, List<EntryPoint> EntryPoints, List<Handler> Handlers)
     {
@@ -65,78 +69,163 @@ internal static class AssemblyEndpointAnalyzer
         var root = SourceDocumentPaths.Root(path);
         files = files.Where(file => root is null || !TreeFrameworks.IsBuiltFromSource(root, file)).ToList();
 
-        // Conventional route templates first: the program that registers them is usually not the
-        // assembly that declares the controllers.
-        var templates = new List<string>();
-        foreach (var file in files)
+        // Every file opens once and stays open for the whole pass: the controller pass follows
+        // base types across assemblies (issue #142's M2), so one reader per file is shared.
+        var (readers, assemblyPaths, relativePaths, fileNames) = OpenSet(files, root, diagnostics.Add);
+        foreach (var peReader in readers)
         {
-            try
-            {
-                using var stream = SafeFileRead.OpenRead(file);
-                using var peReader = new PEReader(stream);
-                if (peReader.HasMetadata)
-                {
-                    result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader);
-                    templates.AddRange(ConventionalTemplates(peReader).Where(template => !templates.Contains(template, StringComparer.Ordinal)));
-                }
-            }
-            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                // Reported by the endpoint pass below.
-            }
+            result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader);
         }
 
-        foreach (var file in files)
+        try
         {
-            try
+            var scan = BuildScanContext(readers, assemblyPaths, relativePaths, fileNames);
+            for (var index = 0; index < readers.Count; index++)
             {
-                using var stream = SafeFileRead.OpenRead(file);
-                using var peReader = new PEReader(stream);
-                if (!peReader.HasMetadata)
-                {
-                    continue;
-                }
-
-                AnalyzeAssembly(path, file, peReader, knownMethods, result, templates);
+                AnalyzeAssembly(scan, index, knownMethods, result);
             }
-            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        }
+        finally
+        {
+            foreach (var peReader in readers)
             {
-                diagnostics.Add($"Could not read endpoints from {file}: {ex.Message}");
+                peReader.Dispose();
             }
         }
 
         return result;
     }
 
-    /// <summary>The handlers of one opened assembly (the IL data-flow pass seeds their parameters).</summary>
-    internal static List<Handler> Handlers(string basePath, string assemblyPath, PEReader peReader)
+    /// <summary>
+    ///     The handlers of the whole set: the IL data-flow pass seeds their parameters, and a
+    ///     controller's actions may be declared by a base of another file, so the handler list
+    ///     needs the same cross-assembly view the endpoint pass has.
+    /// </summary>
+    internal static List<Handler> Handlers(string basePath, IEnumerable<string> assemblyPaths)
     {
-        var result = new Result([], [], []);
         var root = SourceDocumentPaths.Root(basePath);
-        if (root is not null && TreeFrameworks.IsBuiltFromSource(root, assemblyPath))
-        {
-            return [];
-        }
-
+        var files = assemblyPaths.Where(file => root is null || !TreeFrameworks.IsBuiltFromSource(root, file)).ToList();
+        // One unreadable file skips itself; the handler list must survive a locked or truncated neighbour.
+        var (readers, paths, relative, names) = OpenSet(files, root, _ => { });
         try
         {
-            AnalyzeAssembly(basePath, assemblyPath, peReader, null, result, ConventionalTemplates(peReader));
+            var result = new Result([], [], []);
+            var scan = BuildScanContext(readers, paths, relative, names);
+            for (var index = 0; index < readers.Count; index++)
+            {
+                AnalyzeAssembly(scan, index, null, result);
+            }
+
+            return result.Handlers;
         }
         catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
         {
             return [];
         }
-
-        return result.Handlers;
+        finally
+        {
+            foreach (var peReader in readers)
+            {
+                peReader.Dispose();
+            }
+        }
     }
 
-    private static void AnalyzeAssembly(string basePath, string assemblyPath, PEReader peReader, IReadOnlyList<Method>? knownMethods, Result result, IReadOnlyList<string> conventionalTemplates)
+    /// <summary>
+    ///     Opens every file of the set that carries metadata, skipping (and reporting) one that
+    ///     cannot be read. Each reader owns its stream and closes it when disposed.
+    /// </summary>
+    private static (List<PEReader> Readers, List<string> Paths, List<string> RelativePaths, List<string> FileNames) OpenSet(IEnumerable<string> files, string? root, Action<string> report)
     {
-        var reader = peReader.GetMetadataReader();
-        var fileName = Path.GetFileName(assemblyPath);
-        var relativePath = SourceDocumentPaths.Root(basePath) is { } root ? SourceDocumentPaths.RelativePath(root, assemblyPath) : fileName;
-        var assemblyName = reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : Path.GetFileNameWithoutExtension(assemblyPath);
-        if (assemblyName.StartsWith("System.", StringComparison.Ordinal) || assemblyName.StartsWith("Microsoft.", StringComparison.Ordinal) || assemblyName is "System" or "mscorlib" or "netstandard")
+        var opened = (Readers: new List<PEReader>(), Paths: new List<string>(), RelativePaths: new List<string>(), FileNames: new List<string>());
+        foreach (var file in files)
+        {
+            PEReader? peReader = null;
+            try
+            {
+                peReader = new PEReader(SafeFileRead.OpenRead(file));
+                if (!peReader.HasMetadata)
+                {
+                    peReader.Dispose();
+                    continue;
+                }
+
+                opened.Readers.Add(peReader);
+                opened.Paths.Add(file);
+                opened.FileNames.Add(Path.GetFileName(file));
+                opened.RelativePaths.Add(root is { } ? SourceDocumentPaths.RelativePath(root, file) : Path.GetFileName(file));
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                if (peReader is { } && !opened.Readers.Contains(peReader))
+                {
+                    peReader.Dispose();
+                }
+
+                report($"Could not read endpoints from {file}: {ex.Message}");
+            }
+        }
+
+        return opened;
+    }
+
+    /// <summary>Framework assemblies declare no application endpoints and are not followed.</summary>
+    private static bool IsFrameworkAssembly(MetadataReader reader, string assemblyPath)
+    {
+        var name = reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : Path.GetFileNameWithoutExtension(assemblyPath);
+        return name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith("Microsoft.", StringComparison.Ordinal) || name is "System" or "mscorlib" or "netstandard";
+    }
+
+    /// <summary>Builds the shared scan context: conventional registrations, the host flag, and the name-keyed type index.</summary>
+    private static IlScanContext BuildScanContext(IReadOnlyList<PEReader> readers, IReadOnlyList<string> assemblyPaths, IReadOnlyList<string> relativePaths, IReadOnlyList<string> fileNames)
+    {
+        var templates = new List<IlConventionalTemplate>();
+        var typesByName = new Dictionary<string, (int File, TypeDefinitionHandle Type)>(StringComparer.Ordinal);
+        var metadataReaders = readers.Select(peReader => peReader.GetMetadataReader()).ToList();
+        for (var index = 0; index < metadataReaders.Count; index++)
+        {
+            var reader = metadataReaders[index];
+            if (IsFrameworkAssembly(reader, assemblyPaths[index]))
+            {
+                continue;
+            }
+
+            foreach (var template in ConventionalTemplatesWithDefaults(readers[index]))
+            {
+                if (!templates.Any(existing => existing.Template.Equals(template.Template, StringComparison.Ordinal)))
+                {
+                    templates.Add(template);
+                }
+            }
+
+            foreach (var typeHandle in reader.TypeDefinitions)
+            {
+                var full = FullTypeName(reader, typeHandle);
+                if (!typesByName.ContainsKey(full))
+                {
+                    typesByName[full] = (index, typeHandle);
+                }
+            }
+        }
+
+        return new IlScanContext
+        {
+            Templates = templates,
+            HostPresent = AnyHostAssembly(readers),
+            TypesByName = typesByName,
+            PeReaders = readers,
+            Readers = metadataReaders,
+            AssemblyPaths = assemblyPaths,
+            RelativePaths = relativePaths,
+            FileNames = fileNames
+        };
+    }
+
+    private static void AnalyzeAssembly(IlScanContext scan, int file, IReadOnlyList<Method>? knownMethods, Result result)
+    {
+        var peReader = scan.PeReaders[file];
+        var reader = scan.Readers[file];
+        if (IsFrameworkAssembly(reader, scan.AssemblyPaths[file]))
         {
             return;
         }
@@ -144,25 +233,31 @@ internal static class AssemblyEndpointAnalyzer
         foreach (var typeHandle in reader.TypeDefinitions)
         {
             var type = reader.GetTypeDefinition(typeHandle);
-            if (IsController(reader, type))
+            if (IsIlController(scan, file, typeHandle, type))
             {
-                AnalyzeController(reader, typeHandle, type, assemblyPath, fileName, relativePath, knownMethods, result, conventionalTemplates);
+                AnalyzeIlController(scan, file, typeHandle, knownMethods, result);
             }
         }
 
-        AnalyzeCompiledRazorPages(reader, assemblyPath, fileName, relativePath, knownMethods, result);
+        AnalyzeCompiledRazorPages(reader, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result);
 
         foreach (var methodHandle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(methodHandle);
             if (method.RelativeVirtualAddress != 0)
             {
-                AnalyzeMapCalls(reader, peReader, methodHandle, method, assemblyPath, fileName, relativePath, knownMethods, result);
+                AnalyzeMapCalls(reader, peReader, methodHandle, method, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result);
             }
         }
     }
 
-    private static bool IsController(MetadataReader reader, TypeDefinition type)
+    /// <summary>
+    ///     A concrete controller as DefaultControllerTypeProvider sees it: public, non-abstract,
+    ///     non-generic, named *Controller or deriving from ControllerBase/Controller or carrying a
+    ///     [Controller] on its own chain, with a [NonController] anywhere on the chain winning
+    ///     (issue #142's M11, M14).
+    /// </summary>
+    private static bool IsIlController(IlScanContext scan, int file, TypeDefinitionHandle handle, TypeDefinition type)
     {
         var visibility = type.Attributes & TypeAttributes.VisibilityMask;
         if (visibility is not (TypeAttributes.Public or TypeAttributes.NestedPublic) || (type.Attributes & TypeAttributes.Abstract) != 0 || type.GetGenericParameters().Count > 0)
@@ -170,134 +265,15 @@ internal static class AssemblyEndpointAnalyzer
             return false;
         }
 
-        var attributes = Attributes(reader, type.GetCustomAttributes()).ToList();
-        if (attributes.Any(attribute => attribute.Name == "NonControllerAttribute"))
+        if (ChainCarries(scan, file, handle, "NonControllerAttribute"))
         {
             return false;
         }
 
-        if (attributes.Any(attribute => attribute.Name is "ApiControllerAttribute" or "ControllerAttribute"))
-        {
-            return true;
-        }
-
-        // The base type chain, as far as this assembly defines it, ends at ControllerBase/Controller.
-        var baseType = type.BaseType;
-        for (var depth = 0; depth < 16 && !baseType.IsNil; depth++)
-        {
-            switch (baseType.Kind)
-            {
-                case HandleKind.TypeReference:
-                    var reference = reader.GetTypeReference((TypeReferenceHandle)baseType);
-                    return reader.GetString(reference.Name) is "ControllerBase" or "Controller" && reader.GetString(reference.Namespace) == "Microsoft.AspNetCore.Mvc";
-                case HandleKind.TypeDefinition:
-                    var definition = reader.GetTypeDefinition((TypeDefinitionHandle)baseType);
-                    if (reader.GetString(definition.Name) is "ControllerBase" or "Controller" && reader.GetString(definition.Namespace) == "Microsoft.AspNetCore.Mvc" ||
-                        Attributes(reader, definition.GetCustomAttributes()).Any(attribute => attribute.Name is "ApiControllerAttribute" or "ControllerAttribute"))
-                    {
-                        return true;
-                    }
-
-                    baseType = definition.BaseType;
-                    break;
-                default:
-                    return false;
-            }
-        }
-
-        return false;
-    }
-
-    private static void AnalyzeController(MetadataReader reader, TypeDefinitionHandle typeHandle, TypeDefinition type, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result, IReadOnlyList<string> conventionalTemplates)
-    {
-        var typeName = reader.GetString(type.Name);
-        var controllerName = typeName.EndsWith("Controller", StringComparison.Ordinal) ? typeName[..^"Controller".Length] : typeName;
-        var namespaceName = reader.GetString(type.Namespace);
-        var classAttributes = InheritedAttributes(reader, type).ToList();
-        var classRoutes = classAttributes.Where(attribute => attribute.Name == "RouteAttribute").Select(attribute => attribute.FirstString).OfType<string>().DefaultIfEmpty(null).ToList();
-        var isApiController = classAttributes.Any(attribute => attribute.Name == "ApiControllerAttribute");
-
-        foreach (var methodHandle in type.GetMethods())
-        {
-            var method = reader.GetMethodDefinition(methodHandle);
-            var methodName = reader.GetString(method.Name);
-            if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public || (method.Attributes & MethodAttributes.Static) != 0 ||
-                (method.Attributes & MethodAttributes.SpecialName) != 0 || methodName is ".ctor" or "Dispose")
-            {
-                continue;
-            }
-
-            var methodAttributes = Attributes(reader, method.GetCustomAttributes()).ToList();
-            if (methodAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
-            {
-                continue;
-            }
-
-            var actionName = methodName.EndsWith("Async", StringComparison.Ordinal) && methodName.Length > 5 ? methodName[..^5] : methodName;
-            var routes = new List<(string Verb, string? Template)>();
-            foreach (var attribute in methodAttributes)
-            {
-                if (HttpAttributes.TryGetValue(attribute.Name, out var verb))
-                {
-                    routes.Add((verb, attribute.FirstString));
-                }
-            }
-
-            var methodRoutes = methodAttributes.Where(attribute => attribute.Name == "RouteAttribute").Select(attribute => attribute.FirstString).ToList();
-            if (routes.Count == 0 && methodRoutes.Count > 0)
-            {
-                routes.AddRange(methodRoutes.Select(template => ("ANY", template)));
-            }
-
-            // An action with no route template of its own on a controller without one is routed
-            // conventionally (verb attributes still constrain it): every registered
-            // MapControllerRoute/MapDefaultControllerRoute template, expanded with the controller
-            // and action names, else `{controller}/{action}`. Attribute-routed API controllers
-            // expose only attributed actions.
-            var conventional = routes.All(route => route.Template is null) && !classRoutes.Any(route => route is not null);
-            if (conventional)
-            {
-                if (isApiController)
-                {
-                    continue;
-                }
-
-                var verbs = routes.Select(route => route.Verb).Distinct(StringComparer.Ordinal).DefaultIfEmpty("ANY").ToList();
-                routes = [.. (conventionalTemplates.Count > 0 ? conventionalTemplates : ["{controller}/{action}"])
-                    .SelectMany(template => verbs.Select(verb => (verb, (string?)ExpandConventional(template, controllerName, actionName))))
-                    .Distinct()];
-            }
-
-            var methodId = AssemblyCallGraphAnalyzer.MethodId(reader, methodHandle, assemblyPath, knownMethods);
-            foreach (var classRoute in classRoutes)
-            {
-                foreach (var (verb, template) in routes)
-                {
-                    var combined = conventional ? "/" + template!.TrimStart('/') : Combine(classRoute, template);
-                    combined = combined.Replace("[controller]", controllerName, StringComparison.OrdinalIgnoreCase).Replace("[action]", actionName, StringComparison.OrdinalIgnoreCase);
-                    var resolved = Frameworks.RouteTemplateResolver.Resolve(combined);
-                    var endpoint = new ApiEndpoint
-                    {
-                        Path = resolved.Path ?? combined,
-                        Route = combined,
-                        FilePath = relativePath,
-                        FileName = fileName,
-                        Namespace = namespaceName,
-                        ClassName = typeName,
-                        MethodName = methodName,
-                        HttpMethod = verb,
-                        EndpointKind = "Controller",
-                        RoutingKind = conventional ? "Conventional" : "Attribute",
-                        Framework = Framework,
-                        Confidence = "medium",
-                        RouteParameters = resolved.Parameters,
-                        Evidence = new AnalysisEvidence { Kind = AnalysisEvidenceKind.AssemblyIlDirect, Source = "assembly-il", Description = $"Controller action attributes in {fileName}." }
-                    };
-                    ApplyAuthorization(endpoint, classAttributes.Concat(methodAttributes).ToList());
-                    Add(result, endpoint, "HttpController", methodId, assemblyPath, MetadataTokens.GetToken(methodHandle), reader);
-                }
-            }
-        }
+        var reader = scan.Readers[file];
+        var name = reader.GetString(type.Name);
+        var namedController = name.EndsWith("Controller", StringComparison.Ordinal) && !name.Equals("Controller", StringComparison.Ordinal) && !name.EndsWith("ControllerBase", StringComparison.Ordinal);
+        return namedController || DerivesFromControllerBase(scan, file, handle) || ChainCarries(scan, file, handle, "ControllerAttribute");
     }
 
     /// <summary>
@@ -395,23 +371,19 @@ internal static class AssemblyEndpointAnalyzer
         }
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ControllerToken = new(@"\{controller(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-    private static readonly System.Text.RegularExpressions.Regex ActionToken = new(@"\{action(=[^}]*)?\}", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-
-    /// <summary>A conventional template with its controller and action parameters filled in (<c>{controller=Home}/{action=Index}/{id?}</c> → <c>Home/Index/{id?}</c>).</summary>
-    private static string ExpandConventional(string template, string controller, string action) =>
-        ActionToken.Replace(ControllerToken.Replace(template, controller), action);
+    /// <summary>One conventional template with the defaults its registration fixes (issue #143's M16).</summary>
+    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults);
 
     /// <summary>
-    ///     Route templates registered with <c>MapControllerRoute(name, pattern)</c>, <c>MapRoute(name, template)</c>,
-    ///     <c>MapAreaControllerRoute(name, area, pattern)</c> and <c>MapDefaultControllerRoute()</c>
-    ///     (<c>{controller=Home}/{action=Index}/{id?}</c>), read from the string arguments loaded
-    ///     since the previous call.
+    ///     The conventional registrations of one assembly, with the defaults an anonymous object
+    ///     fixes (<c>defaults: new &#123; controller = "Blog" &#125;</c>): the property names of
+    ///     the anonymous type the <c>newobj</c> before the <c>Map*</c> call constructs, paired
+    ///     positionally with the string arguments loaded after the template.
     /// </summary>
-    internal static List<string> ConventionalTemplates(PEReader peReader)
+    internal static List<IlConventionalTemplate> ConventionalTemplatesWithDefaults(PEReader peReader)
     {
         var reader = peReader.GetMetadataReader();
-        var templates = new List<string>();
+        var templates = new List<IlConventionalTemplate>();
         foreach (var methodHandle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(methodHandle);
@@ -421,6 +393,7 @@ internal static class AssemblyEndpointAnalyzer
             }
 
             var strings = new List<string>();
+            var defaultProperties = new List<string>();
             foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
             {
                 if (opCode == OpCodes.Ldstr && operand is int stringToken)
@@ -429,12 +402,19 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
 
-                if (opCode != OpCodes.Call && opCode != OpCodes.Callvirt)
+                if (opCode == OpCodes.Newobj && operand is int ctorToken &&
+                    AnonymousPropertyNames(reader, MetadataTokens.EntityHandle(ctorToken)) is { Count: > 0 } names)
+                {
+                    defaultProperties = names;
+                    continue;
+                }
+
+                if (opCode != OpCodes.Call && opCode != OpCodes.Callvirt || operand is not int callToken)
                 {
                     continue;
                 }
 
-                var name = operand is int token ? CalleeName(reader, token)?.Name : null;
+                var name = CalleeName(reader, callToken)?.Name;
                 var template = name switch
                 {
                     "MapControllerRoute" or "MapRoute" => strings.Count >= 2 ? strings[1] : strings.LastOrDefault(),
@@ -442,16 +422,635 @@ internal static class AssemblyEndpointAnalyzer
                     "MapDefaultControllerRoute" => "{controller=Home}/{action=Index}/{id?}",
                     _ => null
                 };
-                if (template is not null && !templates.Contains(template, StringComparer.Ordinal))
+                if (template is not null)
                 {
-                    templates.Add(template);
+
+                    var values = name == "MapAreaControllerRoute" && strings.Count >= 3 ? strings.Skip(3) : strings.Count >= 2 ? strings.Skip(2) : Enumerable.Empty<string>();
+                    var defaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (property, value) in defaultProperties.Zip(values))
+                    {
+                        defaults[property] = value;
+                    }
+
+                    if (!templates.Any(existing => existing.Template.Equals(template, StringComparison.Ordinal)))
+                    {
+                        templates.Add(new IlConventionalTemplate(template, defaults));
+                    }
                 }
 
                 strings.Clear();
+                defaultProperties.Clear();
             }
         }
 
         return templates;
+    }
+
+    /// <summary>
+    ///     The property names of the anonymous type a constructor token belongs to, in
+    ///     constructor order. An anonymous type is declared by the assembly that uses it, so the
+    ///     constructor is a same-module definition, or a member of a generic instance (a
+    ///     TypeSpec) whose open type is one.
+    /// </summary>
+    private static List<string>? AnonymousPropertyNames(MetadataReader reader, EntityHandle constructor)
+    {
+        try
+        {
+            var parent = constructor.Kind switch
+            {
+                HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)constructor).Parent,
+                HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
+                _ => default
+            };
+            if (!parent.IsNil && parent.Kind == HandleKind.TypeSpecification)
+            {
+                var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                {
+                    return null;
+                }
+
+                blob.ReadSignatureTypeCode();
+                parent = blob.ReadTypeHandle();
+            }
+
+            if (parent.IsNil || parent.Kind != HandleKind.TypeDefinition)
+            {
+                return null;
+            }
+
+            var type = reader.GetTypeDefinition((TypeDefinitionHandle)parent);
+            var name = reader.GetString(type.Name);
+            if (!name.StartsWith("<>", StringComparison.Ordinal) || !name.Contains("AnonymousType", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return [.. type.GetProperties().Select(property => reader.GetString(reader.GetPropertyDefinition(property).Name))];
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     Whether any assembly of the set is a host: an executable with an entry point. A host
+    ///     that maps no conventional route means none exists for the application (issue #142's
+    ///     M13): the <c>{controller}/{action}</c> fallback must not invent one.
+    /// </summary>
+    private static bool AnyHostAssembly(IEnumerable<PEReader> readers) =>
+        readers.Any(peReader => peReader.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress is > 0);
+
+    /// <summary>
+    ///     Everything the controller pass of one scan shares: the conventional registrations of
+    ///     the whole set (with their defaults), whether a host assembly is present, and a
+    ///     name-keyed index of every type the set defines, so a base type of one assembly is
+    ///     followed into the file that declares it (issue #142's M2).
+    /// </summary>
+    private sealed class IlScanContext
+    {
+        public required List<IlConventionalTemplate> Templates { get; init; }
+        public required bool HostPresent { get; init; }
+        public required Dictionary<string, (int File, TypeDefinitionHandle Type)> TypesByName { get; init; }
+        public required IReadOnlyList<PEReader> PeReaders { get; init; }
+        public required IReadOnlyList<MetadataReader> Readers { get; init; }
+        public required IReadOnlyList<string> AssemblyPaths { get; init; }
+        public required IReadOnlyList<string> RelativePaths { get; init; }
+        public required IReadOnlyList<string> FileNames { get; init; }
+    }
+
+    private static string TypeKey(string namespaceName, string name) =>
+        namespaceName.Length == 0 ? name : $"{namespaceName}.{name}";
+
+    /// <summary>Nesting and inheritance levels the controller pass follows; inspected metadata is untrusted and may form a cycle.</summary>
+    private const int MaxChainDepth = 64;
+
+    /// <summary>
+    ///     A type definition's cross-assembly key: the namespace of its outermost declaring type,
+    ///     then the declaring chain joined by <c>/</c>. The walk stops at a cycle or after
+    ///     <see cref="MaxChainDepth" /> levels, because a NestedClass cycle in untrusted metadata
+    ///     would otherwise never end.
+    /// </summary>
+    private static string FullTypeName(MetadataReader reader, TypeDefinitionHandle handle)
+    {
+        var type = reader.GetTypeDefinition(handle);
+        var name = reader.GetString(type.Name);
+        var outermost = type;
+        var seen = new HashSet<TypeDefinitionHandle> { handle };
+        for (var scope = type.GetDeclaringType(); !scope.IsNil && seen.Count < MaxChainDepth && seen.Add(scope); scope = outermost.GetDeclaringType())
+        {
+            outermost = reader.GetTypeDefinition(scope);
+            name = $"{reader.GetString(outermost.Name)}/{name}";
+        }
+
+        return TypeKey(reader.GetString(outermost.Namespace), name);
+    }
+
+    /// <summary>A type reference's key in the form <see cref="FullTypeName" /> gives, following a nested reference's resolution scope.</summary>
+    private static string TypeReferenceName(MetadataReader reader, TypeReferenceHandle handle)
+    {
+        var reference = reader.GetTypeReference(handle);
+        var name = reader.GetString(reference.Name);
+        for (var depth = 0; reference.ResolutionScope.Kind == HandleKind.TypeReference && depth < MaxChainDepth; depth++)
+        {
+            reference = reader.GetTypeReference((TypeReferenceHandle)reference.ResolutionScope);
+            name = $"{reader.GetString(reference.Name)}/{name}";
+        }
+
+        return TypeKey(reader.GetString(reference.Namespace), name);
+    }
+
+    /// <summary>The base type of a definition as a cross-assembly key, opening a generic instance to its definition's name.</summary>
+    private static string? BaseTypeName(MetadataReader reader, EntityHandle baseType)
+    {
+        switch (baseType.Kind)
+        {
+            case HandleKind.TypeReference:
+                return TypeReferenceName(reader, (TypeReferenceHandle)baseType);
+            case HandleKind.TypeDefinition:
+                return FullTypeName(reader, (TypeDefinitionHandle)baseType);
+            case HandleKind.TypeSpecification:
+                try
+                {
+                    var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)baseType).Signature);
+                    if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                    {
+                        return null;
+                    }
+
+                    blob.ReadSignatureTypeCode();
+                    var open = blob.ReadTypeHandle();
+                    return open.Kind switch
+                    {
+                        HandleKind.TypeReference => TypeReferenceName(reader, (TypeReferenceHandle)open),
+                        HandleKind.TypeDefinition => FullTypeName(reader, (TypeDefinitionHandle)open),
+                        _ => null
+                    };
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+                {
+                    return null;
+                }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>One type of the chain that leads to a controller: its own metadata reader and place in the scan.</summary>
+    private sealed record IlChainType(int File, TypeDefinitionHandle Handle, string MetadataName, string Name, string Namespace, List<DecodedAttribute> Attributes, MetadataReader Reader);
+
+    private static List<IlChainType> ControllerChain(IlScanContext scan, int file, TypeDefinitionHandle handle)
+    {
+        var chain = new List<IlChainType>();
+        var currentFile = file;
+        var currentHandle = handle;
+        for (var depth = 0; depth < MaxChainDepth; depth++)
+        {
+            var reader = scan.Readers[currentFile];
+            var type = reader.GetTypeDefinition(currentHandle);
+            var name = reader.GetString(type.Name);
+            var metadataName = name;
+            chain.Add(new IlChainType(currentFile, currentHandle, metadataName, name, reader.GetString(type.Namespace), Attributes(reader, type.GetCustomAttributes()).ToList(), reader));
+            if (name is "ControllerBase" or "Controller" && chain[^1].Namespace == "Microsoft.AspNetCore.Mvc" || chain[^1].Namespace == "System" && name == "Object")
+            {
+                break;
+            }
+
+            var baseName = BaseTypeName(reader, type.BaseType);
+            if (baseName is null || !scan.TypesByName.TryGetValue(baseName, out var next))
+            {
+                break;
+            }
+
+            currentFile = next.File;
+            currentHandle = next.Type;
+        }
+
+        return chain;
+    }
+
+    /// <summary>Whether a type, or any base of it that the scan can see, carries the attribute.</summary>
+    private static bool ChainCarries(IlScanContext scan, int file, TypeDefinitionHandle handle, string attributeName)
+    {
+        for (var (type, depth) = (handle, 0); depth < MaxChainDepth; depth++)
+        {
+            var reader = scan.Readers[file];
+            var definition = reader.GetTypeDefinition(type);
+            if (Attributes(reader, definition.GetCustomAttributes()).Any(attribute => attribute.Name == attributeName))
+            {
+                return true;
+            }
+
+            var baseName = BaseTypeName(reader, definition.BaseType);
+            if (baseName is null || !scan.TypesByName.TryGetValue(baseName, out var next))
+            {
+                return false;
+            }
+
+            file = next.File;
+            type = next.Type;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether the chain of a type ends at ControllerBase/Controller of ASP.NET Core MVC anywhere in the scan.</summary>
+    private static bool DerivesFromControllerBase(IlScanContext scan, int file, TypeDefinitionHandle handle)
+    {
+        for (var depth = 0; depth < MaxChainDepth; depth++)
+        {
+            var reader = scan.Readers[file];
+            var definition = reader.GetTypeDefinition(handle);
+            var baseName = BaseTypeName(reader, definition.BaseType);
+            if (baseName is null)
+            {
+                return false;
+            }
+
+            if (baseName is "Microsoft.AspNetCore.Mvc.ControllerBase" or "Microsoft.AspNetCore.Mvc.Controller" or "System.Web.Mvc.Controller" or "System.Web.Http.ApiController")
+            {
+                return baseName is "Microsoft.AspNetCore.Mvc.ControllerBase" or "Microsoft.AspNetCore.Mvc.Controller";
+            }
+
+            if (!scan.TypesByName.TryGetValue(baseName, out var next))
+            {
+                return false;
+            }
+
+            file = next.File;
+            handle = next.Type;
+        }
+
+        return false;
+    }
+    /// <summary>One action of an IL controller: the most-derived method of its slot, with the chain's attributes.</summary>
+    private sealed record IlAction(IlChainType Declaring, MethodDefinitionHandle Handle, string MethodName, List<DecodedAttribute> ChainAttributes, List<DecodedAttribute> RoutingAttributes, string ActionName, List<(string Verb, string? Template)> Templates, List<string> ConventionalVerbs);
+
+    private static int ParameterCountOf(MetadataReader reader, MethodDefinition method) =>
+        method.GetParameters().Count(handle => reader.GetParameter(handle).SequenceNumber > 0);
+
+    private static List<IlAction> IlActionsOf(IlScanContext scan, List<IlChainType> chain)
+    {
+        var actions = new List<IlAction>();
+        var replaced = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < chain.Count; index++)
+        {
+            var link = chain[index];
+            var typeDefinition = link.Reader.GetTypeDefinition(link.Handle);
+            var accessors = new HashSet<MethodDefinitionHandle>(EqualityComparer<MethodDefinitionHandle>.Default);
+            foreach (var propertyHandle in typeDefinition.GetProperties())
+            {
+                var access = link.Reader.GetPropertyDefinition(propertyHandle).GetAccessors();
+                if (!access.Getter.IsNil) accessors.Add(access.Getter);
+                if (!access.Setter.IsNil) accessors.Add(access.Setter);
+            }
+
+            foreach (var eventHandle in typeDefinition.GetEvents())
+            {
+                var access = link.Reader.GetEventDefinition(eventHandle).GetAccessors();
+                if (!access.Adder.IsNil) accessors.Add(access.Adder);
+                if (!access.Remover.IsNil) accessors.Add(access.Remover);
+            }
+
+            foreach (var methodHandle in typeDefinition.GetMethods())
+            {
+                if (accessors.Contains(methodHandle))
+                {
+                    continue;
+                }
+
+                var method = link.Reader.GetMethodDefinition(methodHandle);
+                var methodName = link.Reader.GetString(method.Name);
+                if (method.Name.IsNil || methodName is ".ctor" or ".cctor" ||
+                    (method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public ||
+                    (method.Attributes & MethodAttributes.Static) != 0 ||
+                    method.GetGenericParameters().Count > 0)
+                {
+                    continue;
+                }
+
+                var parameterCount = ParameterCountOf(link.Reader, method);
+                var slot = $"{methodName}/{parameterCount}";
+                if (replaced.Contains(slot))
+                {
+                    continue;
+                }
+
+                // The slot's chain follows overrides only (issue #142's M10): a genuine override
+                // walks up, a `new` slot (NewSlot, or hiding a non-virtual member) stands alone
+                // and never inherits the hidden method's attributes.
+                var actionChain = new List<(MetadataReader Reader, MethodDefinitionHandle Handle)> { (link.Reader, methodHandle) };
+                var current = method;
+                for (var deeper = index + 1; deeper < chain.Count && (current.Attributes & MethodAttributes.Virtual) != 0 && (current.Attributes & MethodAttributes.NewSlot) == 0; deeper++)
+                {
+                    var found = false;
+                    foreach (var deeperHandle in chain[deeper].Reader.GetTypeDefinition(chain[deeper].Handle).GetMethods())
+                    {
+                        var candidate = chain[deeper].Reader.GetMethodDefinition(deeperHandle);
+                        if (chain[deeper].Reader.GetString(candidate.Name) == methodName && ParameterCountOf(chain[deeper].Reader, candidate) == parameterCount)
+                        {
+                            actionChain.Add((chain[deeper].Reader, deeperHandle));
+                            current = candidate;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        break;
+                    }
+                }
+
+                var chainAttributes = actionChain.SelectMany(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes())).ToList();
+                if (chainAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
+                {
+                    continue;
+                }
+
+                // An override of a System.Object member is never an action (issue #143's M15):
+                // the controller chain declares none of ToString, Equals or GetHashCode.
+                if (methodName is "ToString" or "Equals" or "GetHashCode" && (method.Attributes & MethodAttributes.Virtual) != 0)
+                {
+                    continue;
+                }
+
+                // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
+                if (methodName == "Dispose" && parameterCount == 0 && (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
+                {
+                    continue;
+                }
+
+                var routing = actionChain
+                    .Select(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes()).Where(IsRoutingAttribute).ToList())
+                    .FirstOrDefault(stepAttributes => stepAttributes.Count > 0) ?? [];
+                var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
+                var templates = GroupRoutingAttributes(routing);
+                actions.Add(new IlAction(
+                    link,
+                    methodHandle,
+                    methodName,
+                    chainAttributes,
+                    routing,
+                    actionName,
+                    templates,
+                    templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList()));
+                if ((method.Attributes & MethodAttributes.Virtual) != 0)
+                {
+                    replaced.Add(slot);
+                }
+            }
+        }
+
+        return actions;
+    }
+
+    /// <summary>Whether any interface the type implements (through its own chain) is IDisposable.</summary>
+    private static bool ImplementsIDisposable(IlChainType type)
+    {
+        foreach (var implementation in type.Reader.GetTypeDefinition(type.Handle).GetInterfaceImplementations())
+        {
+            var name = BaseTypeName(type.Reader, type.Reader.GetInterfaceImplementation(implementation).Interface);
+            if (name is "System.IDisposable" or "System.Runtime.InteropServices.IDisposable")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsRoutingAttribute(DecodedAttribute attribute) =>
+        attribute.Name == "RouteAttribute" || HttpAttributes.ContainsKey(attribute.Name) || attribute.Name == "AcceptVerbsAttribute";
+
+    /// <summary>Strips the Async suffix the way the source pass names actions.</summary>
+    private static string ActionNameOf(string methodName) =>
+        methodName.EndsWith("Async", StringComparison.Ordinal) && methodName.Length > 5 ? methodName[..^5] : methodName;
+
+    /// <summary>
+    ///     The selector grouping of the source pass, on decoded attributes: a bare templateless
+    ///     verb constrains a templated Route and is absorbed by it; beside a templated verb, or
+    ///     an AcceptVerbs without a Route, each templateless verb is its own selector.
+    /// </summary>
+    private static List<(string Verb, string? Template)> GroupRoutingAttributes(List<DecodedAttribute> routing)
+    {
+        List<(string Verb, string? Template, string Kind)> entries = routing.Select(attribute =>
+        {
+            if (HttpAttributes.TryGetValue(attribute.Name, out var verb))
+            {
+                return (verb, attribute.FirstString, "verb");
+            }
+
+            if (attribute.Name == "AcceptVerbsAttribute")
+            {
+                var verbs = (attribute.Fixed?.OfType<string>().SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) ?? [])
+                    .Select(value => value.ToUpperInvariant())
+                    .ToList();
+                return (string.Join("|", verbs), attribute.Named.GetValueOrDefault("Route"), "verbs");
+            }
+
+            return ("ANY", attribute.FirstString, "route");
+        }).ToList();
+        var hasTemplatedRoute = entries.Any(entry => entry.Kind == "route" && entry.Template is not null);
+        var constraining = entries.Where(entry => entry.Template is null && entry.Kind is "verb" or "verbs").SelectMany(entry => entry.Verb.Split('|')).Distinct(StringComparer.Ordinal).ToList();
+        var templates = new List<(string Verb, string? Template)>();
+        var emittedTemplateless = false;
+        foreach (var entry in entries)
+        {
+            if (entry.Template is null)
+            {
+                if (!hasTemplatedRoute && !emittedTemplateless)
+                {
+                    emittedTemplateless = true;
+                    foreach (var verb in constraining.DefaultIfEmpty("ANY"))
+                    {
+                        templates.Add((verb, (string?)null));
+                    }
+                }
+
+                continue;
+            }
+
+            List<string> verbs;
+            if (entry.Kind == "verb")
+            {
+                verbs = [entry.Verb];
+            }
+            else if (entry.Kind == "verbs")
+            {
+                verbs = [.. entry.Verb.Split('|')];
+            }
+            else
+            {
+                verbs = constraining.Count == 0 ? ["ANY"] : [.. constraining];
+            }
+
+            foreach (var verb in verbs)
+            {
+                templates.Add((verb, entry.Template));
+            }
+        }
+
+        return templates;
+    }
+
+    /// <summary>
+    ///     One IL controller's endpoints, on the model the source pass builds: the class route
+    ///     from the nearest chain type that declares one, the area and authorization from the
+    ///     chain, the per-action routing decision, and the conventional patterns of the whole
+    ///     scan (issue #142's M2, M11, M12, M13, M14, M16).
+    /// </summary>
+    private static void AnalyzeIlController(IlScanContext scan, int file, TypeDefinitionHandle handle, IReadOnlyList<Method>? knownMethods, Result result)
+    {
+        var reader = scan.Readers[file];
+        var type = reader.GetTypeDefinition(handle);
+        var typeName = reader.GetString(type.Name);
+        var controllerName = typeName.EndsWith("Controller", StringComparison.Ordinal) ? typeName[..^"Controller".Length] : typeName;
+        var chain = ControllerChain(scan, file, handle);
+        var chainAttributes = chain.SelectMany(link => link.Attributes).ToList();
+        var classRoutes = chain
+            .Select(link => link.Attributes.Where(attribute => attribute.Name == "RouteAttribute" && attribute.FirstString is not null).Select(attribute => attribute.FirstString!).ToList())
+            .FirstOrDefault(routes => routes.Count > 0) ?? [];
+        var area = chainAttributes.FirstOrDefault(attribute => attribute.Name == "AreaAttribute")?.FirstString;
+        var apiController = chainAttributes.Any(attribute => attribute.Name == "ApiControllerAttribute");
+        var templates = scan.Templates.Count > 0 ? scan.Templates : scan.HostPresent
+            ? []
+            : [new IlConventionalTemplate("{controller}/{action}", [])];
+
+        foreach (var action in IlActionsOf(scan, chain))
+        {
+            var hasTemplate = action.Templates.Any(template => template.Template is not null);
+            if (classRoutes.Count > 0 || hasTemplate)
+            {
+                foreach (var group in action.Templates.Where(template => template.Template is not null).GroupBy(template => template.Template))
+                {
+                    var template = group.Key!;
+                    var verbs = group.Select(entry => entry.Verb).Distinct(StringComparer.Ordinal).ToList();
+                    var prefixes = template.StartsWith("/", StringComparison.Ordinal) || template.StartsWith("~/", StringComparison.Ordinal)
+                        ? [string.Empty]
+                        : classRoutes.Count > 0 ? classRoutes : [string.Empty];
+                    foreach (var prefix in prefixes)
+                    {
+                        foreach (var verb in verbs)
+                        {
+                            AddControllerEndpoint(scan, result, file, handle, chainAttributes, area, action, verb, prefix, template, null, null, knownMethods);
+                        }
+                    }
+                }
+
+                var templatelessVerbs = action.Templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList();
+                if (action.RoutingAttributes.Count == 0)
+                {
+                    templatelessVerbs = ["ANY"];
+                }
+
+                foreach (var verb in templatelessVerbs)
+                {
+                    foreach (var prefix in classRoutes)
+                    {
+                        AddControllerEndpoint(scan, result, file, handle, chainAttributes, area, action, verb, prefix, string.Empty, null, null, knownMethods);
+                    }
+                }
+
+                continue;
+            }
+
+            if (apiController)
+            {
+                continue;
+            }
+
+            foreach (var template in templates)
+            {
+                if (area is null && Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area") && !template.Defaults.TryGetValue("area", out _))
+                {
+                    continue;
+                }
+
+                if (area is not null && !Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area"))
+                {
+                    continue;
+                }
+
+                var viable = true;
+                foreach (var (key, value) in template.Defaults)
+                {
+                    if (Frameworks.RouteTemplateResolver.HasParameter(template.Template, key))
+                    {
+                        continue;
+                    }
+
+                    var actual = key switch
+                    {
+                        "controller" => controllerName,
+                        "action" => action.ActionName,
+                        "area" => area,
+                        _ => null
+                    };
+                    if (actual is null || !actual.Equals(value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        viable = false;
+                        break;
+                    }
+                }
+
+                if (!viable)
+                {
+                    continue;
+                }
+
+                var resolved = Frameworks.RouteTemplateResolver.ExpandConventional(template.Template, controllerName, action.ActionName, area);
+                if (resolved?.Path is null)
+                {
+                    continue;
+                }
+
+                foreach (var verb in action.ConventionalVerbs.DefaultIfEmpty("ANY"))
+                {
+                    AddControllerEndpoint(scan, result, file, handle, chainAttributes, area, action, verb, null, null, resolved, template.Template, knownMethods);
+                }
+            }
+        }
+    }
+
+    private static void AddControllerEndpoint(IlScanContext scan, Result result, int controllerFile, TypeDefinitionHandle controllerHandle, List<DecodedAttribute> controllerAttributes, string? area, IlAction action, string verb, string? classRoute, string? template, Frameworks.ResolvedRouteTemplate? conventional, string? conventionalPattern, IReadOnlyList<Method>? knownMethods)
+    {
+        var declaringFile = action.Declaring.File;
+        var declaringReader = scan.Readers[declaringFile];
+        var declaringPath = scan.AssemblyPaths[declaringFile];
+        var controllerReader = scan.Readers[controllerFile];
+        var controllerType = controllerReader.GetTypeDefinition(controllerHandle);
+        var combined = conventional is null ? Frameworks.RouteTemplateResolver.Combine(classRoute, template) : conventionalPattern;
+        var controllerTypeName = controllerReader.GetString(controllerType.Name);
+        var tokens = new Frameworks.RouteTokenValues
+        {
+            Controller = controllerTypeName.EndsWith("Controller", StringComparison.Ordinal) ? controllerTypeName[..^"Controller".Length] : controllerTypeName,
+            Action = action.ActionName,
+            Area = area
+        };
+        var resolved = conventional ?? Frameworks.RouteTemplateResolver.Resolve(combined, tokens);
+        var methodId = AssemblyCallGraphAnalyzer.MethodId(declaringReader, action.Handle, declaringPath, knownMethods);
+        var endpoint = new ApiEndpoint
+        {
+            Path = resolved.Path ?? combined,
+            Route = combined,
+            FilePath = scan.RelativePaths[controllerFile],
+            FileName = scan.FileNames[controllerFile],
+            Namespace = controllerReader.GetString(controllerType.Namespace),
+            ClassName = controllerReader.GetString(controllerType.Name),
+            DeclaringType = action.Declaring.MetadataName,
+            MethodName = action.MethodName,
+            HttpMethod = verb,
+            EndpointKind = "Controller",
+            RoutingKind = conventional is null ? "Attribute" : "Conventional",
+            Framework = Framework,
+            Confidence = "medium",
+            RouteParameters = resolved.Parameters,
+            Evidence = new AnalysisEvidence { Kind = AnalysisEvidenceKind.AssemblyIlDirect, Source = "assembly-il", Description = $"Controller action declared by {action.Declaring.MetadataName} in {scan.FileNames[declaringFile]}." }
+        };
+        ApplyAuthorization(endpoint, [.. action.ChainAttributes, .. controllerAttributes], anonymousKeepsAuthorization: true);
+        Add(result, endpoint, "HttpController", methodId, declaringPath, MetadataTokens.GetToken(action.Handle), declaringReader, scan.AssemblyPaths[controllerFile]);
     }
 
     /// <summary>
@@ -613,7 +1212,7 @@ internal static class AssemblyEndpointAnalyzer
         return null;
     }
 
-    private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader)
+    private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader, string? exposingAssemblyPath = null)
     {
         if (token != 0)
         {
@@ -642,11 +1241,11 @@ internal static class AssemblyEndpointAnalyzer
         });
         if (methodId is not null)
         {
-            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty));
+            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty, exposingAssemblyPath ?? assemblyPath));
         }
     }
 
-    private static void ApplyAuthorization(ApiEndpoint endpoint, List<DecodedAttribute> attributes, bool keepExisting = false)
+    private static void ApplyAuthorization(ApiEndpoint endpoint, List<DecodedAttribute> attributes, bool keepExisting = false, bool anonymousKeepsAuthorization = false)
     {
         if (attributes.Any(attribute => attribute.Name is "ValidateAntiForgeryTokenAttribute" or "AutoValidateAntiforgeryTokenAttribute" or "RequireAntiforgeryTokenAttribute"))
         {
@@ -668,11 +1267,17 @@ internal static class AssemblyEndpointAnalyzer
         }
 
         // [AllowAnonymous] wins over every authorization attribute; their roles and policies stay
-        // listed (the AllowAnonymousOverridesAuthorization finding reads them).
+        // listed (the AllowAnonymousOverridesAuthorization finding reads them). A controller
+        // chain that carries both reports both (issue #142's M6): the source pass keeps
+        // [Authorize] on the endpoint beside [AllowAnonymous], matching the metadata ASP.NET
+        // builds, so only that pass opts out of clearing the requirement here.
         if (attributes.Any(attribute => attribute.Name == "AllowAnonymousAttribute"))
         {
             endpoint.AllowAnonymous = true;
-            endpoint.AuthorizationRequired = false;
+            if (!anonymousKeepsAuthorization)
+            {
+                endpoint.AuthorizationRequired = false;
+            }
         }
     }
 

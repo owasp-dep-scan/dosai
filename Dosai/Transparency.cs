@@ -729,7 +729,9 @@ public static class TransparencyBuilder
 
     private static int EvidenceScore(AnalysisEvidenceKind kind) => kind switch
     {
-        AnalysisEvidenceKind.SourceRoslynDirect or AnalysisEvidenceKind.AssemblyIlDirect or AnalysisEvidenceKind.AssemblyIlGeneratedState or AnalysisEvidenceKind.AssemblyIlDelegateTarget or AnalysisEvidenceKind.SourceRoslynDelegateTarget => 3,
+        // A SourceCandidate row names a member only when every candidate the call admits lives
+        // in one assembly, so the call reaches that assembly as surely as a bound one does.
+        AnalysisEvidenceKind.SourceRoslynDirect or AnalysisEvidenceKind.AssemblyIlDirect or AnalysisEvidenceKind.AssemblyIlGeneratedState or AnalysisEvidenceKind.AssemblyIlDelegateTarget or AnalysisEvidenceKind.SourceRoslynDelegateTarget or AnalysisEvidenceKind.SourceCandidate => 3,
         AnalysisEvidenceKind.SourceRoslynSummary or AnalysisEvidenceKind.AssemblyIlSummary or AnalysisEvidenceKind.AssemblyReflection or AnalysisEvidenceKind.ExternalSummary or AnalysisEvidenceKind.FrameworkModel => 2,
         AnalysisEvidenceKind.SourceRoslynVirtualCandidate or AnalysisEvidenceKind.AssemblyIlVirtualCandidate or AnalysisEvidenceKind.SourceUnresolved or AnalysisEvidenceKind.ReflectionHeuristic or AnalysisEvidenceKind.LanguageFrontend => 1,
         _ => 0
@@ -914,12 +916,29 @@ public static class TransparencyBuilder
             ReachablePackages = result.PackageReachability.Take(50).ToList(),
             AttackSurface = BuildAttackSurface(result).Take(10).ToList(),
             RelevantFiles = result.Nodes.Select(n => n.Path ?? n.FileName).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.Ordinal).Take(100).ToList()!,
+            // The suggestion names the tree by its own name, not by the path as typed: the line
+            // must read the same from any working directory (issue #155), and a released
+            // `dosai` binary is the tool it points at, not a checkout's `dotnet run`.
             SuggestedNextCommands =
             [
-                $"dotnet run --project ./Dosai -- dataflows --path {inputPath} --o dataflows.json --print-sources-sinks",
-                $"dotnet run --project ./Dosai -- methods --path {inputPath} --o methods.json --callgraph-format graphml --callgraph-out callgraph.graphml"
+                $"dosai dataflows --path {ScannedName(inputPath)} --o dataflows.json --print-sources-sinks",
+                $"dosai methods --path {ScannedName(inputPath)} --o methods.json --callgraph-format graphml --callgraph-out callgraph.graphml"
             ]
         };
+    }
+
+    /// <summary>The scanned file or directory by its own name, `.` when nothing is left of the path.</summary>
+    private static string ScannedName(string inputPath)
+    {
+        var trimmed = inputPath.TrimEnd('/', '\\');
+        var name = trimmed.Split('/', '\\').LastOrDefault() ?? string.Empty;
+        // A file-system root ("/", "C:\\") has no name of its own; it is named as typed.
+        if (name.Length == 0 || name.EndsWith(':'))
+        {
+            return string.IsNullOrWhiteSpace(inputPath) ? "." : inputPath;
+        }
+
+        return name;
     }
 
     /// <summary>

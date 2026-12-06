@@ -97,6 +97,15 @@ internal static class SourceFamilies
     }
 
     /// <summary>
+    ///     A C# project whose references carry an extern alias (issue #157): its files are
+    ///     analyzed in a compilation of their own, which references the project's assemblies with
+    ///     the project's aliases and the rest of its family's compilation as a compilation
+    ///     reference. Its files stay in the family's compilation too, so the other projects'
+    ///     calls into it bind as before.
+    /// </summary>
+    internal sealed record AliasPlan(FamilyPlan Family, ExternAliases.ProjectAliases Project, List<string> CSharpFiles);
+
+    /// <summary>
     ///     The families of one tree. <see cref="IsSingleFamily" /> is the byte-parity contract:
     ///     when it holds, the caller builds the one compilation it always built, references and
     ///     tree order included.
@@ -134,6 +143,64 @@ internal static class SourceFamilies
         /// <summary>Whether the family compiles against the restore output of the project in <paramref name="projectDirectory" />.</summary>
         internal bool OffersProject(FamilyPlan family, string projectDirectory)
             => IsSingleFamily || !FamilyByProjectDirectory.TryGetValue(projectDirectory, out var owner) || owner.Kind == family.Kind;
+
+        /// <summary>
+        ///     The projects whose references carry an extern alias, each compiled on its own
+        ///     (issue #157), in the order their first file comes. Empty on a tree without aliases,
+        ///     whose compilations stay exactly what they were.
+        /// </summary>
+        internal IReadOnlyList<AliasPlan> AliasPlans { get; init; } = [];
+
+        /// <summary>The C# files of each project an aliased <c>ProjectReference</c> names, by project directory.</summary>
+        internal IReadOnlyDictionary<string, List<string>> AliasReferencedFiles { get; init; } = new Dictionary<string, List<string>>();
+
+        private IReadOnlyDictionary<string, AliasPlan>? _aliasPlanByDirectory;
+
+        /// <summary>
+        ///     Whether the family's shared compilation takes the assembly at <paramref name="path" />:
+        ///     not when it sits under the directory of a project with an alias plan (its own
+        ///     <c>lib/</c> or build output), which only that project's compilation takes. Always on
+        ///     a tree without aliases.
+        /// </summary>
+        internal bool OffersShared(string path) => AliasPlans.Count == 0 || AliasOwnerOf(path) is null;
+
+        /// <summary>Whether the compilation of <paramref name="plan" /> takes the assembly at <paramref name="path" />: not when it sits under another alias project's directory.</summary>
+        internal bool OffersAliasPlan(AliasPlan plan, string path) => AliasOwnerOf(path) is not { } owner || ReferenceEquals(owner, plan);
+
+        /// <summary>The alias plan of the nearest project directory above <paramref name="path" />, if that project has one.</summary>
+        private AliasPlan? AliasOwnerOf(string path)
+        {
+            if (AliasPlans.Count == 0)
+            {
+                return null;
+            }
+
+            _aliasPlanByDirectory ??= AliasPlans.ToDictionary(plan => plan.Project.ProjectDirectory, SafeFileRead.PathComparer);
+            string? directory;
+            try
+            {
+                directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+
+            for (; !string.IsNullOrEmpty(directory); directory = Path.GetDirectoryName(directory))
+            {
+                if (_aliasPlanByDirectory.TryGetValue(directory, out var plan))
+                {
+                    return plan;
+                }
+
+                if (FamilyByProjectDirectory.ContainsKey(directory))
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
 
         private FamilyPlan? OwnerOf(string path)
         {
@@ -416,7 +483,100 @@ internal static class SourceFamilies
             }
         }
 
-        return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics, familyByProjectDirectory);
+        var (aliasPlans, aliasReferencedFiles) = PlanAliasProjects(root, sourceFiles, appByFile, projectDirectoryByFile, homeByFile, diagnostics);
+        return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics, familyByProjectDirectory)
+        {
+            AliasPlans = aliasPlans,
+            AliasReferencedFiles = aliasReferencedFiles
+        };
+    }
+
+    /// <summary>
+    ///     The alias plans (issue #157): one per C# project whose references carry an extern
+    ///     alias other than <c>global</c>, holding the project's files in file order. Roslyn
+    ///     merges two references of one identity and unions their aliases, so one compilation
+    ///     cannot give a package an alias in one project and none in another, nor keep an
+    ///     aliased DLL in one project from making a type ambiguous in the next. The projects
+    ///     without aliases keep the family's compilation, unchanged.
+    /// </summary>
+    private static (List<AliasPlan> Plans, Dictionary<string, List<string>> ReferencedFiles) PlanAliasProjects(
+        string? root,
+        IReadOnlyList<string> sourceFiles,
+        LanguageVersionDetection.FileBasedApp?[] appByFile,
+        string?[] projectDirectoryByFile,
+        Dictionary<string, FamilyPlan> homeByFile,
+        List<string> diagnostics)
+    {
+        var plans = new List<AliasPlan>();
+        var referencedFiles = new Dictionary<string, List<string>>(SafeFileRead.PathComparer);
+        var projects = ExternAliases.ForTree(root).Projects;
+        if (projects.Count == 0)
+        {
+            return (plans, referencedFiles);
+        }
+
+        var byDirectory = new Dictionary<string, ExternAliases.ProjectAliases>(SafeFileRead.PathComparer);
+        foreach (var project in projects)
+        {
+            byDirectory.TryAdd(project.ProjectDirectory, project);
+            foreach (var reference in project.ProjectReferences)
+            {
+                referencedFiles.TryAdd(reference.ProjectDirectory, []);
+            }
+        }
+
+        var planByDirectory = new Dictionary<string, AliasPlan>(SafeFileRead.PathComparer);
+        for (var index = 0; index < sourceFiles.Count; index++)
+        {
+            var file = sourceFiles[index];
+            if (appByFile[index] is not null
+                || projectDirectoryByFile[index] is not { } projectDirectory
+                || Path.GetExtension(file).Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (referencedFiles.TryGetValue(projectDirectory, out var referenced))
+            {
+                referenced.Add(file);
+            }
+
+            if (!byDirectory.TryGetValue(projectDirectory, out var aliases) || !homeByFile.TryGetValue(file, out var family))
+            {
+                continue;
+            }
+
+            if (!planByDirectory.TryGetValue(projectDirectory, out var plan))
+            {
+                plan = new AliasPlan(family, aliases, []);
+                planByDirectory[projectDirectory] = plan;
+                plans.Add(plan);
+            }
+
+            plan.CSharpFiles.Add(file);
+        }
+
+        if (plans.Count > 0)
+        {
+            string? contextRoot = null;
+            try
+            {
+                contextRoot = root is null ? null : TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+            }
+            catch (ArgumentException)
+            {
+            }
+
+            var shown = plans.Take(10).Select(plan =>
+            {
+                var name = contextRoot is null ? Path.GetFileName(plan.Project.ProjectFile) : Path.GetRelativePath(contextRoot, plan.Project.ProjectFile).Replace('\\', '/');
+                return $"{name} ({string.Join(", ", plan.Project.AliasNames)})";
+            });
+            diagnostics.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{plans.Count} project(s) give references an extern alias, so each compiles on its own with its references aliased as its build aliases them, against the other projects of its family as a compilation reference: {string.Join(", ", shown)}{(plans.Count > 10 ? ", ..." : string.Empty)}."));
+        }
+
+        return (plans, referencedFiles);
     }
 
     /// <summary>

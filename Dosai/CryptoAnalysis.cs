@@ -553,7 +553,7 @@ public static partial class CryptoAnalyzer
             result.Diagnostics.Add(familyDiagnostic);
         }
 
-        var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition);
+        var familyReferences = GetFamilyMetadataReferences(basePath, result.Diagnostics, familyPartition, out var aliasReferences);
         var csharpTrees = files.Where(file => Path.GetExtension(file).Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase))
             .Select(file => SafeFileRead.TryReadAllText(file, out var content)
                 ? CSharpSourceParser.Parse(content, file, basePath, familyPartition.ParseVersion(file))
@@ -619,6 +619,19 @@ public static partial class CryptoAnalyzer
                     }
                 }
             }
+        }
+
+        // The projects whose references carry an extern alias (issue #157), each on its own.
+        AliasCompilations.Add(familyPartition, "Dosai.Crypto.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        {
+            if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            {
+                result.Diagnostics.Add(diagnostic);
+            }
+        });
+        if (ExternAliases.UnappliedDiagnostic(basePath, csharpTrees.Where(tree => csharpHomeByPath.ContainsKey(tree.FilePath)).Select(tree => ((SyntaxTree)tree, (Compilation)csharpHomeByPath[tree.FilePath]))) is { } unappliedAliases)
+        {
+            result.Diagnostics.Add(unappliedAliases);
         }
 
         var vbCompilations = new List<VisualBasicCompilation>();
@@ -1835,9 +1848,9 @@ public static partial class CryptoAnalyzer
 
         return SafeFileRead.EnumerateTreeFiles(path)
             .Where(file => extensions.Contains(Path.GetExtension(file)))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj"))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin"))
-            .Where(file => !PathSegments.HasDirectorySegmentBelowRoot(path, file, "node_modules"))
+            // The source-file rule methods and dataflows apply, so the three commands analyze
+            // the same files (committed `*.g.cs` generator output included).
+            .Where(file => !PathSegments.IsBuildOutputOrGeneratedSource(path, file))
             .ToList();
     }
 
@@ -1848,7 +1861,7 @@ public static partial class CryptoAnalyzer
     ///     single-family tree keeps exactly the set and diagnostics order the previous
     ///     single-set builder produced.
     /// </summary>
-    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition)
+    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
         PortableExecutableReference? CreateReference(string referencePath)
         {
@@ -1898,13 +1911,43 @@ public static partial class CryptoAnalyzer
             return buildOutputs;
         }
 
+        // A project whose references carry an extern alias compiles on its own (issue #157): its
+        // family's base and offers, the assemblies under its own directory instead of other
+        // aliased projects', and its aliases applied by assembly name.
+        List<string>? aliasBuildOutputs = null;
+        aliasReferences = plan =>
+        {
+            var family = partition.IsSingleFamily ? null : plan.Family;
+            var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
+            var set = new CompilationReferenceSet(familyBase.References, path);
+            foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
+            {
+                set.AddBuildOutput(offer, CreateReference);
+            }
+
+            var restoreOffers = family is null
+                ? NuGetRestoreCache.GetReferencePaths(path)
+                : NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(family, project.ProjectDirectory)).SelectMany(project => project.Paths);
+            foreach (var offer in restoreOffers.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+            {
+                set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            foreach (var diagnostic in set.Diagnostics())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            return set.References(plan.Project.ByAssemblyName);
+        };
+
         if (partition.IsSingleFamily)
         {
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References);
-            foreach (var offer in CollectBuildOutputs())
+            var references = new CompilationReferenceSet(frameworkReferences.References, path);
+            foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
@@ -1934,9 +1977,9 @@ public static partial class CryptoAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References);
+            var references = new CompilationReferenceSet(familyBase.References, path);
             // A family compiles against the output and restore assets of its own projects only.
-            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
+            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
@@ -1987,8 +2030,79 @@ public static partial class CryptoAnalyzer
                 Record(operation, operation.TargetMethod, SafeSyntaxText.Text(operation.Syntax));
             }
 
-            DetectSemanticMisuse(operation, operation.TargetMethod, operation.Arguments);
+            DetectSemanticMisuse(operation, operation.TargetMethod, CallArgument.From(operation.Arguments));
             base.VisitInvocation(operation);
+        }
+
+        public override void VisitInvalid(IInvalidOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: false);
+            base.VisitInvalid(operation);
+        }
+
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            RecordCandidateCall(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        /// <summary>
+        ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
+        ///     argument the compilation cannot type (<c>Pbkdf2(AppJson.Default..., salt, 1000,
+        ///     HashAlgorithmName.SHA1, 32)</c>) or a late-bound <c>dynamic</c> argument. When every
+        ///     admitted candidate is the same API and each argument passes to a parameter of the
+        ///     same name in all of them, the call is recorded and its argument checks run as for
+        ///     the bound call: they read parameters by name, which the overloads share.
+        /// </summary>
+        private void RecordCandidateCall(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax))
+            {
+                return;
+            }
+
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            if (call.Kind != UnboundCallKind.Candidates || !call.IsOneApi)
+            {
+                return;
+            }
+
+            var representative = call.Narrowed[0];
+            var parameters = UnboundCalls.ParametersFor(representative, call.Arguments);
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                var name = parameters[index]?.Name;
+                if (call.Narrowed.Any(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)[index]?.Name != name))
+                {
+                    return;
+                }
+            }
+
+            var arguments = new List<CallArgument>(call.Arguments.Count);
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                var expression = call.Arguments[index].Expression;
+                if (operation.ChildOperations.FirstOrDefault(child => child.Syntax == expression) is { } value)
+                {
+                    arguments.Add(new CallArgument(parameters[index], value, value, IsDefault: false));
+                }
+            }
+
+            Record(operation, representative, SafeSyntaxText.Text(operation.Syntax));
+            DetectSemanticMisuse(operation, representative, arguments);
+        }
+
+        /// <summary>One argument of a call as the semantic checks read it: the parameter it passes to, its value, and the operation a finding about it is anchored at.</summary>
+        private sealed record CallArgument(IParameterSymbol? Parameter, IOperation Value, IOperation Anchor, bool IsDefault)
+        {
+            public static List<CallArgument> From(IEnumerable<IArgumentOperation> arguments) =>
+                arguments.Select(argument => new CallArgument(argument.Parameter, argument.Value, argument, argument.ArgumentKind == ArgumentKind.DefaultValue)).ToList();
         }
 
         /// <summary>
@@ -2112,7 +2226,7 @@ public static partial class CryptoAnalyzer
             Record(operation, operation.Constructor, SafeSyntaxText.Text(operation.Syntax));
             if (operation.Constructor is not null)
             {
-                DetectSemanticMisuse(operation, operation.Constructor, operation.Arguments);
+                DetectSemanticMisuse(operation, operation.Constructor, CallArgument.From(operation.Arguments));
             }
 
             base.VisitObjectCreation(operation);
@@ -2135,7 +2249,7 @@ public static partial class CryptoAnalyzer
         ///     constructors default to 1,000 iterations of SHA-1), parameter roles (the IV of
         ///     `CreateEncryptor`, the padding of `RSA.Encrypt`) and the APIs .NET marks obsolete.
         /// </summary>
-        private void DetectSemanticMisuse(IOperation operation, IMethodSymbol method, IEnumerable<IArgumentOperation> argumentOperations)
+        private void DetectSemanticMisuse(IOperation operation, IMethodSymbol method, List<CallArgument> arguments)
         {
             var type = method.ContainingType;
             if (type is null || !(type.ContainingNamespace?.ToDisplayString() ?? string.Empty).StartsWith(CryptographyNamespace, StringComparison.Ordinal))
@@ -2143,9 +2257,8 @@ public static partial class CryptoAnalyzer
                 return;
             }
 
-            var arguments = argumentOperations.ToList();
             var isConstructor = method.MethodKind == MethodKind.Constructor;
-            IArgumentOperation? Argument(string name) => arguments.FirstOrDefault(argument => argument.Parameter?.Name == name && argument.ArgumentKind != ArgumentKind.DefaultValue);
+            CallArgument? Argument(string name) => arguments.FirstOrDefault(argument => argument.Parameter?.Name == name && !argument.IsDefault);
 
             if (type.Name == "Rfc2898DeriveBytes" && (isConstructor || method.Name == "Pbkdf2"))
             {
@@ -2171,11 +2284,11 @@ public static partial class CryptoAnalyzer
                 }
             }
 
-            foreach (var argument in arguments.Where(argument => argument.Parameter?.Name is "iv" or "rgbIV" or "nonce" && argument.ArgumentKind != ArgumentKind.DefaultValue))
+            foreach (var argument in arguments.Where(argument => argument.Parameter?.Name is "iv" or "rgbIV" or "nonce" && !argument.IsDefault))
             {
                 if (StaticBytesKind(argument.Value) is { } staticKind)
                 {
-                    Report(argument, "DOSAI-CRYPTO-STATIC-IV", "High", "High", $"A {staticKind} IV/nonce is passed to {type.Name}.{(isConstructor ? type.Name : method.Name)}.", "Generate a fresh random IV (or a unique nonce) for every encryption.");
+                    Report(argument.Anchor, "DOSAI-CRYPTO-STATIC-IV", "High", "High", $"A {staticKind} IV/nonce is passed to {type.Name}.{(isConstructor ? type.Name : method.Name)}.", "Generate a fresh random IV (or a unique nonce) for every encryption.");
                 }
             }
 

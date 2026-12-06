@@ -436,7 +436,7 @@ public static partial class DataFlowAnalyzer
             result.Diagnostics.Add(familyDiagnostic);
         }
 
-        var familyReferences = GetFamilyMetadataReferences(path, result.Diagnostics, purlResolver, familyPartition);
+        var familyReferences = GetFamilyMetadataReferences(path, result.Diagnostics, purlResolver, familyPartition, out var aliasReferences);
         DebugLog.Count("roslyn metadata references", familyReferences.Sum(family => family.References.Count));
         List<CSharpSyntaxTree> csharpTrees;
         List<VisualBasicSyntaxTree> vbTrees;
@@ -529,6 +529,19 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        // The projects whose references carry an extern alias (issue #157), each on its own.
+        AliasCompilations.Add(familyPartition, "Dosai.DataFlow.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        {
+            if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
+            {
+                result.Diagnostics.Add(diagnostic);
+            }
+        });
+        if (ExternAliases.UnappliedDiagnostic(path, csharpTrees.Where(tree => csharpHomeByPath.ContainsKey(tree.FilePath)).Select(tree => ((SyntaxTree)tree, (Compilation)csharpHomeByPath[tree.FilePath]))) is { } unappliedAliases)
+        {
+            result.Diagnostics.Add(unappliedAliases);
+        }
+
         List<VisualBasicCompilation> vbCompilations;
         Dictionary<string, VisualBasicCompilation> vbHomeByPath;
         if (familyPartition.IsSingleFamily)
@@ -593,7 +606,7 @@ public static partial class DataFlowAnalyzer
             CSharpAll = csharpCompilations,
             VisualBasic = vbCompilations.FirstOrDefault(),
             VisualBasicAll = vbCompilations,
-            CSharpHomeByPath = familyPartition.IsSingleFamily ? null : csharpHomeByPath
+            CSharpHomeByPath = familyPartition.IsSingleFamily && familyPartition.AliasPlans.Count == 0 ? null : csharpHomeByPath
         };
 
         // Framework providers reuse these compilations; building them again would double the parse cost.
@@ -1803,12 +1816,6 @@ public static partial class DataFlowAnalyzer
         var sourceFiles = new List<string>();
         foreach (var file in SafeFileRead.EnumerateTreeFiles(path))
         {
-            if (PathSegments.IsUnderNodeModules(path, file))
-            {
-                // An npm package's sources are not the tree's (issue #153).
-                continue;
-            }
-
             var extension = Path.GetExtension(file);
             if (!extension.Equals(Constants.CSharpSourceExtension, StringComparison.OrdinalIgnoreCase) &&
                 !extension.Equals(Constants.VBSourceExtension, StringComparison.OrdinalIgnoreCase) &&
@@ -1816,9 +1823,9 @@ public static partial class DataFlowAnalyzer
             {
                 continue;
             }
-            if (PathSegments.HasDirectorySegmentBelowRoot(path, file, "obj") ||
-                PathSegments.HasDirectorySegmentBelowRoot(path, file, "bin") ||
-                Path.GetFileName(file).EndsWith($".g{extension}", StringComparison.OrdinalIgnoreCase))
+            // Build output, an npm package's sources (issue #153) and generator output: the
+            // rule methods and crypto apply too.
+            if (PathSegments.IsBuildOutputOrGeneratedSource(path, file))
             {
                 continue;
             }
@@ -2067,7 +2074,7 @@ public static partial class DataFlowAnalyzer
     ///     picked when the tree compiled as one. A single-family tree keeps exactly the set and
     ///     diagnostics order the previous single-set builder produced.
     /// </summary>
-    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition)
+    private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
         PortableExecutableReference? CreateReference(string referencePath)
         {
@@ -2133,13 +2140,44 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        // A project whose references carry an extern alias compiles on its own (issue #157): its
+        // family's base and offers, the assemblies under its own directory instead of other
+        // aliased projects', and its aliases applied by assembly name.
+        List<string>? aliasBuildOutputs = null;
+        aliasReferences = plan =>
+        {
+            var family = partition.IsSingleFamily ? null : plan.Family;
+            var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
+            var set = new CompilationReferenceSet(familyBase.References, path);
+            foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
+            {
+                set.AddBuildOutput(offer, CreateReference);
+            }
+
+            var restoreOffers = family is null
+                ? NuGetRestoreCache.GetReferencePaths(path)
+                : NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(family, project.ProjectDirectory)).SelectMany(project => project.Paths);
+            foreach (var offer in restoreOffers.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+            {
+                set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            purlResolver.RegisterKeptReferences(set, family?.Moniker);
+            foreach (var diagnostic in set.Diagnostics())
+            {
+                AddDiagnostic(diagnostic);
+            }
+
+            return set.References(plan.Project.ByAssemblyName);
+        };
+
         if (partition.IsSingleFamily)
         {
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References);
-            foreach (var offer in CollectBuildOutputs())
+            var references = new CompilationReferenceSet(frameworkReferences.References, path);
+            foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
@@ -2179,9 +2217,9 @@ public static partial class DataFlowAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References);
+            var references = new CompilationReferenceSet(familyBase.References, path);
             // A family compiles against the output and restore assets of its own projects only.
-            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer)))
+            foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
@@ -3910,8 +3948,127 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvalid(IInvalidOperation operation)
         {
-            ProcessInvalidCodeSink(operation);
+            // The text match is the fallback for a call with no candidates only: a call whose
+            // candidates Roslyn named is matched by their qualified names (issue #144).
+            if (!ProcessCandidateSink(operation, lateBound: false))
+            {
+                ProcessInvalidCodeSink(operation);
+            }
+
             base.VisitInvalid(operation);
+        }
+
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
+        {
+            ProcessCandidateSink(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            ProcessCandidateSink(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        /// <summary>
+        ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
+        ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
+        ///     patterns are matched against the candidates' qualified names through the pattern
+        ///     index, as for a bound call, where the call's text (<c>Process.Start(...)</c>) never
+        ///     matched the qualified pattern. An argument is a sink argument when the parameter it
+        ///     passes to is one in any admitted candidate. Returns whether the call named
+        ///     candidates, which retires the text fallback.
+        /// </summary>
+        private bool ProcessCandidateSink(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax))
+            {
+                return false;
+            }
+
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            if (call.Candidates.Count == 0)
+            {
+                return false;
+            }
+
+            if (call.Kind != UnboundCallKind.Candidates)
+            {
+                return true;
+            }
+
+            if (call.IsLateBound)
+            {
+                foreach (var candidate in call.Narrowed)
+                {
+                    RecordMethodEdge(candidate);
+                }
+            }
+            else
+            {
+                RecordMethodEdge(call.Target);
+            }
+
+            var matchedSinkPatterns = new List<DataFlowPattern>();
+            IMethodSymbol? representative = null;
+            foreach (var candidate in call.Narrowed)
+            {
+                foreach (var pattern in MatchSymbol(candidate, operation.Syntax, _patternIndex.Sinks))
+                {
+                    representative ??= candidate;
+                    if (!matchedSinkPatterns.Contains(pattern))
+                    {
+                        matchedSinkPatterns.Add(pattern);
+                    }
+                }
+            }
+
+            if (representative is null)
+            {
+                return true;
+            }
+
+            var values = call.Arguments
+                .Select(argument => operation.ChildOperations.FirstOrDefault(child => child.Syntax == argument.Expression))
+                .ToList();
+            var operationText = SyntaxText(operation.Syntax);
+            var argumentTaints = values.Select(value => value is null ? null : GetTaint(value)).ToList();
+            if (IsHardenedSink(operationText, matchedSinkPatterns, values.OfType<IOperation>(), out var hardening))
+            {
+                foreach (var taint in argumentTaints.OfType<TaintTrace>())
+                {
+                    graph.RecordSanitizedFlow("SanitizerMatch", taint, [hardening!], operation.Syntax, sourceFilePath);
+                }
+
+                return true;
+            }
+
+            var parametersByCandidate = call.Narrowed.Select(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)).ToList();
+            var representativeParameters = UnboundCalls.ParametersFor(representative, call.Arguments);
+            var sinkCategory = matchedSinkPatterns[0].Category;
+            for (var index = 0; index < call.Arguments.Count; index++)
+            {
+                if (argumentTaints[index] is not { } taint
+                    || !parametersByCandidate.Any(parameters => parameters[index] is { } parameter && IsSinkArgument(matchedSinkPatterns, parameter))
+                    || SuppressedAtSink(taint, sinkCategory, operation.Syntax))
+                {
+                    continue;
+                }
+
+                var argumentSyntax = call.Arguments[index];
+                var sinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                    isSource: false,
+                    isSink: true,
+                    matchedPatterns: matchedSinkPatterns,
+                    category: sinkCategory,
+                    symbol: DescribeSymbol(representative),
+                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    code: operationText);
+                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index}");
+                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index);
+            }
+
+            return true;
         }
 
         public override void VisitReturn(IReturnOperation operation)

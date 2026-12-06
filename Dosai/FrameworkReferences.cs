@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using Microsoft.CodeAnalysis;
 using FrameworkVersion = Depscan.FrameworkPreprocessorDefines.FrameworkVersion;
 
@@ -1599,12 +1601,39 @@ internal static class FrameworkReferences
     {
         try
         {
+            // A pack directory can hold a native helper (System.EnterpriseServices.Thunk.dll) or
+            // a module without an assembly row (System.EnterpriseServices.Wrapper.dll) beside
+            // its reference assemblies. Referencing either makes every compilation of the
+            // family report CS0009 or CS1509, so only files with an assembly row are offered.
+            // The skip is expected for a pack, so it stays in the debug log: a warning would
+            // lead the base framework note with a path on this machine.
+            if (!HasAssemblyRow(path))
+            {
+                DebugLog.Log($"framework reference skipped (no assembly metadata): {Path.GetFileName(path)}");
+                return null;
+            }
+
             return MetadataReference.CreateFromFile(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException)
         {
             warnings.Add($"could not reference '{path}': {ex.Message}");
             return null;
+        }
+    }
+
+    /// <summary>Whether a pack file carries metadata with an assembly row: a native DLL or a bare module does not.</summary>
+    internal static bool HasAssemblyRow(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var peReader = new PEReader(stream);
+            return peReader.HasMetadata && peReader.GetMetadataReader().IsAssembly;
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+        {
+            return false;
         }
     }
 

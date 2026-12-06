@@ -113,7 +113,8 @@ public static class Ivs
     public void UnresolvedCallCap_CallsIntoAvailableMethodsWithPoisonedArguments_DoNotUseItUp()
     {
         // Each of these binds to IInvalidOperation (the argument's type is missing) but its
-        // target exists, so it gives no row; it must not count against the cap either.
+        // target exists, so it gives one SourceCandidate row, as a bound call would; it must
+        // not count against the cap either.
         using var root = new TempDir();
         File.WriteAllText(Path.Combine(root.Path, "App.csproj"), UnrestoredProject);
         var poisoned = string.Join('\n', Enumerable.Range(0, 600).Select(i => $"        System.Console.WriteLine(missing{i}, 1, 2, 3, 4);"));

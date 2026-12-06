@@ -632,6 +632,14 @@ public sealed partial class PackageUrlResolver
             return purl;
         }
 
+        // A record bound to an assembly its project references by file, which no package names,
+        // is that file's (issue #157): a vendored FakeNoda.dll that declares NodaTime.Instant is
+        // not the NodaTime package, so the qualified-name match below must not credit it.
+        if (!boundToTreeAssembly && project is not null && (project.IsDirectReference(AssemblyCandidate(assembly)) || project.IsDirectReference(AssemblyCandidate(module))))
+        {
+            return null;
+        }
+
         // A framework-bound record keeps the restore output's assembly evidence, but the
         // package-name fallback and the qualified-name prefix match are closed to it: a package
         // that ships no assembly of the bound name for the target must not take the call.

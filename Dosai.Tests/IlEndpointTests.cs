@@ -98,8 +98,13 @@ namespace Microsoft.AspNetCore.Builder
         Assert.True(get.AuthorizationRequired);
         Assert.Equal(["Ops"], get.Roles);
         Assert.True(Endpoint("/api/Items", "POST").AllowAnonymous);
-        Assert.DoesNotContain(endpoints, endpoint => endpoint.MethodName is "Helper" or "NotRouted");
-        Assert.Equal("Conventional", Endpoint("/Home/Index", "ANY").RoutingKind);
+        Assert.DoesNotContain(endpoints, endpoint => endpoint.MethodName == "Helper");
+        // An action without routing attributes under a class route is attribute-routed on that
+        // route with any verb, as ASP.NET Core maps it and the source pass reports it.
+        Assert.Equal("NotRouted", Endpoint("/api/Items", "ANY").MethodName);
+        // The host registers no conventional route, so ASP.NET Core maps no endpoint for
+        // HomeController (issue #142's M13); the fallback pattern is for scans without a host.
+        Assert.DoesNotContain(endpoints, endpoint => endpoint.ClassName == "HomeController");
         Assert.Null(Endpoint("/ping", "GET").AuthorizationRequired);
         Assert.True(Endpoint("/run/{name}", "POST").AuthorizationRequired);
         Assert.True(Endpoint("/handler", "GET").AllowAnonymous);
@@ -219,8 +224,8 @@ namespace Microsoft.AspNetCore.Builder
         ApiEndpoint Endpoint(string path, string verb) => Assert.Single(endpoints, endpoint => endpoint.Path == path && endpoint.HttpMethod == verb);
 
         // The registered conventional template, expanded per controller and action.
-        Assert.Equal("Index", Endpoint("/Home/Index/{id}", "ANY").MethodName);
-        Assert.Equal("Conventional", Endpoint("/Home/Save/{id}", "POST").RoutingKind);
+        Assert.Equal("Index", Endpoint("/Home/Index/{id?}", "ANY").MethodName);
+        Assert.Equal("Conventional", Endpoint("/Home/Save/{id?}", "POST").RoutingKind);
         Assert.Equal("Save", Endpoint("/legacy/Home/Save", "POST").MethodName);
         Assert.DoesNotContain(endpoints, endpoint => endpoint.Path == "/");
 

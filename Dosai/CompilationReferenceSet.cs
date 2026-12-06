@@ -68,6 +68,7 @@ internal sealed class CompilationReferenceSet
     // order, so the order is the one the dictionary this replaced kept (framework, then the
     // tree in discovery order, then the cache), and a replaced reference keeps its slot.
     private readonly List<Entry> _slots = [];
+    private readonly string? _root;
     private readonly Dictionary<string, Entry> _byName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _replacedFramework = new(StringComparer.OrdinalIgnoreCase);
@@ -78,10 +79,19 @@ internal sealed class CompilationReferenceSet
     private int _equalVersionTieCount;
     private int _droppedQuietly;
     private int _runtimeImplementationCount;
+    private int _packageFolderSkips;
+    private string? _packageFolderExample;
+    private readonly HashSet<string> _packageFolderSkipped = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, bool> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
 
     /// <param name="framework">The framework references, in their claim order (<see cref="FrameworkReferences.ForTree" />).</param>
-    public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework)
+    /// <param name="root">
+    ///     The scan root a diagnostic names tree files by (issue #155), or null to name them by
+    ///     the paths they were offered under. The paths the claim itself compares stay full.
+    /// </param>
+    public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework, string? root = null)
     {
+        _root = SourceDocumentPaths.Root(root ?? string.Empty);
         foreach (var (key, reference) in framework)
         {
             if (!_offered.Add(key))
@@ -143,6 +153,13 @@ internal sealed class CompilationReferenceSet
     public List<PortableExecutableReference> References() => _slots.ConvertAll(entry => entry.Reference);
 
     /// <summary>
+    ///     The references in claim order with a project's extern aliases applied by assembly simple
+    ///     name (issue #157): the kept copy of a name takes the aliases whichever origin supplied it.
+    /// </summary>
+    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName) =>
+        AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+
+    /// <summary>
     ///     The kept references the tree's build or restore output gave, by simple name with their
     ///     file: one copy of each assembly for the whole tree, which can be another project's
     ///     version of a package (<see cref="PackageUrlResolver.UnionBindingDiagnostic" />).
@@ -168,6 +185,11 @@ internal sealed class CompilationReferenceSet
     public List<string> Diagnostics()
     {
         var diagnostics = new List<string>();
+        if (_packageFolderSkips > 0)
+        {
+            diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{_packageFolderSkips} assembly file(s) inside a restored NuGet package folder in the tree (such as {NameForDiagnostic(_packageFolderExample!)}) were not offered as build output: the folder is a restore cache, which the package's restore assets select from."));
+        }
+
         if (_runtimeImplementationCount > 0)
         {
             diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{_runtimeImplementationCount} runtime implementation assembly file(s) from the tree's build or restore output were left out of the source compilation ({Summarize(_runtimeImplementations, _runtimeImplementations.Count)}): the app runs on them but compiles against the reference packs, and the corlib comes from the framework references."));
@@ -201,6 +223,29 @@ internal sealed class CompilationReferenceSet
 
     private void Offer(string path, Origin origin, Func<string, PortableExecutableReference?> create)
     {
+        // A restored package folder inside the tree (Hangfire's NuGet.config names
+        // %USERPROFILE%, which restore on macOS and Linux creates literally under the tree) is
+        // the restore cache, not build output: offered as output, every target framework of
+        // every package competed with the reference packs, and two families of the tree reported
+        // tens of thousands of CS0518 errors. The check runs before the path is recorded as
+        // offered: the restore assets offer the same file again, and that offer must be heard.
+        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path))
+        {
+            if (!_packageFolderSkipped.Add(path))
+            {
+                return;
+            }
+
+            _packageFolderSkips++;
+            _packageFolderExample ??= path;
+            if (string.CompareOrdinal(path, _packageFolderExample) < 0)
+            {
+                _packageFolderExample = path;
+            }
+
+            return;
+        }
+
         if (!_offered.Add(path))
         {
             return;
@@ -311,8 +356,62 @@ internal sealed class CompilationReferenceSet
         }
 
         _equalVersionTieCount++;
-        _equalVersionTies.TryAdd(name, $"{name} {Display(version)}: kept {kept}, left out {dropped}");
+        // The line names the files as the records name a tree file, relative to the scan root;
+        // the claim's own tie-break above compared the full paths, and both files share the
+        // root's prefix, so the choice it made is the one this line describes.
+        _equalVersionTies.TryAdd(name, $"{name} {Display(version)}: kept {NameForDiagnostic(kept)}, left out {NameForDiagnostic(dropped)}");
         return true;
+    }
+
+    /// <summary>
+    ///     Whether a file sits in a restored package folder: a directory at most four levels
+    ///     above it (<c>&lt;id&gt;/&lt;version&gt;/lib/&lt;tfm&gt;/</c>) holds the
+    ///     <c>.nupkg.metadata</c> marker NuGet writes into every package it extracts. The walk
+    ///     stops at the scan root, and each directory's answer is kept for the set.
+    /// </summary>
+    private bool InRestoredPackageFolder(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        for (var depth = 0; depth < 4 && !string.IsNullOrEmpty(directory); depth++)
+        {
+            if (_root is not null && !directory.StartsWith(_root, SafeFileRead.PathComparison))
+            {
+                return false;
+            }
+
+            if (!_packageFolderByDirectory.TryGetValue(directory, out var marked))
+            {
+                marked = File.Exists(Path.Combine(directory, ".nupkg.metadata"));
+                _packageFolderByDirectory[directory] = marked;
+            }
+
+            if (marked)
+            {
+                return true;
+            }
+
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        return false;
+    }
+
+    /// <summary>The path a diagnostic names: root-relative when the set knows the root, else as offered.</summary>
+    private string NameForDiagnostic(string path)
+    {
+        if (_root is null)
+        {
+            return path;
+        }
+
+        try
+        {
+            return SourceDocumentPaths.RelativePath(_root, Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
     }
 
     /// <summary>Records a skipped runtime implementation file: the count is per file, the examples per name.</summary>

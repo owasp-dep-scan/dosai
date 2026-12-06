@@ -843,3 +843,214 @@ so the same scan produced `Views/Home/Privacy.cshtml` on Linux and
 paths saw different values per host. Diagnostics prose and `FileName` fields are
 unchanged; on Linux and macOS no output changes at all, and a Unix file name that holds a
 literal backslash keeps it (only Windows rewrites the separator).
+
+## Rows read from an assembly carry root-relative paths (issue #155, behavioral)
+
+`Methods[].Path` for a row the assembly inventory read from a dll, and the
+`EntryPoints[].Path` copied from it, is now relative to the scan root with forward slashes,
+the same form every call record and source row gives: `bin/Debug/net11.0/App.dll` for a
+directory scan, `App.dll` for a single-file scan. These fields held the absolute path the
+walk found the file under, or, for a single-dll scan, the `--path` string exactly as typed,
+so the same tree gave different output from different working directories. `Metadata.InputPath`
+and `Metadata.InputFullPath` still repeat the input by design. A consumer that resolved a row's
+`Path` against its own working directory must resolve it against `Metadata.InputPath`'s
+directory instead.
+
+The equal-version tie diagnostic of the source compilation names its two files the same way
+(`kept pkgs/p1/bin/Foo.dll, left out pkgs/p2/bin/Foo.dll`), where it named absolute paths.
+
+`agent-context`'s `SuggestedNextCommands` name the tool as `dosai` and the scanned tree by its
+own name (`dosai dataflows --path App ...`), where they repeated the typed `--path` and pointed
+at `dotnet run --project ./Dosai`.
+
+Two id changes follow from the same report:
+
+- The call-graph node of a state machine's `MoveNext` is its owner method's inventory id. An
+  assembly-only input used to give each async or iterator method two nodes, the inventory's
+  (`Demo.Worker.RunAsync(System.String):System.Threading.Tasks.Task`, reachable) and the IL
+  symbol's (`Demo.Worker.RunAsync(string):System.Threading.Tasks.Task`, which held the body's
+  calls and was unreachable). One node remains, the inventory's, so calls inside async and
+  iterator bodies are reachable from the entry points.
+- An assembly whose file name differs from its assembly name, through a rename or a case
+  difference, now gives its members; it gave none. A loaded assembly that still yields no
+  members adds a `Diagnostics` line naming the file.
+
+## Dependency flows run through the bodies a stub hides (issue #158, behavioral)
+
+With `--dependency-flows reachable`, a package's async or iterator method reached the flow
+only up to its stub: the compiler puts the body into the state machine the stub's attribute
+names, and nothing in the assembly names `MoveNext`. The reach walk now follows the stub's
+`AsyncStateMachineAttribute`, `IteratorStateMachineAttribute` or
+`AsyncIteratorStateMachineAttribute` to the machine's members (`MoveNext` for async;
+`GetEnumerator`, `MoveNext`, `get_Current`, `Dispose` for an iterator; `GetAsyncEnumerator`,
+`MoveNextAsync`, `MoveNext`, `DisposeAsync` for an async iterator), so the slices these forms
+lost are reported under `reachable` too. `crypto` and `agent-context` agree with `dataflows`,
+because they read the same pass. A publish directory, where `reachable` is the default, keeps
+the same flows. A generic async method in a generic class keeps its flow in both modes, and a
+package method that builds a `Func<...>` and invokes it with its argument carries the argument
+into the delegate's target: the summary links `Invoke` to the target the method's own `ldftn`
+stored. Two limitations stay: a callback registered with the runtime (`QueueUserWorkItem`) and
+a call through an interface into package code give no slice, as before.
+
+Stored field taints are keyed by the field's full declaring chain, open over a generic
+instance's arguments (`Ns.C.<RunAsync>d__0.payload`), where they were keyed by the nested
+type's own name alone. Two nested types of one assembly that share a field name no longer
+exchange taints, and a reference through a closed generic instance meets its definition, so a
+flow through a generic state machine is found. Summary `Fields` entries and the field keys of
+dependency summaries name nested and generic types by that chain; fields of top-level types
+render as before.
+
+Method summaries join the same rule: a summary is kept under its declaring assembly and its
+symbol, and a call reads the assembly its parent type names, then the open form within it.
+Every assembly declares compiler-generated shapes (`<>f__AnonymousType0`2.get_X`,
+`<>c.<M>b__0_0`) whose symbols collide across assemblies, and once dependency state machines
+are analyzed, one package's summary could answer another assembly's same-shaped call, which
+joined flows between unrelated packages and raised a package's reachability without a call
+from the application. A parent that resolves to no assembly keeps the whole-set lookup those
+shapes always had.
+
+## MVC endpoints read the model ASP.NET routes by (issues #142 and #143, behavioral)
+
+The MVC provider builds one controller model per controller symbol, shared by the
+attribute and conventional passes, and the assembly-only pass follows the same rules on
+metadata. The output changes below match what `MapControllers()` and the conventional maps
+register, checked against ASP.NET Core 11.0.0 on every fixture of the report.
+
+Actions are inherited. A controller exposes the public instance members of itself and of
+every base up to `ControllerBase`, `Controller` or `object`: an override replaces its base,
+both members of a `new` pair stay, and routing attributes come from the nearest method of
+the override chain that declares any, so an override with its own `[HttpPost]` replaces the
+base's `[HttpGet]` and an override without attributes inherits the base's. `[NonAction]`,
+`[ActionName]`, `[Authorize]`, `[AllowAnonymous]`, `[Area]` and `[ApiController]` are
+inherited the same way, and a `[NonController]` or `[Controller]` on any base decides the
+derived type. A base's `[Route]` (nearest declaring type wins, at any depth) prefixes every
+action, and a generic base contributes its actions to each closed controller
+(`CrudController<T>` to `ItemsController`). Class routes, areas and authorization are read
+from the symbol, so a base that lives in a package or another project applies too.
+Partial controllers are one controller: the symbol merges the parts, so `[NonController]`,
+abstract, `[Route]` and `[Authorize]` on any part decide, and the service is listed once.
+
+Routing is decided per action. An action is attribute-routed when the controller carries a
+class `[Route]` or any of its routing attributes carries a template (`[Route("")]`
+included); every other action is conventional, with the verbs of its templateless
+attributes (`[HttpGet]` without a template is a conventional GET, `[AcceptVerbs("POST")]` a
+conventional POST). `[ApiController]` excludes its controller from conventional routing.
+Static, generic, and `object`-override members are not actions; only the implementation of
+`IDisposable.Dispose` is skipped, so a `new Dispose()` is an action.
+
+Conventional expansion follows the registered patterns. `{controller}`, `{action}` and
+`{area}` substitute their concrete values (the area from an inherited `[Area]`), every
+other parameter segment stays verbatim (`{id?}`), and a pattern is not applied to an action
+whose route values it cannot take: `{area:exists}` matches only controllers with an area, a
+controller with an `[Area]` matches only patterns that carry an `{area}` parameter, and a
+`defaults:` entry for a key the pattern has no parameter for constrains the pattern to the
+named controller (`blog/...` with `defaults: new { controller = "Blog" }` maps the blog
+controller's actions only). When no conventional pattern is registered anywhere in the
+scanned set and the set contains the host's startup code, no conventional endpoints are
+invented; a scan that cannot see the host keeps the `{controller}/{action}` fallback.
+
+The assembly-only pass reads the same model from metadata, across the files of the scanned
+set: a controller's bases are followed into every opened assembly, so an action declared by
+a base of a referenced library keeps its templates, attributes and declaring type, and the
+anonymous object a `defaults:` argument builds is decoded from the constructor call. A
+property or event accessor is not an action there, the way reflection's `GetMethods()` never
+returns one, and a `new` slot that hides a base member keeps none of the hidden member's
+attributes, where the slot inheritance of overrides still applies. A controller chain that
+carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the source pass does.
+
+Two id and linking changes follow:
+
+- Operation ids carry the path for `ANY` endpoints (`...#Any:/v1/things`), where they were
+  the action name alone: an action under two class routes, or an inherited action exposed
+  by two controllers, used to collapse into one id.
+- An endpoint names the type that declares the action in its new `DeclaringType` field
+  (`ToolsBase` under `ClassName: ToolsController`), and its location follows the declaring
+  method's own file. With every inherited action carrying its own entry point, a flow links
+  to its own method's route instead of falling back to the nearest route above it in the
+  file, which used to attribute an inherited action's flow to an unrelated route; a method
+  exposed by several controllers links to the first of its routes.
+- A slice whose source is a parameter seeded from the application's own route handler keeps
+  application scope even when the rest of the flow lies in package code, where every node
+  in dependency code used to cap it at low.
+
+## Calls that do not bind cleanly keep their rows (issue #144, behavioral)
+
+A call that Roslyn could not bind cleanly used to give no `MethodCalls` row unless its
+receiver or created type was missing. That dropped every call with an argument the
+compilation cannot type (a source-generated `AppJson.Default.Item`, a type from a package
+that was not restored), every ambiguous or inaccessible call, every constructor initializer
+and primary-constructor base call with such an argument, and every call with a `dynamic`
+argument or receiver. Those calls now give rows with the new evidence kind
+`SourceCandidate` (score 3, source `roslyn-source-candidate`).
+
+`TargetId` is the candidate the call's known arguments admit when every candidate lies in one
+assembly, so the row credits that assembly's package purl as a bound call does. When the
+candidates span several assemblies the target is `Candidates:<name>` and the row has no purl;
+a call on a `dynamic` receiver is `Dynamic:<name>`. A call with a `dynamic` argument gives one
+row per admitted candidate (up to 64), because the runtime may choose any of them, so an
+event projector that calls `When((dynamic)@event)` now reaches every `When` overload.
+`Confidence` is `Medium` for a single target and `Low` when the target was chosen among
+several candidates or is not a member. When every candidate is declared in source, a
+candidate in the caller's own project is preferred, so two projects that declare the same
+type no longer point each other's calls at one copy.
+
+A call whose receiver resolved but whose member the compilation cannot see (an extension
+method from a package that was not restored, `connection.Query<T>(...)`) is now a
+`SourceUnresolved` row with an `Unresolved:<name>` target, where it gave none. A call on the
+result of an inner call that failed gives no row of its own.
+
+`DeadCode` leaves out every source method named as a candidate of such a call, and a new
+slice diagnostic counts the kept and dropped call sites by reason. In `dataflows`, a sink
+reached through such a call keeps its slice (sinks are matched against the candidates'
+qualified names, where the call's text was matched before). In `crypto`, a call whose
+candidates are all the same API, such as `Rfc2898DeriveBytes.Pbkdf2` with a
+source-generated argument, is recorded and its argument findings (iteration count, hash
+algorithm) are reported; the chosen overload can differ from the one the build binds when an
+argument's type is unknown. `crypto` now skips `obj/`, `bin/` and `*.g.cs` sources as
+`methods` and `dataflows` do, so it no longer reports findings from generated or build-output
+copies.
+
+
+## Calls through an `extern alias` bind (issue #157, behavioral)
+
+A project can give a reference an extern alias: `Aliases="Time"` on a `<PackageReference>`
+(restore writes it onto the package's compile assets in `project.assets.json`), on a
+`<Reference>` to a DLL, or on a `<ProjectReference>`. Dosai used to add every reference
+without the alias and compile every project of a target family into one compilation, so a
+call written as `Time::NodaTime.Instant.FromUnixTimeSeconds(0)` was a `SourceUnresolved`
+row with the namespace `Time::NodaTime` and no purl, the call around it lost its row, and the
+package's reachability fell to `Low`. A DLL that one project aliases to tell it apart from a
+package of the same namespaces also entered every other project's compilation without the
+alias and made their calls into the package ambiguous.
+
+A C# project whose references carry an alias other than `global` now compiles on its own.
+Its references are those of its family, with its aliases applied by assembly simple name
+(the restore output names a package's assemblies; an item's own name or hint path names a
+DLL), the DLLs under its own directory, and the rest of the family as a compilation
+reference. Every other project keeps the family's compilation, which no longer takes the
+DLLs under an aliased project's directory. A tree without aliases compiles as before and
+its output does not change. The visible changes on an aliased tree:
+
+- Calls through an alias are `SourceRoslynDirect` rows with the bound assembly, namespace
+  and purl, the calls around them keep their rows, and `PackageReachability` counts them.
+  `dataflows` keeps the slices and `crypto` the findings that depended on those calls.
+- A call the build binds to a DLL the project references by file (`<Reference>` with a hint
+  path outside a `packages.config` folder) no longer carries the purl of a package whose
+  name matches the call's namespace: the vendored `FakeNoda.dll` that declares
+  `NodaTime.Instant` is not `pkg:nuget/NodaTime`. This holds on trees without aliases too.
+- A call through a `<ProjectReference Aliases>` binds to the referenced project's method,
+  so the method leaves `DeadCode`. Its row's `Assembly` is the referenced project's
+  assembly name (`Lib, Version=0.0.0.0, ...`), because the referenced project is compiled as
+  an assembly of its own to carry the alias.
+- An unresolved row loses an extern alias qualifier (`Time::`, named by an `extern alias`
+  directive in scope) along with `global::`, so its `Namespace` is the namespace written after
+  it and resolves a purl the way an unaliased call does. A using alias's qualifier
+  (`pbr::FileDescriptor` in generated gRPC code) stands for a namespace of its own and stays.
+- New `Diagnostics` lines name the projects that compile on their own and their aliases,
+  and the extern alias directives whose alias no reference of their project carries, with
+  the project (the build's CS0430). An alias that a custom target sets on `ReferencePath`
+  (Hangfire's test projects do this) is named as such: Dosai does not run targets.
+- The `Semantic binding failed for N call sites` diagnostic no longer advises restoring or
+  building when every project of the tree has its `obj/project.assets.json`: it says what
+  else leaves a call unresolved, and points to the extern alias diagnostic when that one is
+  present.
