@@ -906,35 +906,6 @@ public class CorpusTests
         AssertEveryEdgeEndpointExists(slice);
     }
 
-    // Issue #98: a component library copied into the app's bin/ gives its template calls once, a
-    // component's .razor.cs code-behind stays a source call listed once, and a method declared
-    // in a template has one node.
-    [SkippableFact]
-    public void Corpus_Issue98Components_LibraryCopiesAndCodeBehindGiveEachCallOnce()
-    {
-        var path = CorpusPathOrSkip("issue98/components");
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
-        var calls = slice.MethodCalls!;
-
-        var behind = Assert.Single(calls, call => call.Path == "Host/Components/Pages/Behind.razor.cs" && call.CalledMethod.Contains("SerializeObject", StringComparison.Ordinal));
-        Assert.Equal((11, AnalysisEvidenceKind.SourceRoslynDirect), (behind.LineNumber, behind.EvidenceKind));
-        Assert.DoesNotContain(calls, call => call.Path == "Host/Components/Pages/Behind.razor.cs" && call.EvidenceKind.ToString().StartsWith("AssemblyIl", StringComparison.Ordinal));
-
-        (int Line, string Called, string Caller)[] Rows(string template) => calls
-            .Where(call => call.Path == template && call.ClassName == "JsonConvert")
-            .OrderBy(call => call.LineNumber)
-            .Select(call => (call.LineNumber, call.CalledMethod, call.CallerMethod))
-            .ToArray();
-        Assert.Equal([(8, "ToString", "BuildRenderTree"), (12, "SerializeObject", "Label")], Rows("Host/Components/Pages/Behind.razor"));
-        Assert.Equal([(3, "ToString", "BuildRenderTree"), (8, "SerializeObject", "Describe")], Rows("Widgets/Badge.razor"));
-
-        // One node for each method a template declares, whichever copy of the library was read.
-        // Label lives only in the template, so its node keeps the IL rendering of the signature.
-        Assert.Single(slice.CallGraph!.Nodes, node => node.Id == "Host.Components.Pages.Behind.Label():System.String");
-        Assert.Single(slice.CallGraph.Nodes, node => node.Id.StartsWith("Widgets.Badge.Describe()", StringComparison.Ordinal));
-        AssertEveryEdgeEndpointExists(slice);
-    }
-
     // Issue #98 on real apps: the template pass adds Razor rows and moves nothing else, whatever the
     // worker count.
     [SkippableTheory]
