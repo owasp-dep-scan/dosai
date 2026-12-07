@@ -284,15 +284,17 @@ public static class Gateway
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "NotNull", 6).EvidenceKind);
     }
 
-    [Fact]
-    public void Methods_ThirdProjectWithoutAnAlias_KeepsBindingThroughTheAliasedOne()
+    /// <summary>
+    ///     Lib gives a package an alias, Mid references Lib without one, and App references Lib
+    ///     under the alias <c>L</c> and Mid without one.
+    /// </summary>
+    private static void WriteThirdProjectTree(string root)
     {
-        using var fixture = new TempDir();
-        EmitPackage(fixture.Path, "Clock", ClockSource);
-        WriteProject(fixture.Path, "Lib", """
+        EmitPackage(root, "Clock", ClockSource);
+        WriteProject(root, "Lib", """
     <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
 """, ("Clock", "Time"));
-        Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Api.cs", """
+        Write(System.IO.Path.Combine(root, "Lib"), "Api.cs", """
 extern alias Time;
 namespace LibNs;
 public class Thing { }
@@ -302,17 +304,17 @@ public static class Api
     public static long Take(Thing t) => 1;
 }
 """);
-        WriteProject(fixture.Path, "Mid", """    <ProjectReference Include="../Lib/Lib.csproj" />""", []);
-        Write(System.IO.Path.Combine(fixture.Path, "Mid"), "Mid.cs", """
+        WriteProject(root, "Mid", """    <ProjectReference Include="../Lib/Lib.csproj" />""", []);
+        Write(System.IO.Path.Combine(root, "Mid"), "Mid.cs", """
 namespace MidNs;
 public static class M { public static long Go(LibNs.Thing t) => LibNs.Api.Take(t); }
 """);
-        WriteProject(fixture.Path, "App", """
+        WriteProject(root, "App", """
     <PackageReference Include="Clock" Version="1.0.0" />
     <ProjectReference Include="../Lib/Lib.csproj" Aliases="L" />
     <ProjectReference Include="../Mid/Mid.csproj" />
 """, ("Clock", null));
-        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", """
+        Write(System.IO.Path.Combine(root, "App"), "Program.cs", """
 extern alias L;
 namespace App;
 public static class Gateway
@@ -322,6 +324,13 @@ public static class Gateway
     public static long C() => MidNs.M.Go(null);
 }
 """);
+    }
+
+    [Fact]
+    public void Methods_ThirdProjectWithoutAnAlias_KeepsBindingThroughTheAliasedOne()
+    {
+        using var fixture = new TempDir();
+        WriteThirdProjectTree(fixture.Path);
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
@@ -356,5 +365,36 @@ public static class Gateway
 
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"analysis took {watch.Elapsed}");
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "Now", 5).EvidenceKind);
+    }
+
+    // A plan compilation sees a binding compilation through a retargeting assembly symbol of
+    // its own, which the rename table did not know: calls into Lib named "Lib, Version=0.0.0.0"
+    // and "Lib.dll" in MethodCalls.
+    [Fact]
+    public void Methods_BindingCompilationNames_NeverReachTheOutput()
+    {
+        using var fixture = new TempDir();
+        WriteThirdProjectTree(fixture.Path);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var intoTree = slice.MethodCalls!.Where(call => call.CalledMethod is { } called && (called.Contains("LibNs", StringComparison.Ordinal) || called.Contains("MidNs", StringComparison.Ordinal))).ToList();
+        Assert.NotEmpty(intoTree);
+        Assert.All(intoTree, call =>
+        {
+            Assert.StartsWith("Dosai.SourceAnalysis.CSharp,", call.Assembly, StringComparison.Ordinal);
+            Assert.Equal("Dosai.SourceAnalysis.CSharp.dll", call.Module);
+        });
+        Assert.All(slice.Methods!, method =>
+        {
+            Assert.StartsWith("Dosai.SourceAnalysis.CSharp,", method.Assembly, StringComparison.Ordinal);
+            Assert.Equal("Dosai.SourceAnalysis.CSharp.dll", method.Module);
+        });
+        var json = System.Text.Json.JsonSerializer.Serialize(slice);
+        foreach (var project in new[] { "Lib", "Mid", "App" })
+        {
+            Assert.DoesNotContain($"\"{project}, Version=", json, StringComparison.Ordinal);
+            Assert.DoesNotContain($"\"{project}.dll\"", json, StringComparison.Ordinal);
+        }
     }
 }

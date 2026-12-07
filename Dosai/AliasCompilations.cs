@@ -195,7 +195,7 @@ internal static class AliasCompilations
                 }
             }
 
-            SourceAssemblyDisplays.RenameToShared(compilation, shared);
+            SourceAssemblyDisplays.RenameToShared(compilation, shared, own);
             compilations.Add(compilation);
             foreach (var file in plan.CSharpFiles)
             {
@@ -432,7 +432,7 @@ internal static class AliasCompilations
             implicitTree is null ? trees : [implicitTree, .. trees],
             [.. references, restBase.ToMetadataReference()],
             shared.Options);
-        SourceAssemblyDisplays.RenameToShared(binding, shared);
+        SourceAssemblyDisplays.RenameToShared(binding, shared, trees);
         return binding;
     }
 
