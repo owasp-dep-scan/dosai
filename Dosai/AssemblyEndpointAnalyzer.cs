@@ -46,6 +46,12 @@ internal static class AssemblyEndpointAnalyzer
         /// <summary>Whether any analyzed assembly registers <c>AutoValidateAntiforgeryTokenAttribute</c> as a global filter.</summary>
         public bool GlobalAntiforgery { get; set; }
 
+        /// <summary>Every operation id emitted so far, so a later method on the same verb and path gets an id of its own.</summary>
+        public HashSet<string> OperationIds { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Every (operation id, method id) pair the conventional expansion emitted: one method under two patterns that expand alike is one row.</summary>
+        public HashSet<(string OperationId, string MethodId)> ConventionalRows { get; } = [];
+
         /// <summary>The endpoints with their inputs, for the metadata-only security rules.</summary>
         public List<(ApiEndpoint Endpoint, IReadOnlyList<string> Sensitive, string? MassAssignmentDto)> ForSecurityRules() =>
             [.. Endpoints.Select(endpoint => Inputs.TryGetValue(endpoint, out var inputs) ? (endpoint, (IReadOnlyList<string>)inputs.Sensitive, inputs.MassAssignmentDto) : (endpoint, [], null))];
@@ -1287,12 +1293,21 @@ internal static class AssemblyEndpointAnalyzer
 
     private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader, string? exposingAssemblyPath = null)
     {
+        var operationId = $"op:{Framework}:{endpoint.FilePath}#{endpoint.HttpMethod}:{endpoint.Path}:{endpoint.MethodName}";
+        // The rule of the source pass: one method that two conventional patterns expand alike
+        // is one row, and a later method on the same verb and path takes its parameter list
+        // into the id, since ASP.NET maps one endpoint per method.
+        if (endpoint.RoutingKind == "Conventional" && !result.ConventionalRows.Add((operationId, methodId ?? string.Empty)))
+        {
+            return;
+        }
+
         if (token != 0)
         {
             result.Inputs[endpoint] = ClassifyInputs(reader, MetadataTokens.MethodDefinitionHandle(token & 0xFFFFFF));
         }
 
-        var operationId = $"op:{Framework}:{endpoint.FilePath}#{endpoint.HttpMethod}:{endpoint.Path}:{endpoint.MethodName}";
+        operationId = Frameworks.FrameworkIds.UniqueOperation(result.OperationIds, operationId, string.Empty, methodId);
         endpoint.OperationId = operationId;
         result.Endpoints.Add(endpoint);
         result.EntryPoints.Add(new EntryPoint

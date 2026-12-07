@@ -974,6 +974,14 @@ Two id and linking changes follow:
   by two controllers, used to collapse into one id. An operation with no verb (a SignalR
   hub method, a hosted worker, a queue consumer) keeps the bare operation name it always
   had; only a verb of `ANY` takes the path.
+- Two methods on one verb and path are two endpoints in ASP.NET, and both are listed:
+  `X(int)` and `X(string)` under one `[HttpGet("x")]`, or the overloads `List()` and
+  `List(int page)` of a conventional action (5.0 kept the first overload only, so the
+  second had no entry point). The first keeps the plain operation id, and a later one
+  takes its method name and parameter list as a suffix: `...#GET:/api/Dup/x:X(string)`
+  from source, `...#GET:/api/Dup/x:X(System.String)` from an assembly, whose ids already
+  end in the method name. One method that two conventional patterns expand to the same
+  verb and path stays one row.
 - An endpoint names the type that declares the action in its new `DeclaringType` field
   (`ToolsBase` under `ClassName: ToolsController`), and its location follows the declaring
   method's own file. With every inherited action carrying its own entry point, a flow links

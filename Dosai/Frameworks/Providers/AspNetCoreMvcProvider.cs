@@ -1082,14 +1082,16 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         {
             var declaredVersion = apiVersion ?? (apiVersions.Count == 1 ? apiVersions[0] : null);
             var operationId = FrameworkIds.Operation(service.Id, httpMethod, expanded.Path, action.ActionName);
-            // Overloaded conventional actions expand to one path and one id, and one row per
-            // id: the first emission wins (the 5.0 emittedIds rule, which applied to the
-            // conventional pass). Attribute emissions keep every selector row, the way ASP.NET
-            // keeps one endpoint per selector.
-            if (conventional is not null && !run.ConventionalOperationIds.Add(operationId))
+            // Two conventional patterns can expand one method to the same verb and path; that
+            // is one row. Overloads on one path are separate methods and keep their own rows
+            // and entry points, as ASP.NET maps one endpoint per method, so a later one takes
+            // its parameter list into the id.
+            if (conventional is not null && !run.ConventionalRows.Add((operationId, methodId)))
             {
                 continue;
             }
+
+            operationId = FrameworkIds.UniqueOperation(run.OperationIds, operationId, ":" + methodSymbol.Name, methodId);
 
             var endpointConfidence = expanded.Path is null ? "low" : conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
             var file = action.Location.FilePath is { Length: > 0 } path ? path : controller.FilePath;
@@ -1479,8 +1481,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     {
         public Dictionary<string, ServiceEmissionState> Services { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Every conventional operation id emitted this run: the set that keeps overloaded conventional actions on one row.</summary>
-        public HashSet<string> ConventionalOperationIds { get; } = new(StringComparer.Ordinal);
+        /// <summary>Every (operation id, method id) pair the conventional expansion emitted: one method under two patterns that expand alike is one row.</summary>
+        public HashSet<(string OperationId, string MethodId)> ConventionalRows { get; } = [];
+
+        /// <summary>Every operation id emitted this run, so a later method on the same verb and path gets an id of its own.</summary>
+        public HashSet<string> OperationIds { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Whether any controller declares an area, which makes the area a required route value of every action.</summary>
         public bool AreaIsRequiredValue { get; set; }
