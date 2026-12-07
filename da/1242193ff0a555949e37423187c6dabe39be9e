@@ -1,0 +1,45 @@
+Dosai.Tests/Frameworks/AdversarialReviewRegressionTests.cs
+  s_e4b7a3fbdaefd4::t_8c16f618845484 165
+Dosai.Tests/Frameworks/WebProviderTests.cs
+  s_2bab5f0f75a7c4::t_35eec4182b8a24 457-459
+Dosai.Tests/IlEndpointTests.cs
+  s_e4b7a3fbdaefd4::t_bb956b852f793f 227-228
+Dosai.Tests/Issue142143EndpointTests.cs
+  s_3bb5d7570fcca5::t_6ed4aa7638c531 239-240,242-244,265,303-306,348-349,352
+Dosai.Tests/Issue142143IlEndpointTests.cs
+  s_e4b7a3fbdaefd4::t_5a8e1b79c838b3 248,251
+Dosai.Tests/MvcReviewTests.cs
+  s_3bb5d7570fcca5::t_d1f54e90951398 220,412,414-415,417,451-452,458-465
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da1242193ff0a555949e37423187c6dabe39be9e",
+  "prompts": {},
+  "sessions": {
+    "s_2bab5f0f75a7c4": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_edf771e6-4ff9-4a4a-bef9-ea1839488677",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    },
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    },
+    "s_e4b7a3fbdaefd4": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_87bab444-39d0-4cfb-a53b-f9918b110ee1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
