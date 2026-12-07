@@ -1,0 +1,19 @@
+Dosai/DataFlowAssembly.cs
+  s_3bb5d7570fcca5::t_74e53f434974ed 2272-2275,2279-2281,2284-2285,2288-2292,5903-5906,5943
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "34cdf8bf192510c197220d4b901596b1f3fe791e",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
