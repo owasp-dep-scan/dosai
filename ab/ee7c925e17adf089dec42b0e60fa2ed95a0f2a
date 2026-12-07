@@ -1,0 +1,31 @@
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_b92deeb916924e 3974,3992-3993
+Dosai/CryptoAnalysis.cs
+  s_11e3bd56f51733::t_b92deeb916924e 2056,2073-2074
+Dosai/UnboundCalls.cs
+  s_11e3bd56f51733::t_b92deeb916924e 211-245
+  s_11e3bd56f51733::t_bc0f45039ec8f1 210
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_11e3bd56f51733::t_d7175f34b03259 785
+  s_11e3bd56f51733::t_e018ba1fd7bb41 720-744,746-772,774-779,783,790-791
+  s_11e3bd56f51733::t_1613346e133689 745,773,780-782,784,786-789
+  s_11e3bd56f51733::t_b1c007f91e63cd 714-715
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_b92deeb916924e 5414,5490-5491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "abee7c925e17adf089dec42b0e60fa2ed95a0f2a",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
