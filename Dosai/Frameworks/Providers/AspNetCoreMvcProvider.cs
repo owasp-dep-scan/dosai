@@ -1018,6 +1018,16 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         }
     }
 
+    /// <summary>What one emission routes: the controller, the action, the verb, and the routing kind and conventional pattern it came from.</summary>
+    private sealed record Emission(ControllerModel Controller, ActionModel Action, ServiceComponent Service, string HttpMethod, string RoutingKind, ResolvedRouteTemplate? Conventional, string? ConventionalPattern)
+    {
+        /// <summary>The template the row names: the conventional pattern, or the combined attribute template.</summary>
+        public string? RouteTemplate(string verbatim) => Conventional is null ? verbatim : ConventionalPattern;
+
+        /// <summary>The file of the running method, or the controller's when the method has no syntax.</summary>
+        public string File => Action.Location.FilePath is { Length: > 0 } path ? path : Controller.FilePath;
+    }
+
     /// <summary>
     ///     One endpoint row, its operation, its entry point and its taint seeds, shared by the
     ///     attribute and conventional emissions. Location and the method id follow the running
@@ -1038,51 +1048,13 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         ResolvedRouteTemplate? conventional = null,
         string? conventionalPattern = null)
     {
-        var tokens = new RouteTokenValues
-        {
-            Controller = controller.ControllerName,
-            Action = action.ActionName,
-            Area = controller.Area
-        };
-        ResolvedRouteTemplate resolved;
-        string verbatim;
-        if (conventional is not null)
-        {
-            // One path form for both routing kinds: the expansion's template re-resolves
-            // through the shared parser, so a conventional path carries bare parameter names
-            // like an attribute path does while RouteParameters keeps the constraints.
-            resolved = RouteTemplateResolver.Resolve(conventional.NormalizedTemplate);
-            verbatim = conventionalPattern ?? string.Empty;
-        }
-        else
-        {
-            verbatim = RouteTemplateResolver.Combine(classRoute, actionTemplate);
-            var route = action.Routes.FirstOrDefault(candidate => candidate.Template == actionTemplate);
-            resolved = route is null || route.Resolvable
-                ? RouteTemplateResolver.Resolve(verbatim, tokens)
-                : new ResolvedRouteTemplate { NormalizedTemplate = verbatim ?? string.Empty };
-        }
-
-        var methodSymbol = action.Symbol;
-        var methodId = Depscan.Dosai.FormatMethodSignature(methodSymbol.OriginalDefinition);
+        var emission = new Emission(controller, action, service, httpMethod, routingKind, conventional, conventionalPattern);
+        var (resolved, verbatim) = ResolveRoute(emission, classRoute, actionTemplate);
+        var methodId = Depscan.Dosai.FormatMethodSignature(action.Symbol.OriginalDefinition);
         var apiVersions = EffectiveApiVersions(controller.Attributes, action.Attributes);
-
-        // "{version:apiVersion}" has a statically known value domain: emit one concrete endpoint
-        // per declared API version instead of shipping the constraint inside the path.
         var versionParameter = resolved.Parameters.FirstOrDefault(parameter => parameter.Constraints.Any(constraint => constraint.Equals("apiVersion", StringComparison.OrdinalIgnoreCase)));
-        List<(string? ApiVersion, ResolvedRouteTemplate Template)> expansions;
-        if (versionParameter is not null && apiVersions.Count > 0)
-        {
-            expansions = apiVersions
-                .Select(version => ((string?)version, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, version)))
-                .ToList();
-        }
-        else
-        {
-            expansions = [((string?)null, resolved)];
-        }
 
-        foreach (var (apiVersion, expanded) in expansions)
+        foreach (var (apiVersion, expanded) in ApiVersionExpansions(resolved, versionParameter, apiVersions))
         {
             var declaredVersion = apiVersion ?? (apiVersions.Count == 1 ? apiVersions[0] : null);
             var operationId = FrameworkIds.Operation(service.Id, httpMethod, expanded.Path, action.ActionName);
@@ -1095,97 +1067,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 continue;
             }
 
-            operationId = FrameworkIds.UniqueOperation(run.OperationIds, operationId, ":" + methodSymbol.Name, methodId);
-
-            var endpointConfidence = expanded.Path is null ? "low" : conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
-            var file = action.Location.FilePath is { Length: > 0 } path ? path : controller.FilePath;
-
-            var endpoint = new ApiEndpoint
-            {
-                Path = expanded.Path,
-                FilePath = CodeLocation.From(ctx.BasePath, file).Path,
-                FileName = Path.GetFileName(file),
-                Namespace = controller.Namespace,
-                ClassName = controller.Symbol.Name,
-                DeclaringType = action.DeclaringTypeName,
-                MethodName = methodSymbol.Name,
-                HttpMethod = httpMethod,
-                Route = conventional is null ? verbatim : conventionalPattern,
-                EndpointKind = routingKind,
-                RoutingKind = routingKind,
-                Framework = "aspnetcore-mvc",
-                ServiceId = service.Id,
-                OperationId = operationId,
-                ApiVersion = declaredVersion,
-                Confidence = endpointConfidence,
-                LineNumber = action.Location.Line,
-                ColumnNumber = action.Location.Column,
-                RawUrls = controller.RawUrls,
-                Evidence = new AnalysisEvidence
-                {
-                    Kind = AnalysisEvidenceKind.FrameworkModel,
-                    Source = "aspnetcore-mvc",
-                    Description = conventional is not null
-                        ? $"Expanded conventional route pattern '{conventionalPattern}'."
-                        : expanded.Path is null
-                            ? "Route template could not be resolved to a path."
-                            : apiVersion is null ? $"Attribute-routed controller action (declared by {action.DeclaringTypeName})." : $"Attribute-routed controller action (API version {apiVersion}).",
-                    Confidence = endpointConfidence,
-                    FileName = Path.GetFileName(file),
-                    LineNumber = action.Location.Line,
-                    ColumnNumber = action.Location.Column
-                }
-            };
-            ApplyAuthorization(controller, action, endpoint);
-            if (conventional is null)
-            {
-                BindRouteParameters(endpoint, expanded.Parameters, action);
-            }
-            else
-            {
-                endpoint.RouteParameters = expanded.Parameters;
-            }
-
-            ApplyContentTypesAndVersion(endpoint, controller.Attributes, action.Attributes);
+            operationId = FrameworkIds.UniqueOperation(run.OperationIds, operationId, ":" + action.Symbol.Name, methodId);
+            var endpoint = BuildEndpoint(ctx, emission, expanded, verbatim, operationId, apiVersion, declaredVersion);
             results.ApiEndpoints.Add(endpoint);
 
-            var operation = new ServiceOperation
-            {
-                Id = operationId,
-                Name = action.ActionName,
-                HttpMethod = httpMethod,
-                Path = expanded.Path,
-                RouteTemplate = conventional is null ? verbatim : conventionalPattern,
-                RouteParameters = endpoint.RouteParameters,
-                RequestType = RequestTypeOf(methodSymbol),
-                ResponseType = methodSymbol.ReturnType?.ToDisplayString(),
-                ContentTypes = endpoint.ContentTypes,
-                MethodId = methodId,
-                Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired,
-                Confidence = endpoint.Confidence,
-                Location = CodeLocation.From(ctx.BasePath, file, action.Location.Line, action.Location.Column)
-            };
-            if (!string.IsNullOrWhiteSpace(declaredVersion))
-            {
-                operation.Properties["apiVersion"] = declaredVersion;
-            }
-
-            if (ctx.ClassifyData)
-            {
-                // Classify request/response DTOs from their members; every non-unknown
-                // classification names the triggering member (auditable).
-                var requestSymbol = methodSymbol.Parameters.FirstOrDefault(parameter => parameter.Type is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error } && !parameter.Type.Name.Contains("CancellationToken", StringComparison.Ordinal))?.Type;
-                if (requestSymbol is not null)
-                {
-                    service.Data.AddRange(DataClassifier.Describe(requestSymbol, ServiceDirections.Inbound, service.Id, "inbound"));
-                }
-
-                if (methodSymbol.ReturnType is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error })
-                {
-                    service.Data.AddRange(DataClassifier.Describe(methodSymbol.ReturnType, ServiceDirections.Outbound, service.Id, "outbound"));
-                }
-            }
-
+            var operation = BuildOperation(ctx, emission, endpoint, expanded, verbatim, operationId, methodId, declaredVersion);
             service.Operations.Add(operation);
             AddEndpointPath(service, expanded.Path, run);
             // ASP.NET parses a missing minor as 0, so [ApiVersion("1.0")] matches both the "1.0"
@@ -1195,67 +1081,211 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 AddEndpointPath(service, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, aliasVersion).Path, run);
             }
 
-            // Authorization is aggregated across the controller's actions, never assigned from whichever
-            // action happened to be visited last. A single [AllowAnonymous] action on an [Authorize]d
-            // controller makes the controller anonymously reachable, that is the fact a reviewer needs,
-            // while "authenticated" may only be claimed when every action requires authorization.
-            // The aggregates are kept beside the service (issue #142's M20): an Any/All over the
-            // operation list per endpoint made one controller with 24,000 actions quadratic.
-            operation.Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired;
-            foreach (var scheme in endpoint.AuthenticationSchemes) ProviderHelpers.AddDistinct(service.AuthenticationSchemes, scheme);
-            foreach (var policy in endpoint.AuthorizationPolicies) ProviderHelpers.AddDistinct(service.AuthorizationPolicies, policy);
-            foreach (var role in endpoint.Roles) ProviderHelpers.AddDistinct(service.Roles, role);
-
-            var state = run.Services[service.Id];
-            state.MethodIds.Add(methodId);
-            service.MethodIds.Add(methodId);
-            state.Count++;
-            if (operation.Authenticated == true)
-            {
-                state.AuthenticatedCount++;
-            }
-            else if (operation.Authenticated == false)
-            {
-                state.AnyAnonymous = true;
-            }
-
-            service.AllowAnonymous = state.AnyAnonymous ? true : null;
-            service.Authenticated = state.AnyAnonymous
-                ? false
-                : state.AuthenticatedCount == state.Count ? true : null;
-            service.TrustZone = state.AnyAnonymous
-                ? TrustZones.Public
-                : service.Authenticated == true ? TrustZones.Authenticated : TrustZones.Unknown;
-
-            results.EntryPoints.Add(new EntryPoint
-            {
-                Id = $"ep:{operationId}",
-                Kind = "HttpController",
-                MethodId = methodId,
-                MethodName = methodSymbol.Name,
-                ClassName = controller.Symbol.Name,
-                Namespace = controller.Namespace,
-                FileName = endpoint.FileName,
-                Path = endpoint.FilePath,
-                LineNumber = endpoint.LineNumber,
-                ColumnNumber = endpoint.ColumnNumber,
-                HttpMethod = httpMethod,
-                Route = expanded.Path ?? verbatim,
-                AuthorizationRequired = endpoint.AuthorizationRequired,
-                AuthorizationPolicies = endpoint.AuthorizationPolicies,
-                Roles = endpoint.Roles,
-                AllowAnonymous = endpoint.AllowAnonymous,
-                AuthenticationSchemes = endpoint.AuthenticationSchemes,
-                RequiredClaims = endpoint.RequiredClaims,
-                RequiredScopes = endpoint.RequiredScopes,
-                CorsPolicies = endpoint.CorsPolicies,
-                AntiForgeryRequired = endpoint.AntiForgeryRequired,
-                RawUrls = endpoint.RawUrls
-            });
-
+            AggregateAuthorization(service, operation, endpoint, methodId, run);
+            results.EntryPoints.Add(EntryPointOf(emission, endpoint, expanded, verbatim, operationId, methodId));
             AddTaintSeeds(results, endpoint, action, controller);
         }
     }
+
+    /// <summary>The resolved route of one emission and the verbatim template it came from.</summary>
+    private static (ResolvedRouteTemplate Resolved, string Verbatim) ResolveRoute(Emission emission, string? classRoute, string? actionTemplate)
+    {
+        if (emission.Conventional is { } conventional)
+        {
+            // One path form for both routing kinds: the expansion's template re-resolves
+            // through the shared parser, so a conventional path carries bare parameter names
+            // like an attribute path does while RouteParameters keeps the constraints.
+            return (RouteTemplateResolver.Resolve(conventional.NormalizedTemplate), emission.ConventionalPattern ?? string.Empty);
+        }
+
+        var tokens = new RouteTokenValues
+        {
+            Controller = emission.Controller.ControllerName,
+            Action = emission.Action.ActionName,
+            Area = emission.Controller.Area
+        };
+        var verbatim = RouteTemplateResolver.Combine(classRoute, actionTemplate);
+        var route = emission.Action.Routes.FirstOrDefault(candidate => candidate.Template == actionTemplate);
+        var resolved = route is null || route.Resolvable
+            ? RouteTemplateResolver.Resolve(verbatim, tokens)
+            : new ResolvedRouteTemplate { NormalizedTemplate = verbatim };
+        return (resolved, verbatim);
+    }
+
+    /// <summary>
+    ///     "{version:apiVersion}" has a statically known value domain: one concrete route per
+    ///     declared API version instead of the constraint inside the path, or the route alone.
+    /// </summary>
+    private static List<(string? ApiVersion, ResolvedRouteTemplate Template)> ApiVersionExpansions(ResolvedRouteTemplate resolved, RouteParameter? versionParameter, List<string> apiVersions) =>
+        versionParameter is not null && apiVersions.Count > 0
+            ? apiVersions.Select(version => ((string?)version, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, version))).ToList()
+            : [((string?)null, resolved)];
+
+    /// <summary>The endpoint row of one emission, with its authorization, route parameters and content types applied.</summary>
+    private static ApiEndpoint BuildEndpoint(FrameworkContext ctx, Emission emission, ResolvedRouteTemplate expanded, string verbatim, string operationId, string? apiVersion, string? declaredVersion)
+    {
+        var (controller, action) = (emission.Controller, emission.Action);
+        var endpointConfidence = expanded.Path is null ? "low" : emission.Conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
+        var file = emission.File;
+        var endpoint = new ApiEndpoint
+        {
+            Path = expanded.Path,
+            FilePath = CodeLocation.From(ctx.BasePath, file).Path,
+            FileName = Path.GetFileName(file),
+            Namespace = controller.Namespace,
+            ClassName = controller.Symbol.Name,
+            DeclaringType = action.DeclaringTypeName,
+            MethodName = action.Symbol.Name,
+            HttpMethod = emission.HttpMethod,
+            Route = emission.RouteTemplate(verbatim),
+            EndpointKind = emission.RoutingKind,
+            RoutingKind = emission.RoutingKind,
+            Framework = "aspnetcore-mvc",
+            ServiceId = emission.Service.Id,
+            OperationId = operationId,
+            ApiVersion = declaredVersion,
+            Confidence = endpointConfidence,
+            LineNumber = action.Location.Line,
+            ColumnNumber = action.Location.Column,
+            RawUrls = controller.RawUrls,
+            Evidence = new AnalysisEvidence
+            {
+                Kind = AnalysisEvidenceKind.FrameworkModel,
+                Source = "aspnetcore-mvc",
+                Description = emission.Conventional is not null
+                    ? $"Expanded conventional route pattern '{emission.ConventionalPattern}'."
+                    : expanded.Path is null
+                        ? "Route template could not be resolved to a path."
+                        : apiVersion is null ? $"Attribute-routed controller action (declared by {action.DeclaringTypeName})." : $"Attribute-routed controller action (API version {apiVersion}).",
+                Confidence = endpointConfidence,
+                FileName = Path.GetFileName(file),
+                LineNumber = action.Location.Line,
+                ColumnNumber = action.Location.Column
+            }
+        };
+        ApplyAuthorization(controller, action, endpoint);
+        if (emission.Conventional is null)
+        {
+            BindRouteParameters(endpoint, expanded.Parameters, action);
+        }
+        else
+        {
+            endpoint.RouteParameters = expanded.Parameters;
+        }
+
+        ApplyContentTypesAndVersion(endpoint, controller.Attributes, action.Attributes);
+        return endpoint;
+    }
+
+    /// <summary>The service operation of one endpoint row, with the request and response data classified onto the service when asked for.</summary>
+    private static ServiceOperation BuildOperation(FrameworkContext ctx, Emission emission, ApiEndpoint endpoint, ResolvedRouteTemplate expanded, string verbatim, string operationId, string methodId, string? declaredVersion)
+    {
+        var (action, service) = (emission.Action, emission.Service);
+        var methodSymbol = action.Symbol;
+        var operation = new ServiceOperation
+        {
+            Id = operationId,
+            Name = action.ActionName,
+            HttpMethod = emission.HttpMethod,
+            Path = expanded.Path,
+            RouteTemplate = emission.RouteTemplate(verbatim),
+            RouteParameters = endpoint.RouteParameters,
+            RequestType = RequestTypeOf(methodSymbol),
+            ResponseType = methodSymbol.ReturnType?.ToDisplayString(),
+            ContentTypes = endpoint.ContentTypes,
+            MethodId = methodId,
+            Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired,
+            Confidence = endpoint.Confidence,
+            Location = CodeLocation.From(ctx.BasePath, emission.File, action.Location.Line, action.Location.Column)
+        };
+        if (!string.IsNullOrWhiteSpace(declaredVersion))
+        {
+            operation.Properties["apiVersion"] = declaredVersion;
+        }
+
+        if (ctx.ClassifyData)
+        {
+            // Classify request/response DTOs from their members; every non-unknown
+            // classification names the triggering member (auditable).
+            var requestSymbol = methodSymbol.Parameters.FirstOrDefault(parameter => parameter.Type is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error } && !parameter.Type.Name.Contains("CancellationToken", StringComparison.Ordinal))?.Type;
+            if (requestSymbol is not null)
+            {
+                service.Data.AddRange(DataClassifier.Describe(requestSymbol, ServiceDirections.Inbound, service.Id, "inbound"));
+            }
+
+            if (methodSymbol.ReturnType is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error })
+            {
+                service.Data.AddRange(DataClassifier.Describe(methodSymbol.ReturnType, ServiceDirections.Outbound, service.Id, "outbound"));
+            }
+        }
+
+        return operation;
+    }
+
+    /// <summary>
+    ///     Authorization is aggregated across the controller's actions, never assigned from
+    ///     whichever action happened to be visited last. A single [AllowAnonymous] action on an
+    ///     [Authorize]d controller makes the controller anonymously reachable, that is the fact
+    ///     a reviewer needs, while "authenticated" may only be claimed when every action
+    ///     requires authorization. The aggregates are kept beside the service (issue #142's
+    ///     M20): an Any/All over the operation list per endpoint made one controller with
+    ///     24,000 actions quadratic.
+    /// </summary>
+    private static void AggregateAuthorization(ServiceComponent service, ServiceOperation operation, ApiEndpoint endpoint, string methodId, RunState run)
+    {
+        foreach (var scheme in endpoint.AuthenticationSchemes) ProviderHelpers.AddDistinct(service.AuthenticationSchemes, scheme);
+        foreach (var policy in endpoint.AuthorizationPolicies) ProviderHelpers.AddDistinct(service.AuthorizationPolicies, policy);
+        foreach (var role in endpoint.Roles) ProviderHelpers.AddDistinct(service.Roles, role);
+
+        var state = run.Services[service.Id];
+        state.MethodIds.Add(methodId);
+        service.MethodIds.Add(methodId);
+        state.Count++;
+        if (operation.Authenticated == true)
+        {
+            state.AuthenticatedCount++;
+        }
+        else if (operation.Authenticated == false)
+        {
+            state.AnyAnonymous = true;
+        }
+
+        service.AllowAnonymous = state.AnyAnonymous ? true : null;
+        service.Authenticated = state.AnyAnonymous
+            ? false
+            : state.AuthenticatedCount == state.Count ? true : null;
+        service.TrustZone = state.AnyAnonymous
+            ? TrustZones.Public
+            : service.Authenticated == true ? TrustZones.Authenticated : TrustZones.Unknown;
+    }
+
+    /// <summary>The entry point of one endpoint row, named by its operation id.</summary>
+    private static EntryPoint EntryPointOf(Emission emission, ApiEndpoint endpoint, ResolvedRouteTemplate expanded, string verbatim, string operationId, string methodId) =>
+        new()
+        {
+            Id = $"ep:{operationId}",
+            Kind = "HttpController",
+            MethodId = methodId,
+            MethodName = emission.Action.Symbol.Name,
+            ClassName = emission.Controller.Symbol.Name,
+            Namespace = emission.Controller.Namespace,
+            FileName = endpoint.FileName,
+            Path = endpoint.FilePath,
+            LineNumber = endpoint.LineNumber,
+            ColumnNumber = endpoint.ColumnNumber,
+            HttpMethod = emission.HttpMethod,
+            Route = expanded.Path ?? verbatim,
+            AuthorizationRequired = endpoint.AuthorizationRequired,
+            AuthorizationPolicies = endpoint.AuthorizationPolicies,
+            Roles = endpoint.Roles,
+            AllowAnonymous = endpoint.AllowAnonymous,
+            AuthenticationSchemes = endpoint.AuthenticationSchemes,
+            RequiredClaims = endpoint.RequiredClaims,
+            RequiredScopes = endpoint.RequiredScopes,
+            CorsPolicies = endpoint.CorsPolicies,
+            AntiForgeryRequired = endpoint.AntiForgeryRequired,
+            RawUrls = endpoint.RawUrls
+        };
 
     /// <summary>
     ///     One taint seed per action parameter and per route the action is exposed at: the seed

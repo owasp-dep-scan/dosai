@@ -1379,10 +1379,10 @@ internal static class AssemblyEndpointAnalyzer
         foreach (var authorize in attributes.Where(attribute => attribute.Name == "AuthorizeAttribute"))
         {
             endpoint.AuthorizationRequired = true;
-            if (authorize.FirstString is { } policy) AddDistinct(endpoint.AuthorizationPolicies, policy);
-            if (authorize.Named.GetValueOrDefault("Policy") is { } named) AddDistinct(endpoint.AuthorizationPolicies, named);
-            foreach (var role in (authorize.Named.GetValueOrDefault("Roles") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) AddDistinct(endpoint.Roles, role);
-            foreach (var scheme in (authorize.Named.GetValueOrDefault("AuthenticationSchemes") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) AddDistinct(endpoint.AuthenticationSchemes, scheme);
+            if (authorize.FirstString is { } policy) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthorizationPolicies, policy);
+            if (authorize.Named.GetValueOrDefault("Policy") is { } named) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthorizationPolicies, named);
+            foreach (var role in (authorize.Named.GetValueOrDefault("Roles") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) Frameworks.ProviderHelpers.AddDistinct(endpoint.Roles, role);
+            foreach (var scheme in (authorize.Named.GetValueOrDefault("AuthenticationSchemes") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthenticationSchemes, scheme);
         }
 
         // [AllowAnonymous] wins over every authorization attribute; their roles and policies stay
@@ -1542,43 +1542,6 @@ internal static class AssemblyEndpointAnalyzer
 
         public string GetTypeFromSpecification(MetadataReader reader, IReadOnlyList<string>? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
             reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
-    }
-
-    private static void AddDistinct(List<string> list, string value)
-    {
-        if (!list.Contains(value, StringComparer.Ordinal)) list.Add(value);
-    }
-
-    private static string Combine(string? prefix, string? template)
-    {
-        if (template is not null && (template.StartsWith('/') || template.StartsWith("~/", StringComparison.Ordinal)))
-        {
-            return "/" + template.TrimStart('~', '/');
-        }
-
-        var parts = new[] { prefix, template }.Where(part => !string.IsNullOrEmpty(part)).Select(part => part!.Trim('/'));
-        return "/" + string.Join('/', parts);
-    }
-
-    /// <summary>The type's attributes and those of the base types this assembly defines (a base controller's <c>[Authorize]</c>).</summary>
-    private static IEnumerable<DecodedAttribute> InheritedAttributes(MetadataReader reader, TypeDefinition type)
-    {
-        foreach (var attribute in Attributes(reader, type.GetCustomAttributes()))
-        {
-            yield return attribute;
-        }
-
-        var baseType = type.BaseType;
-        for (var depth = 0; depth < 16 && baseType.Kind == HandleKind.TypeDefinition; depth++)
-        {
-            var definition = reader.GetTypeDefinition((TypeDefinitionHandle)baseType);
-            foreach (var attribute in Attributes(reader, definition.GetCustomAttributes()).Where(attribute => attribute.Name is "AuthorizeAttribute" or "AllowAnonymousAttribute"))
-            {
-                yield return attribute;
-            }
-
-            baseType = definition.BaseType;
-        }
     }
 
     private sealed record DecodedAttribute(string Name, string? FirstString, Dictionary<string, string?> Named, List<object?>? Fixed = null);
