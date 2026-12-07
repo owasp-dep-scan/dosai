@@ -3971,6 +3971,24 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>
+        ///     Among candidates that are all declared in source, the ones in the caller's own
+        ///     project: the same rule the methods walker applies, so all three commands name the
+        ///     same target.
+        /// </summary>
+        private bool InCallerProject(IMethodSymbol candidate)
+        {
+            var callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(basePath, sourceFilePath, ".csproj");
+            if (callerProjectDirectory is null)
+            {
+                return false;
+            }
+
+            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
+            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(basePath, file, ".csproj") is { } candidateProject
+                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
+        }
+
+        /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
         ///     patterns are matched against the candidates' qualified names through the pattern
@@ -3986,7 +4004,7 @@ public static partial class DataFlowAnalyzer
                 return false;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, InCallerProject);
             if (call.Candidates.Count == 0)
             {
                 return false;
@@ -4068,8 +4086,41 @@ public static partial class DataFlowAnalyzer
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index);
             }
 
+            // The receiver of an unbound instance call can be what carries the taint, as the
+            // bound walker's SinkReceiver arm is: a sink whose patterns admit the receiver and
+            // a receiver the walk already taints give the same flow.
+            if (IsSinkArgument(matchedSinkPatterns, null)
+                && ReceiverSyntax(operation.Syntax) is { } receiverSyntax
+                && operation.ChildOperations.FirstOrDefault(child => child.Syntax == receiverSyntax) is { } receiverOperation
+                && GetTaint(receiverOperation) is { } receiverTaint
+                && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
+            {
+                var receiverSinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                    isSource: false,
+                    isSink: true,
+                    matchedPatterns: matchedSinkPatterns,
+                    category: sinkCategory,
+                    symbol: DescribeSymbol(representative),
+                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    code: operationText);
+                graph.AddEdges(receiverTaint.NodeIds, receiverSinkNode.Id, "SinkReceiver", receiverSyntax, sourceFilePath, "receiver");
+                graph.AddSlice(receiverTaint, receiverSinkNode, matchedSinkPatterns[0], SyntaxText(receiverSyntax), -1);
+            }
+
             return true;
         }
+
+        /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
+        private static SyntaxNode? ReceiverSyntax(SyntaxNode syntax) => syntax switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.Expression switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax elementAccess => elementAccess.Expression,
+                _ => null
+            },
+            _ => null
+        };
 
         public override void VisitReturn(IReturnOperation operation)
         {

@@ -5511,7 +5511,7 @@ public static partial class Dosai
             }
 
             var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, InCallerProject);
-            foreach (var candidate in call.Candidates)
+            foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
             {
                 if (candidate.Locations.Any(location => location.IsInSource))
                 {
@@ -5533,7 +5533,7 @@ public static partial class Dosai
                 // signature that needs a package no restore output supplies (System.Memory beside a
                 // net48 caller) fails overload resolution against methods that do exist. That call
                 // stays the unresolved site it always was; a single-family tree never takes this arm.
-                case UnboundCallKind.Candidates when calleeSyntax is not null && IsOverloadFailureIntoBridgedSource(call):
+                case UnboundCallKind.Candidates when calleeSyntax is not null && IsOverloadFailureIntoBridgedSource(call) && !HasErrorArgument(call):
                     if (UnresolvedSite(syntax, calleeSyntax) is { } bridged)
                     {
                         RecordSite(siteId, siteIsKnown);
@@ -5570,6 +5570,18 @@ public static partial class Dosai
             recordedSites.Add(siteId);
         }
 
+        /// <summary>
+        ///     Whether an argument of the call has an error type and every project of the tree
+        ///     is restored: the argument is then what failed (issue #144) and no restore can
+        ///     fix it, so the candidate rows answer and the restore wording would advise
+        ///     nothing. On a tree with unrestored projects the same shape stays the unresolved
+        ///     site it has been (issue #146): the argument may fail for the missing package,
+        ///     and restoring is what gives the call its target.
+        /// </summary>
+        private bool HasErrorArgument(UnboundCall call) =>
+            NuGetRestoreCache.IsEveryProjectRestored(rootPath)
+            && call.Arguments.Any(argument => model.GetTypeInfo(argument.Expression).Type is { TypeKind: TypeKind.Error });
+
         private bool IsOverloadFailureIntoBridgedSource(UnboundCall call) =>
             isBridgedTree is not null
             && call.Reason == CandidateReason.OverloadResolutionFailure
@@ -5596,6 +5608,23 @@ public static partial class Dosai
                 return;
             }
 
+            // Past the cap the site gives no rows, but its in-source candidates still keep
+            // their DeadCode protection: a member the call may reach is not unreachable.
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false);
+            foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
+            {
+                if (candidate.Locations.Any(location => location.IsInSource))
+                {
+                    candidateMethodIds.Add(renderCache.Signature(candidate));
+                }
+            }
+
+            if (call.Kind != UnboundCallKind.Missing)
+            {
+                droppedSiteKeys.Add(site.Key);
+                return;
+            }
+
             var purl = lateBound || site.Namespace is null
                 ? null
                 : purlResolver.Resolve(namespaceName: site.Namespace, location: sourceFilePath);
@@ -5606,7 +5635,7 @@ public static partial class Dosai
             }
 
             var resolution = ResolveCallers(operation, syntax.SpanStart);
-            if (resolution.Callers.Count == 0 || UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false).Kind != UnboundCallKind.Missing)
+            if (resolution.Callers.Count == 0)
             {
                 droppedSiteKeys.Add(site.Key);
                 return;
@@ -5748,6 +5777,11 @@ public static partial class Dosai
                 ? new IMethodSymbol?[] { null }
                 : call.IsLateBound ? call.Narrowed.Take(MaxLateBoundTargets).ToList<IMethodSymbol?>() : new IMethodSymbol?[] { call.Target };
             var reason = call.Kind == UnboundCallKind.DynamicReceiver ? "late-bound on a dynamic receiver" : call.Reason == CandidateReason.None ? "LateBound" : call.Reason.ToString();
+            // A guess between the candidates that remain scores 1 (a virtual candidate): the
+            // first in ordinal order is a choice of convenience, and reachability must not
+            // rank it as a bound call.
+            var isGuess = call.Kind != UnboundCallKind.DynamicReceiver && !call.IsLateBound && call.Narrowed.Count > 1 && targets[0] is not null;
+            var evidenceKind = isGuess ? AnalysisEvidenceKind.SourceRoslynVirtualCandidate : AnalysisEvidenceKind.SourceCandidate;
             var confidence = targets[0] is null || (!call.IsLateBound && call.Narrowed.Count > 1) ? "Low" : "Medium";
             var description = call.Kind == UnboundCallKind.DynamicReceiver
                 ? "Late-bound call on a dynamic receiver: the member is looked up at run time, so the row names it without a target."
@@ -5773,10 +5807,12 @@ public static partial class Dosai
                     continue;
                 }
 
-                var parameters = target is null ? null : UnboundCalls.ParametersFor(target, call.Arguments);
-                var argumentList = parameters is null
+                // The bound row of the same call renders the parameter list of the reduced
+                // method (an extension call's receiver is its first parameter), so a row looks
+                // the same whichever way it was recorded.
+                var argumentList = target is null
                     ? argumentExpressions
-                    : parameters.Select(parameter => parameter is null ? string.Empty : renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
+                    : (target.ReducedFrom ?? target).Parameters.Select(parameter => renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
                 var isInMetadata = target?.Locations.Any(locationInfo => locationInfo.IsInMetadata) == true;
                 var isInSource = target?.Locations.Any(locationInfo => locationInfo.IsInSource) == true;
                 var isInternal = target is not null && (isInSource || SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, model.Compilation.Assembly)) && !isInMetadata;
@@ -5814,12 +5850,12 @@ public static partial class Dosai
                         CallerNamespace = renderCache.Display(callerSymbol.ContainingNamespace),
                         CallerClass = GetNamedContainingTypeName(callerSymbol),
                         IsInternal = isInternal,
-                        EvidenceKind = AnalysisEvidenceKind.SourceCandidate,
+                        EvidenceKind = evidenceKind,
                         Evidence =
                         [
                             new AnalysisEvidence
                             {
-                                Kind = AnalysisEvidenceKind.SourceCandidate,
+                                Kind = evidenceKind,
                                 Source = "roslyn-source-candidate",
                                 Confidence = confidence,
                                 Description = description,

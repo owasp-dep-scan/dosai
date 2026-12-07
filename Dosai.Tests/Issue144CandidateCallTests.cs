@@ -79,7 +79,7 @@ public partial class AppJson : System.Text.Json.Serialization.JsonSerializerCont
         throw new InvalidOperationException($"marker '{marker}' not found");
     }
 
-    private static bool IsCandidate(MethodCalls call) => call.EvidenceKind.ToString() == "SourceCandidate";
+    private static bool IsCandidate(MethodCalls call) => call.EvidenceKind is AnalysisEvidenceKind.SourceCandidate or AnalysisEvidenceKind.SourceRoslynVirtualCandidate;
 
     private const string IssueProgram = """
 using System;

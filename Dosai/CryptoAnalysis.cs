@@ -2060,6 +2060,24 @@ public static partial class CryptoAnalyzer
         ///     same name in all of them, the call is recorded and its argument checks run as for
         ///     the bound call: they read parameters by name, which the overloads share.
         /// </summary>
+        /// <summary>
+        ///     Among candidates that are all declared in source, the ones in the caller's own
+        ///     project: the same rule the methods and data-flow walkers apply, so all three
+        ///     commands name the same target.
+        /// </summary>
+        private bool InCallerProject(IMethodSymbol candidate)
+        {
+            var callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(basePath, sourceFilePath, ".csproj");
+            if (callerProjectDirectory is null)
+            {
+                return false;
+            }
+
+            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
+            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(basePath, file, ".csproj") is { } candidateProject
+                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
+        }
+
         private void RecordCandidateCall(IOperation operation, bool lateBound)
         {
             if (!UnboundCalls.IsCallShape(operation.Syntax))
@@ -2067,7 +2085,7 @@ public static partial class CryptoAnalyzer
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, InCallerProject);
             if (call.Kind != UnboundCallKind.Candidates || !call.IsOneApi)
             {
                 return;

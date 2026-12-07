@@ -191,11 +191,13 @@ public static class Text
     public static string Clean(object value) => value?.ToString() ?? string.Empty;
 }
 """);
+        Write(System.IO.Path.Combine(fixture.Path, "App", "obj"), "project.assets.json", """{"version":3,"targets":{"net11.0":{}},"project":{"restore":{"projectPath":"App.csproj"},"frameworks":{"net11.0":{}}}}""");
+        Write(System.IO.Path.Combine(fixture.Path, "Shared", "obj"), "project.assets.json", """{"version":3,"targets":{"netstandard2.1":{}},"project":{"restore":{"projectPath":"Shared.csproj"},"frameworks":{"netstandard2.1":{}}}}""");
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // The argument is what failed, not a signature the family's references lack: the call
-        // keeps its candidates instead of the unresolved row that advises restoring.
+        // The tree is restored and the argument is what failed, so the call keeps its
+        // candidates instead of the unresolved row that advises restoring.
         var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Clean", StringComparison.Ordinal));
         Assert.True(IsCandidate(call), call.EvidenceKind.ToString());
         Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Unresolved:SharedNs.Text.Clean", StringComparison.Ordinal));

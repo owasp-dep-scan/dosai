@@ -55,7 +55,7 @@ public class ReferenceSetSideFindingTests
         var selectedPath = IlDataFlowParityTests.EmitAssembly(selected, "public class FromPackage { }", assemblyName: "Sample.Lib");
         var otherPath = IlDataFlowParityTests.EmitAssembly(other, "public class FromOtherTarget { }", assemblyName: "Sample.Other");
 
-        var set = new CompilationReferenceSet([], fixture.Path);
+        var set = new CompilationReferenceSet([], fixture.Path) { RestoreOffers = [selectedPath] };
         set.AddBuildOutput(otherPath, path => MetadataReference.CreateFromFile(path));
         set.AddBuildOutput(selectedPath, path => MetadataReference.CreateFromFile(path));
         set.AddRestoreCache(selectedPath, path => MetadataReference.CreateFromFile(path));
