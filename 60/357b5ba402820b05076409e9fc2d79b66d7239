@@ -1,0 +1,54 @@
+docs/migration-5.1.0.md
+  s_2dcc86c95ef181::t_f8e7f437977085 1265-1276
+Dosai.Tests/Dosai.Tests.csproj
+  s_2dcc86c95ef181::t_a43c1eda738d2a 24-28,64-66
+  s_2dcc86c95ef181::t_8b31a90ea0fb42 67-68
+Dosai/DataFlow.cs
+  s_2dcc86c95ef181::t_2f072bb427c049 347-348
+docs/commands.md
+  s_2dcc86c95ef181::t_166011692bb8f6 744-771
+Dosai.Tests/Issue135ReportSchemaTests.cs
+  s_2dcc86c95ef181::t_badf5c9044e27f 106-116
+  s_2dcc86c95ef181::t_f9d5b66f1c3fde 1-105,117-137
+docs/agent-workflows.md
+  s_2dcc86c95ef181::t_f8e7f437977085 194-199
+.github/workflows/test.yml
+  s_2dcc86c95ef181::t_a8a6e090d21833 458-459
+  s_2dcc86c95ef181::t_e34cc1eb18a82d 83-86,131,133
+  s_2dcc86c95ef181::t_6b8f27118dc7e7 130
+  s_2dcc86c95ef181::t_3c8b7466eabae4 132
+Dosai.Tests/Issue140MinimalApiRouteAttributionTests.cs
+  s_2dcc86c95ef181::t_94da0d71abb51d 30,271
+Dosai/ReportSchema.cs
+  s_2dcc86c95ef181::t_bfa94d276d2ccd 3
+  s_2dcc86c95ef181::t_8c10df7a54f95b 80-83,162
+  s_2dcc86c95ef181::t_4249ae04825f25 1-2,4-37,39-42,47-54,56-79,84-99,101-161,163-164
+  s_2dcc86c95ef181::t_e5da8e67f8202e 46,55,100
+  s_2dcc86c95ef181::t_91de6e8c264a1f 38,43-45
+Dosai/CommandLine.cs
+  s_2dcc86c95ef181::t_ee99c9532870dd 349-377
+schema/dosai-methods-5.1.0.schema.json
+  s_2dcc86c95ef181::t_bfa94d276d2ccd 1-11,14-449,452-1347,1350-1377,1380-1590,1593-1930,1933-2951,2954-3186,3189-3333
+  s_2dcc86c95ef181::t_8c10df7a54f95b 12-13,450-451,1348-1349,1378-1379,1591-1592,1931-1932,2952-2953,3187-3188
+schema/dosai-dataflows-5.1.0.schema.json
+  s_2dcc86c95ef181::t_8c10df7a54f95b 12-13,381-382,1656-1657,1765-1766
+  s_2dcc86c95ef181::t_bfa94d276d2ccd 1-11,14-380,383-1655,1658-1764,1767-1802
+Dosai.Tests/Issue173ConventionalRouteScopingTests.cs
+  s_2dcc86c95ef181::t_94da0d71abb51d 63,101,103,106,127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60357b5ba402820b05076409e9fc2d79b66d7239",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
