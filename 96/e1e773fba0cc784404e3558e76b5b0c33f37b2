@@ -1,0 +1,21 @@
+docs/migration-5.1.0.md
+  s_3bb5d7570fcca5::t_bd7138796ecf2b 941-944
+  s_3bb5d7570fcca5::t_f06f4f7a5f04c4 964-969
+  s_3bb5d7570fcca5::t_c401f2733b9826 974-976
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96e1e773fba0cc784404e3558e76b5b0c33f37b2",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
