@@ -78,6 +78,14 @@ public static partial class DataFlowAnalyzer
                 context.RegisterHandler(handler.AssemblyPath, handler);
             }
 
+            // The forwarders of every analyzed assembly, before any summary or body: a call
+            // whose parent type was forwarded meets the implementing assembly's summaries and
+            // stored field taints (a facade swap put a forwarding copy beside the app).
+            foreach (var assembly in assemblies)
+            {
+                summaryLookup.RegisterTypeForwarders(assembly.Reader);
+            }
+
             PruneUnreachableDependencyMethods(assemblies, context, result, DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts));
             CollectMethodSummaries(assemblies, context, summaries, summaryLookup);
             var readsByMethod = new Dictionary<(int Assembly, MethodDefinitionHandle Method), Dictionary<string, int>>();
@@ -557,43 +565,51 @@ public static partial class DataFlowAnalyzer
 
         foreach (var methodHandle in reader.MethodDefinitions)
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            foreach (var attributeHandle in method.GetCustomAttributes())
+            // One damaged row names no machine (the metadata of an inspected assembly is
+            // untrusted): skip the method, read the rest of the assembly.
+            try
             {
-                var attribute = reader.GetCustomAttribute(attributeHandle);
-                var kind = AssemblyCallGraphAnalyzer.StateMachineKindOf(reader, attribute);
-                if (kind == AssemblyCallGraphAnalyzer.StateMachineKind.None ||
-                    !AssemblyCallGraphAnalyzer.TryReadStateMachineTypeName(reader, attribute, out var typeName) ||
-                    !TryResolveStateMachineType(exactByName, openByName, AssemblyCallGraphAnalyzer.NormalizeStateMachineTypeName(typeName), out var machineHandle))
+                var method = reader.GetMethodDefinition(methodHandle);
+                foreach (var attributeHandle in method.GetCustomAttributes())
                 {
-                    continue;
-                }
-
-                var memberNames = kind switch
-                {
-                    AssemblyCallGraphAnalyzer.StateMachineKind.Iterator => (string[])["GetEnumerator", "MoveNext", "get_Current", "Dispose"],
-                    AssemblyCallGraphAnalyzer.StateMachineKind.AsyncIterator => ["GetAsyncEnumerator", "MoveNextAsync", "MoveNext", "DisposeAsync"],
-                    _ => ["MoveNext"]
-                };
-                var members = new List<MethodDefinitionHandle>();
-                foreach (var generatedHandle in reader.GetTypeDefinition(machineHandle).GetMethods())
-                {
-                    // The compiler names the interface members of a state machine as explicit
-                    // implementations (`System.Collections.Generic.IEnumerable<T>.GetEnumerator`,
-                    // `System.IDisposable.Dispose`), so the simple name is the part after the last dot.
-                    var generatedName = reader.GetString(reader.GetMethodDefinition(generatedHandle).Name);
-                    if (memberNames.Contains(generatedName[(generatedName.LastIndexOf('.') + 1)..]))
+                    var attribute = reader.GetCustomAttribute(attributeHandle);
+                    var kind = AssemblyCallGraphAnalyzer.StateMachineKindOf(reader, attribute);
+                    if (kind == AssemblyCallGraphAnalyzer.StateMachineKind.None ||
+                        !AssemblyCallGraphAnalyzer.TryReadStateMachineTypeName(reader, attribute, out var typeName) ||
+                        !TryResolveStateMachineType(exactByName, openByName, AssemblyCallGraphAnalyzer.NormalizeStateMachineTypeName(typeName), out var machineHandle))
                     {
-                        members.Add(generatedHandle);
+                        continue;
                     }
-                }
 
-                if (members.Count > 0)
-                {
-                    result[MetadataTokens.GetToken(methodHandle)] = members;
-                }
+                    var memberNames = kind switch
+                    {
+                        AssemblyCallGraphAnalyzer.StateMachineKind.Iterator => (string[])["GetEnumerator", "MoveNext", "get_Current", "Dispose"],
+                        AssemblyCallGraphAnalyzer.StateMachineKind.AsyncIterator => ["GetAsyncEnumerator", "MoveNextAsync", "MoveNext", "DisposeAsync"],
+                        _ => ["MoveNext"]
+                    };
+                    var members = new List<MethodDefinitionHandle>();
+                    foreach (var generatedHandle in reader.GetTypeDefinition(machineHandle).GetMethods())
+                    {
+                        // The compiler names the interface members of a state machine as explicit
+                        // implementations (`System.Collections.Generic.IEnumerable<T>.GetEnumerator`,
+                        // `System.IDisposable.Dispose`), so the simple name is the part after the last dot.
+                        var generatedName = reader.GetString(reader.GetMethodDefinition(generatedHandle).Name);
+                        if (memberNames.Contains(generatedName[(generatedName.LastIndexOf('.') + 1)..]))
+                        {
+                            members.Add(generatedHandle);
+                        }
+                    }
 
-                break;
+                    if (members.Count > 0)
+                    {
+                        result[MetadataTokens.GetToken(methodHandle)] = members;
+                    }
+
+                    break;
+                }
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+            {
             }
         }
 
@@ -676,6 +692,26 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>A method symbol opened the same way, so a closed-generic call site meets the definition its summary is keyed by (issue #158).</summary>
         internal static string OpenMethodSymbol(string symbol) => OpenName(symbol);
+
+        /// <summary>
+        ///     A call-site symbol's open key for the summary lookup: the arity markers and the
+        ///     argument lists of the containing types and the method come off; the parameter list
+        ///     and return type stay closed. <c>Cache`1&lt;int&gt;.Get&lt;string&gt;(List`1&lt;int&gt;)</c> opens to
+        ///     <c>Cache.Get(List`1&lt;int&gt;)</c>, which an open definition meets when its own parameter
+        ///     types are closed. Opening the parameter types too made one overload's summary
+        ///     answer another's call: <c>Over2(Tuple`1&lt;object&gt;)</c> met <c>Over2(Tuple`1&lt;string&gt;)</c>
+        ///     through <c>Over2(Tuple)</c> (review of the 2026-12 IL work).
+        /// </summary>
+        internal static string OpenCallSymbol(string symbol)
+        {
+            var parameterStart = symbol.IndexOf('(', StringComparison.Ordinal);
+            if (parameterStart < 0)
+            {
+                return OpenName(symbol);
+            }
+
+            return OpenName(symbol[..parameterStart]) + symbol[parameterStart..];
+        }
 
         public static ReachKind? KindOf(OpCode opCode)
         {
@@ -1687,6 +1723,13 @@ public static partial class DataFlowAnalyzer
         {
             context.RecordDiagnostic($"Could not analyze IL body {DescribeMethod(assembly.Reader, methodHandle, method)} in {assembly.Path}: {ex.Message}");
         }
+        catch (NullReferenceException)
+        {
+            // The interpreter read a value the metadata does not resolve (review of the 2026-12
+            // IL work: the report must survive a damaged or crafted assembly, which the runtime
+            // itself refuses to run). One diagnostic names the method; the run continues.
+            context.RecordDiagnostic($"Could not analyze IL body {DescribeMethod(assembly.Reader, methodHandle, method)} in {assembly.Path}: the IL interpreter read a value the assembly's metadata does not resolve, so this method's flows are not reported.");
+        }
         finally
         {
             if (context.EndMethodReads() is { } reads)
@@ -1779,13 +1822,16 @@ public static partial class DataFlowAnalyzer
         var exceptionRegions = body.ExceptionRegions.ToList();
         // A delegate built in this body wraps the member its ldftn loaded (issue #158): the
         // pointer is the argument a delegate constructor stores, and Invoke on the delegate is
-        // a call to the member. Kept to this method; a delegate passed on is not followed.
+        // a call to the member. Kept to this method; a delegate passed on is not followed. A
+        // token that resolves to no member (a damaged or crafted assembly) loads no target: a
+        // null entry here came back out of the map at the Invoke and crashed the interpreter.
         var functionPointerTargets = new Dictionary<int, AssemblyMemberInfo>();
         foreach (var instruction in instructions)
         {
-            if ((instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) && instruction.Operand is int targetToken)
+            if ((instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) && instruction.Operand is int targetToken &&
+                ResolveMember(reader, targetToken) is { } pointerTarget)
             {
-                functionPointerTargets[instruction.Offset] = ResolveMember(reader, targetToken);
+                functionPointerTargets[instruction.Offset] = pointerTarget;
             }
         }
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
@@ -2223,22 +2269,27 @@ public static partial class DataFlowAnalyzer
             }
 
             // `newobj SomeDelegate(this, ldftn target)`: the wrapper is a call to the target
-            // (issue #158), whose argument slots the Invoke site binds.
+            // (issue #158), whose argument slots the Invoke site binds. The bound receiver
+            // rides along: an instance target's `this` is the display class or object the
+            // delegate was built over (the first argument), whose members hold the captured
+            // state the target's reads and writes go through.
             if (functionPointerTargets is not null && argumentOrigins.Count > 0 &&
                 argumentOrigins[^1] is { } pointerOrigin && functionPointerTargets.TryGetValue(pointerOrigin, out var wrapped))
             {
-                state.DelegateTargets[instruction.Offset] = wrapped;
+                var boundReceiverTaint = wrapped.HasThis && argumentTaints.Count > 0 ? argumentTaints[0] : null;
+                var boundReceiverOrigin = wrapped.HasThis && argumentOrigins.Count > 0 ? argumentOrigins[0] : null;
+                state.DelegateTargets[instruction.Offset] = (wrapped, boundReceiverTaint, boundReceiverOrigin);
             }
         }
-        else if (member.HasThis && member.Name == "Invoke" && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var target) &&
-                 target.ParameterCount == member.ParameterCount)
+        else if (member.HasThis && member.Name == "Invoke" && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var bound) &&
+                 bound.Target.ParameterCount == member.ParameterCount)
         {
             // Invoke on a delegate whose target this method built: the arguments are the
-            // target's arguments, and the call site reads what the target returns. The
-            // delegate object itself is not the receiver the target sees.
-            member = target;
-            receiverTaint = null;
-            receiverOrigin = null;
+            // target's arguments, and the call site reads what the target returns. The bound
+            // receiver is the target's `this`; the delegate object itself is not.
+            member = bound.Target;
+            receiverTaint = bound.ReceiverTaint;
+            receiverOrigin = bound.ReceiverOrigin;
         }
 
         // Objects passed to the callee escape: what it may read of them is their stored state.
@@ -2354,7 +2405,11 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, out var summary);
+        // The open key answers a closed-generic call site only: its symbol names an
+        // instantiated shape no definition is keyed by. A non-generic call's symbol is a
+        // definition's own shape, and the stripped-key answer once made one overload's
+        // summary answer another's call.
+        summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var summary);
         if (summary is not null)
         {
             foreach (var sinkParameterIndex in summary.SinkParameterIndexes)
@@ -2738,8 +2793,23 @@ public static partial class DataFlowAnalyzer
         var exceptionRegions = body.ExceptionRegions.ToList();
         // A delegate this method builds and invokes itself wraps the member its ldftn loaded
         // (issue #158): when the method ldftns exactly one target, Invoke is a call to it, and
-        // the summary carries the target's stores, sinks and returns for every caller.
+        // the summary carries the target's stores, sinks and returns for every caller. The
+        // rewrite binds only where the receiver is the delegate object this method constructed:
+        // each ldftn site is remembered so the newobj that took its pointer can be marked.
         var summaryDelegateTarget = SingleFunctionPointerTarget(instructions, reader);
+        HashSet<int>? pointerSites = null;
+        if (summaryDelegateTarget is not null)
+        {
+            pointerSites = [];
+            foreach (var instruction in instructions)
+            {
+                if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn)
+                {
+                    pointerSites.Add(instruction.Offset);
+                }
+            }
+        }
+
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var argumentTaints = new Dictionary<int, AssemblySummaryTaint?>();
         foreach (var parameterHandle in method.GetParameters())
@@ -2801,28 +2871,48 @@ public static partial class DataFlowAnalyzer
 
             if (TryGetLdargIndex(opCode, instruction.Operand, out var ldargIndex))
             {
-                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null);
+                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null,
+                    state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetStargIndex(opCode, instruction.Operand, out var stargIndex))
             {
-                state.Arguments[stargIndex] = state.Pop();
+                var (storedArgument, storedArgumentOrigin) = state.PopWithOrigin();
+                state.Arguments[stargIndex] = storedArgument;
+                SetOrigin(state.ArgumentOrigins, stargIndex, storedArgumentOrigin);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetLdlocIndex(opCode, instruction.Operand, out var ldlocIndex))
             {
-                state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null);
+                state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null,
+                    state.LocalOrigins.TryGetValue(ldlocIndex, out var localOrigin) ? localOrigin : null);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetStlocIndex(opCode, instruction.Operand, out var stlocIndex))
             {
-                state.Locals[stlocIndex] = state.Pop();
+                var (storedLocal, storedLocalOrigin) = state.PopWithOrigin();
+                SetOrigin(state.LocalOrigins, stlocIndex, storedLocalOrigin);
+                state.Locals[stlocIndex] = storedLocal;
+                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                continue;
+            }
+
+            if (opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn)
+            {
+                // The pointer carries its load site as the origin, so the delegate constructor
+                // that takes it can be marked as this method's own construction.
+                if (opCode == OpCodes.Ldvirtftn)
+                {
+                    _ = state.Pop();
+                }
+
+                state.Push(null, instruction.Offset);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -2895,7 +2985,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, summaryDelegateTarget);
+                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, summaryDelegateTarget, pointerSites);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -2963,7 +3053,7 @@ public static partial class DataFlowAnalyzer
         return summary;
     }
 
-    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, AssemblyMemberInfo? summaryDelegateTarget = null)
+    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, AssemblyMemberInfo? summaryDelegateTarget = null, HashSet<int>? pointerSites = null)
     {
         if (instruction.Operand is not int token || ResolveMember(reader, token) is not { } member)
         {
@@ -2971,38 +3061,64 @@ public static partial class DataFlowAnalyzer
             return;
         }
 
-        // Invoke on the delegate this method built over its one ldftn target is a call to that
-        // target. A delegate that derives from a parameter is a caller's callback, not the
-        // target, so it keeps the plain Invoke. The delegate object is popped as the Invoke's
-        // receiver either way; the target never sees it as its own receiver.
-        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
-                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
-                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
-                                 state.Stack.Count > member.ParameterCount &&
-                                 !(state.Stack[^(member.ParameterCount + 1)]?.ParameterIndexes.Exists(index => index >= 0) ?? false);
         var argumentTaints = new List<AssemblySummaryTaint?>();
-        for (var i = 0; i < member.ParameterCount; i++) argumentTaints.Add(state.Pop());
-        argumentTaints.Reverse();
-        AssemblySummaryTaint? receiverTaint;
-        if (invokesOwnDelegate)
+        var argumentOrigins = new List<int?>();
+        for (var i = 0; i < member.ParameterCount; i++)
         {
-            _ = state.Pop();
+            var (argument, argumentOrigin) = state.PopWithOrigin();
+            argumentTaints.Add(argument);
+            argumentOrigins.Add(argumentOrigin);
+        }
+        argumentTaints.Reverse();
+        argumentOrigins.Reverse();
+        AssemblySummaryTaint? receiverTaint;
+        int? receiverOrigin;
+        if (opCode == OpCodes.Newobj)
+        {
+            // A constructed object is a new identity: its construction site is the origin.
+            receiverOrigin = instruction.Offset;
+            // A delegate construction over this method's own ldftn marks its site, so an
+            // Invoke on the object is a call to the target. The constructed type must be a
+            // delegate: the site alone would stand for any constructor whose last argument a
+            // function pointer fed.
+            if (pointerSites is not null && summaryDelegateTarget is not null && argumentOrigins.Count > 0 &&
+                argumentOrigins[^1] is { } pointerOrigin && pointerSites.Contains(pointerOrigin) && IsDelegateConstructor(reader, token))
+            {
+                state.DelegateCtorSites.Add(instruction.Offset);
+            }
+
             receiverTaint = null;
-            member = summaryDelegateTarget!;
         }
         else
         {
-            receiverTaint = member.HasThis && opCode != OpCodes.Newobj ? state.Pop() : null;
+            (receiverTaint, receiverOrigin) = member.HasThis ? state.PopWithOrigin() : (null, null);
+        }
+
+        // Invoke on the delegate this method constructed over its one ldftn target is a call
+        // to that target: the receiver must be an object a delegate construction in this
+        // method built. A delegate read from a field, or one derived from a parameter, is a
+        // caller's callback, not the target, so it keeps the plain Invoke. The delegate
+        // object is dropped as the receiver either way; the target never sees it as its own.
+        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
+                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
+                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
+                                 receiverOrigin is { } site && state.DelegateCtorSites.Contains(site);
+        if (invokesOwnDelegate)
+        {
+            member = summaryDelegateTarget!;
+            receiverTaint = null;
+            receiverOrigin = null;
         }
         AssemblySummaryTaint? TaintAt(int index) => index == ReceiverIndex ? receiverTaint : index >= 0 && index < argumentTaints.Count ? argumentTaints[index] : null;
 
         // A helper that returns a source: the caller's value is the source.
         var sourcePatterns = context.MatchSource(member).Concat(context.MatchPropertySource(reader, token, member)).Distinct().ToList();
+        var resultOrigin = opCode == OpCodes.Newobj ? receiverOrigin : null;
         if (sourcePatterns.Count > 0)
         {
             if (!member.ReturnsVoid || opCode == OpCodes.Newobj)
             {
-                state.Push(new AssemblySummaryTaint([], Sources: sourcePatterns));
+                state.Push(new AssemblySummaryTaint([], Sources: sourcePatterns), resultOrigin);
             }
 
             return;
@@ -3030,7 +3146,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, out var calleeSummary))
+        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var calleeSummary) && calleeSummary is not null)
         {
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
@@ -3062,23 +3178,89 @@ public static partial class DataFlowAnalyzer
             var returnTaints = calleeSummary.ReturnParameterIndexes.Select(TaintAt).OfType<AssemblySummaryTaint>().ToList();
             if (calleeSummary.ReturnFields.Count > 0) returnTaints.Add(new AssemblySummaryTaint([], [.. calleeSummary.ReturnFields]));
             if (calleeSummary.ReturnSources.Count > 0) returnTaints.Add(new AssemblySummaryTaint([], Sources: [.. calleeSummary.ReturnSources]));
-            state.Push(CombineSummaryTaints(returnTaints));
+            state.Push(CombineSummaryTaints(returnTaints), resultOrigin);
             return;
         }
 
         if (member.ReturnType == "bool")
         {
             // A decision about the value, not the value.
-            state.Push(null);
+            state.Push(null, resultOrigin);
             return;
         }
 
         var passthroughPatterns = context.MatchPassthrough(member).ToList();
-        state.Push(passthroughPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal) ? combined : null);
+        state.Push(passthroughPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal) ? combined : null, resultOrigin);
+    }
+
+    /// <summary>
+    ///     Whether the constructed type is a delegate: every delegate type's constructor takes
+    ///     (object, native int) and the runtime refuses any other shape, so the constructor's
+    ///     own signature says delegate or not without opening the referenced assemblies.
+    /// </summary>
+    private static bool IsDelegateConstructor(MetadataReader reader, int token)
+    {
+        try
+        {
+            var handle = MetadataTokens.EntityHandle(token);
+            var signature = handle.Kind switch
+            {
+                HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)handle).Signature,
+                HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)handle).Signature,
+                _ => default
+            };
+            if (signature.IsNil)
+            {
+                return false;
+            }
+
+            var blob = reader.GetBlobReader(signature);
+            if (blob.RemainingBytes == 0)
+            {
+                return false;
+            }
+
+            var header = blob.ReadByte();
+            if ((header & 0x10) != 0 && blob.RemainingBytes > 0)
+            {
+                _ = blob.ReadCompressedInteger(); // generic parameter count
+            }
+
+            var parameterCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
+            if (parameterCount != 2 || blob.RemainingBytes < 3)
+            {
+                return false;
+            }
+
+            _ = blob.ReadCompressedInteger(); // return type: void
+            return blob.ReadByte() == 0x1c && blob.ReadByte() == 0x18; // (object, native int)
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A sanitizer that neutralizes every sink: no taint kinds removed and no sink categories named.</summary>
     private static bool IsUnscopedSanitizer(DataFlowPattern pattern) => pattern.RemovesTaintKinds.Count == 0 && pattern.SanitizesCategories.Count == 0;
+
+    /// <summary>
+    ///     Whether a call site names a closed generic shape: a method specification, or a member
+    ///     reference whose parent is a type specification (the instantiated shape of a generic
+    ///     type). Such a symbol names no definition's own key, which is what the open key
+    ///     bridge is for; every other call site answers exactly or not at all.
+    /// </summary>
+    private static bool IsClosedGenericCallSite(MetadataReader reader, int token)
+    {
+        var handle = MetadataTokens.EntityHandle(token);
+        if (handle.Kind == HandleKind.MethodSpecification)
+        {
+            return true;
+        }
+
+        return handle.Kind == HandleKind.MemberReference &&
+               reader.GetMemberReference((MemberReferenceHandle)handle).Parent.Kind == HandleKind.TypeSpecification;
+    }
 
     /// <summary>
     ///     The argument positions (<see cref="ReceiverIndex" /> for the receiver) a sink call is
@@ -3375,8 +3557,10 @@ public static partial class DataFlowAnalyzer
     ///     the field, then its symbol. A symbol alone (<c>&lt;&gt;c.&lt;&gt;9__0_0</c>, the cached
     ///     lambda field every C# assembly declares) named one field in every assembly of the tree,
     ///     so a taint stored in one package's lambda cache flowed into an unrelated package's. A
-    ///     field of another assembly is keyed by the assembly its type reference resolves to, so
-    ///     the writer's and the reader's keys still meet (<c>Lib.Settings.Template</c>).
+    ///     field of another assembly is keyed by the assembly its type reference resolves to,
+    ///     following the inspected assembly's type forwarders, so the writer's and the reader's
+    ///     keys still meet (<c>Lib.Settings.Template</c>), also when a facade swap put a
+    ///     forwarding copy of the referenced assembly beside the app.
     /// </summary>
     private static string FieldTaintKey(MetadataReader reader, int fieldToken, string symbol)
     {
@@ -3384,7 +3568,7 @@ public static partial class DataFlowAnalyzer
         var scope = handle.Kind switch
         {
             HandleKind.FieldDefinition => OwnAssemblyName(reader),
-            HandleKind.MemberReference => DeclaringAssemblyName(reader, reader.GetMemberReference((MemberReferenceHandle)handle).Parent),
+            HandleKind.MemberReference => ForwardedDeclaringAssemblyName(reader, reader.GetMemberReference((MemberReferenceHandle)handle).Parent),
             _ => null
         };
         return $"{scope}\u001f{symbol}";
@@ -3392,6 +3576,122 @@ public static partial class DataFlowAnalyzer
 
     private static string OwnAssemblyName(MetadataReader reader) =>
         reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : reader.GetString(reader.GetModuleDefinition().Name);
+
+    /// <summary>
+    ///     The assembly a field reference's declaring type lives in: the scope its outermost
+    ///     type reference names, then that assembly's forwarders. A nested forwarded type has
+    ///     its own row whose implementation names the enclosing row, so the walk composes rows
+    ///     until it reaches an assembly reference; bounded at four hops with a seen-set over
+    ///     the rows, the way the summary lookups follow the same chain.
+    /// </summary>
+    private static string? ForwardedDeclaringAssemblyName(MetadataReader reader, EntityHandle parent)
+    {
+        string? scope = null;
+        var ns = string.Empty;
+        var name = string.Empty;
+        var seen = new HashSet<EntityHandle>();
+        for (var depth = 0; depth < 64; depth++)
+        {
+            if (!seen.Add(parent))
+            {
+                return null;
+            }
+
+            switch (parent.Kind)
+            {
+                case HandleKind.TypeDefinition:
+                    return OwnAssemblyName(reader);
+                case HandleKind.TypeSpecification:
+                    // A generic instance: the scope of the generic type it instantiates.
+                    var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                    if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                    {
+                        return null;
+                    }
+
+                    blob.ReadSignatureTypeCode();
+                    parent = blob.ReadTypeHandle();
+                    continue;
+                case HandleKind.TypeReference:
+                    var reference = reader.GetTypeReference((TypeReferenceHandle)parent);
+                    var innerScope = reference.ResolutionScope;
+                    ns = reader.GetString(reference.Namespace);
+                    name = reader.GetString(reference.Name);
+                    switch (innerScope.Kind)
+                    {
+                        case HandleKind.AssemblyReference:
+                            scope = reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)innerScope).Name);
+                            return FollowTypeForwarders(reader, scope, ns, name);
+                        case HandleKind.TypeReference:
+                            // A nested type: its enclosing type's scope.
+                            parent = innerScope;
+                            continue;
+                        case HandleKind.ModuleDefinition:
+                        case HandleKind.ModuleReference:
+                            return OwnAssemblyName(reader);
+                        default:
+                            return null;
+                    }
+                default:
+                    return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Where the inspected assembly's forwarders send a type, or the scope it names when none does.</summary>
+    private static string? FollowTypeForwarders(MetadataReader reader, string assemblyName, string ns, string name)
+    {
+        var currentNs = ns;
+        var currentName = name;
+        var seen = new HashSet<ExportedTypeHandle>();
+        for (var hop = 0; hop < 4; hop++)
+        {
+            EntityHandle implementation = default;
+            var forwarded = false;
+            foreach (var handle in reader.ExportedTypes)
+            {
+                try
+                {
+                    var exported = reader.GetExportedType(handle);
+                    if (!exported.IsForwarder || !reader.StringComparer.Equals(exported.Namespace, currentNs) || !reader.StringComparer.Equals(exported.Name, currentName))
+                    {
+                        continue;
+                    }
+
+                    implementation = exported.Implementation;
+                    forwarded = true;
+                    break;
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+                {
+                    // One damaged row forwards nothing.
+                }
+            }
+
+            if (!forwarded)
+            {
+                return assemblyName;
+            }
+
+            if (implementation.Kind == HandleKind.AssemblyReference)
+            {
+                return reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)implementation).Name);
+            }
+
+            if (implementation.Kind != HandleKind.ExportedType || !seen.Add((ExportedTypeHandle)implementation))
+            {
+                return assemblyName;
+            }
+
+            var outer = reader.GetExportedType((ExportedTypeHandle)implementation);
+            currentNs = reader.GetString(outer.Namespace);
+            currentName = reader.GetString(outer.Name);
+        }
+
+        return assemblyName;
+    }
 
     /// <summary>The assembly a member reference's parent type lives in; the analyzed assembly for its own types.</summary>
     private static string? DeclaringAssemblyName(MetadataReader reader, EntityHandle parent)
@@ -3563,9 +3863,19 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob)
+    /// <summary>
+    ///     Nesting levels a signature type read follows. Every recursive shape here consumes at
+    ///     least one byte per level, so a crafted blob could otherwise drive the recursion as
+    ///     deep as the blob heap is long and overflow the stack; real signatures nest a handful
+    ///     of levels. The same bound the qualified-name walks use.
+    /// </summary>
+    private const int MaxSignatureDepth = 64;
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => ReadSignatureType(reader, ref blob, 0);
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        if (blob.RemainingBytes <= 0)
+        if (blob.RemainingBytes <= 0 || depth > MaxSignatureDepth)
         {
             return string.Empty;
         }
@@ -3573,10 +3883,10 @@ public static partial class DataFlowAnalyzer
         var rawElement = blob.ReadByte();
         if (rawElement == 0x15)
         {
-            var genericType = ReadSignatureType(reader, ref blob);
+            var genericType = ReadSignatureType(reader, ref blob, depth + 1);
             var argumentCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var arguments = new List<string>();
-            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob));
+            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, depth + 1));
             return $"{genericType}<{string.Join(',', arguments)}>";
         }
         if (rawElement is 0x11 or 0x12) // valuetype/class followed by a TypeDefOrRef coded token
@@ -3584,27 +3894,27 @@ public static partial class DataFlowAnalyzer
             return blob.RemainingBytes > 0 ? ResolveTypeDefOrRef(reader, blob.ReadCompressedInteger()) : "object";
         }
 
-        if (rawElement == 0x14) return ReadArraySignatureType(reader, ref blob);
+        if (rawElement == 0x14) return ReadArraySignatureType(reader, ref blob, depth);
 
         if (rawElement == 0x1d) // SZARRAY
         {
-            return ReadSignatureType(reader, ref blob) + "[]";
+            return ReadSignatureType(reader, ref blob, depth + 1) + "[]";
         }
 
         if (rawElement == 0x10 && blob.RemainingBytes > 0) // BYREF
         {
-            return ReadSignatureType(reader, ref blob) + "&";
+            return ReadSignatureType(reader, ref blob, depth + 1) + "&";
         }
 
-        if (rawElement == 0x0f) return ReadSignatureType(reader, ref blob) + "*";
+        if (rawElement == 0x0f) return ReadSignatureType(reader, ref blob, depth + 1) + "*";
         if (rawElement == 0x13) return $"!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (rawElement == 0x1e) return $"!!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (rawElement is 0x1f or 0x20)
         {
             if (blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
-            return ReadSignatureType(reader, ref blob);
+            return ReadSignatureType(reader, ref blob, depth + 1);
         }
-        if (rawElement is 0x45 or 0x41) return ReadSignatureType(reader, ref blob);
+        if (rawElement is 0x45 or 0x41) return ReadSignatureType(reader, ref blob, depth + 1);
 
         var element = (SignatureTypeCode)rawElement;
         return element switch
@@ -3628,9 +3938,9 @@ public static partial class DataFlowAnalyzer
         };
     }
 
-    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob)
+    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        var elementType = ReadSignatureType(reader, ref blob);
+        var elementType = ReadSignatureType(reader, ref blob, depth + 1);
         if (blob.RemainingBytes <= 0) return elementType + "[]";
         var rank = blob.ReadCompressedInteger();
         var sizes = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
@@ -5365,6 +5675,16 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
 
+        // Keys a second distinct symbol claimed: they answer nothing. First-entry-wins made
+        // the answer depend on which assembly settled first, and two claims of one open key
+        // say the key cannot tell the candidates apart.
+        private readonly HashSet<string> _ambiguous = new(StringComparer.Ordinal);
+
+        // The type forwarders of the analyzed assemblies, keyed by the assembly the call's
+        // parent type names: a facade swap leaves the call naming the facade while the summary
+        // lives under the assembly that declares the type.
+        private readonly Dictionary<string, List<(string Namespace, string Name, string Target)>> _forwarders = new(StringComparer.Ordinal);
+
         public int Count => summaries.Count;
         public IEnumerable<string> Keys => summaries.Keys;
         public IEnumerable<AssemblyMethodSummary> Values => summaries.Values;
@@ -5381,36 +5701,176 @@ public static partial class DataFlowAnalyzer
 
             var separator = key.IndexOf(Separator);
             var symbol = separator >= 0 ? key[(separator + 1)..] : key;
-            var openSymbol = DependencyReachIndex.OpenMethodSymbol(symbol);
-            _bySymbol.TryAdd(symbol, summary);
-            _byOpenSymbol.TryAdd(openSymbol, summary);
+            var openSymbol = DependencyReachIndex.OpenCallSymbol(symbol);
+            AddIndex(_bySymbol, symbol, summary);
+            AddIndex(_byOpenSymbol, openSymbol, summary);
             if (separator > 0)
             {
-                _byAssemblyOpen.TryAdd($"{key.AsSpan(0, separator)}{Separator}{openSymbol}", summary);
+                AddIndex(_byAssemblyOpen, $"{key.AsSpan(0, separator)}{Separator}{openSymbol}", summary);
+            }
+        }
+
+        /// <summary>
+        ///     Claims one key for a summary. A second distinct symbol claiming the same key makes
+        ///     it ambiguous and it answers nothing: first-entry-wins made the answer depend on
+        ///     which assembly settled first.
+        /// </summary>
+        private void AddIndex(Dictionary<string, AssemblyMethodSummary> index, string key, AssemblyMethodSummary summary)
+        {
+            if (_ambiguous.Contains(key))
+            {
+                return;
+            }
+
+            if (index.TryGetValue(key, out var existing))
+            {
+                if (!string.Equals(existing.Method, summary.Method, StringComparison.Ordinal))
+                {
+                    _ambiguous.Add(key);
+                    index.Remove(key);
+                }
+
+                return;
+            }
+
+            index[key] = summary;
+        }
+
+        /// <summary>Indexes one analyzed assembly's exported type forwarders, ahead of any lookup.</summary>
+        internal void RegisterTypeForwarders(MetadataReader reader)
+        {
+            string ownName;
+            try
+            {
+                ownName = OwnAssemblyName(reader);
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+            {
+                return;
+            }
+
+            foreach (var handle in reader.ExportedTypes)
+            {
+                try
+                {
+                    var exported = reader.GetExportedType(handle);
+                    if (!exported.IsForwarder || exported.Implementation.Kind != HandleKind.AssemblyReference)
+                    {
+                        continue;
+                    }
+
+                    var entry = (reader.GetString(exported.Namespace), reader.GetString(exported.Name),
+                        reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation).Name));
+                    if (!_forwarders.TryGetValue(ownName, out var rows))
+                    {
+                        _forwarders[ownName] = rows = [];
+                    }
+
+                    rows.Add(entry);
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+                {
+                    // One damaged row forwards nothing; the rest of the table still reads.
+                }
             }
         }
 
         /// <summary>The whole-set lookup by bare symbol, exact then open.</summary>
-        public bool TryGetValue(string key, out AssemblyMethodSummary summary) =>
-            summaries.TryGetValue(key, out summary!) ||
-            _bySymbol.TryGetValue(key, out summary!) ||
-            _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenMethodSymbol(key), out summary!);
+        public bool TryGetValue(string key, out AssemblyMethodSummary summary) => TryGetValue(key, openFallback: true, out summary);
+
+        /// <summary>
+        ///     The whole-set lookup by bare symbol. The open key answers only a closed-generic
+        ///     call site, whose symbol names an instantiated shape no definition is keyed by; and
+        ///     a key two distinct symbols claimed answers nothing.
+        /// </summary>
+        public bool TryGetValue(string key, bool openFallback, out AssemblyMethodSummary summary)
+        {
+            if (summaries.TryGetValue(key, out summary!) || _bySymbol.TryGetValue(key, out summary!))
+            {
+                return true;
+            }
+
+            return openFallback && _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenCallSymbol(key), out summary!);
+        }
 
         /// <summary>
         ///     The summary of the call's own shape: resolved inside the assembly the call's parent
         ///     type names (issue #128), so another assembly's same-symboled method never answers a
-        ///     call. A parent that resolves to no assembly keeps the whole-set lookup, which is
-        ///     what those shapes always had.
+        ///     call, then along that assembly's type forwarders to the assembly that really
+        ///     declares the type (a facade swap put a forwarding copy beside the app and the flow
+        ///     into the forwarded callee's own sink was lost). The open key answers only a closed
+        ///     generic call site, whose symbol names an instantiated shape no definition is keyed
+        ///     by; a non-generic call's symbol is a definition's own shape and answers exactly or
+        ///     not at all. A parent that resolves to no assembly keeps the whole-set lookup,
+        ///     which is what those shapes always had.
         /// </summary>
-        public bool TryGetScoped(string? declaringAssembly, string symbol, out AssemblyMethodSummary summary)
+        public bool TryGetScoped(string? declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary? summary)
         {
             if (declaringAssembly is null)
             {
-                return TryGetValue(symbol, out summary);
+                return TryGetValue(symbol, openFallback, out summary);
             }
 
-            return summaries.TryGetValue($"{declaringAssembly}{Separator}{symbol}", out summary!) ||
-                   _byAssemblyOpen.TryGetValue($"{declaringAssembly}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary!);
+            return FindAlongForwarders(declaringAssembly, symbol, openFallback, out summary) ||
+                   openFallback && FindAlongForwarders(declaringAssembly, DependencyReachIndex.OpenCallSymbol(symbol), openFallback, out summary);
+        }
+
+        /// <summary>
+        ///     One key tried in the named assembly, then along its forwarders: five hops with a
+        ///     seen-set, the same bound the parameter-name lookup follows the same chain with.
+        /// </summary>
+        private bool FindAlongForwarders(string declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary? summary)
+        {
+            var current = declaringAssembly;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var hop = 0; hop < 5 && seen.Add(current); hop++)
+            {
+                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!) ||
+                    openFallback && _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenCallSymbol(symbol)}", out summary!))
+                {
+                    return true;
+                }
+
+                current = ForwarderTarget(current, symbol);
+                if (current is null)
+                {
+                    break;
+                }
+            }
+
+            summary = null;
+            return false;
+        }
+
+        /// <summary>
+        ///     The assembly a forwarder of <paramref name="assemblyName" /> sends
+        ///     <paramref name="symbol" />'s containing type to; null when none does. A row
+        ///     matches when the symbol starts with the forwarded type's name and the next
+        ///     character begins a member or an argument list (so <c>Lib.Shell.Echo</c> matches
+        ///     the <c>Shell</c> row and <c>Lib.ShellX.Echo</c> does not).
+        /// </summary>
+        private string? ForwarderTarget(string assemblyName, string symbol)
+        {
+            if (!_forwarders.TryGetValue(assemblyName, out var rows))
+            {
+                return null;
+            }
+
+            foreach (var (ns, name, target) in rows)
+            {
+                var prefix = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                if (prefix.Length >= symbol.Length || !symbol.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (symbol[prefix.Length] is '.' or '<' or '`' or '+' or '/')
+                {
+                    return target;
+                }
+            }
+
+            return null;
         }
 
         public AssemblyMethodSummary this[string key] => TryGetValue(key, out var summary) ? summary : throw new KeyNotFoundException(key);
@@ -5436,8 +5896,10 @@ public static partial class DataFlowAnalyzer
 
         // The method a delegate object wraps: keyed by the `newobj` site of the delegate, whose
         // function-pointer argument a `ldftn` loaded in this method (issue #158). Invoke on the
-        // object is a call to that method; the arguments are its arguments.
-        public Dictionary<int, AssemblyMemberInfo> DelegateTargets { get; private init; } = [];
+        // object is a call to that method; the arguments are its arguments. The bound receiver
+        // rides along: an instance target's `this` is the display class or object the delegate
+        // was built over, whose members hold the captured state.
+        public Dictionary<int, (AssemblyMemberInfo Target, AssemblyTaint? ReceiverTaint, int? ReceiverOrigin)> DelegateTargets { get; private init; } = [];
 
         public void Push(AssemblyTaint? taint) => Push(taint, null);
 
@@ -5474,7 +5936,7 @@ public static partial class DataFlowAnalyzer
                 LocalOrigins = new Dictionary<int, int>(LocalOrigins),
                 ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
                 InstanceFields = new Dictionary<(int Origin, string Field), (AssemblyTaint? Taint, string Key)>(InstanceFields),
-                DelegateTargets = new Dictionary<int, AssemblyMemberInfo>(DelegateTargets)
+                DelegateTargets = new Dictionary<int, (AssemblyMemberInfo Target, AssemblyTaint? ReceiverTaint, int? ReceiverOrigin)>(DelegateTargets)
             };
             foreach (var (key, value) in Fields) clone.Fields[key] = value;
             return clone;
@@ -5487,15 +5949,51 @@ public static partial class DataFlowAnalyzer
         public List<AssemblySummaryTaint?> Stack { get; } = stack;
         public Dictionary<int, AssemblySummaryTaint?> Locals { get; } = locals;
         public Dictionary<int, AssemblySummaryTaint?> Arguments { get; } = arguments;
-        public void Push(AssemblySummaryTaint? taint) => Stack.Add(taint);
-        public AssemblySummaryTaint? Pop()
+
+        // The instruction that produced each stack value (the IL offset of its load, call or
+        // construction), and the same for locals and arguments: an Invoke is only rewritten to
+        // the method's own ldftn target when its receiver is the delegate object a newobj in
+        // this method built (review of the 2026-12 IL work).
+        public List<int?> Origins { get; private init; } = [.. stack.Select(_ => (int?)null)];
+        public Dictionary<int, int> LocalOrigins { get; private init; } = [];
+        public Dictionary<int, int> ArgumentOrigins { get; private init; } = [];
+
+        // The delegate-construction sites (newobj offsets) this path reached: each took this
+        // method's ldftn pointer as its last argument.
+        public HashSet<int> DelegateCtorSites { get; private init; } = [];
+
+        public void Push(AssemblySummaryTaint? taint) => Push(taint, null);
+
+        public void Push(AssemblySummaryTaint? taint, int? origin)
         {
-            if (Stack.Count == 0) return null;
+            Stack.Add(taint);
+            Origins.Add(origin);
+        }
+
+        public AssemblySummaryTaint? Pop() => PopWithOrigin().Taint;
+
+        public (AssemblySummaryTaint? Taint, int? Origin) PopWithOrigin()
+        {
+            if (Stack.Count == 0) return (null, null);
             var value = Stack[^1];
             Stack.RemoveAt(Stack.Count - 1);
-            return value;
+            int? origin = null;
+            if (Origins.Count > 0)
+            {
+                origin = Origins[^1];
+                Origins.RemoveAt(Origins.Count - 1);
+            }
+
+            return (value, origin);
         }
-        public AssemblySummaryState Clone() => new([.. Stack], new Dictionary<int, AssemblySummaryTaint?>(Locals), new Dictionary<int, AssemblySummaryTaint?>(Arguments));
+
+        public AssemblySummaryState Clone() => new([.. Stack], new Dictionary<int, AssemblySummaryTaint?>(Locals), new Dictionary<int, AssemblySummaryTaint?>(Arguments))
+        {
+            Origins = [.. Origins],
+            LocalOrigins = new Dictionary<int, int>(LocalOrigins),
+            ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
+            DelegateCtorSites = [.. DelegateCtorSites]
+        };
 
         /// <summary>Points every copy of <paramref name="value" /> (by reference: one array object) at <paramref name="replacement" />.</summary>
         public void Replace(AssemblySummaryTaint value, AssemblySummaryTaint replacement)
@@ -5507,7 +6005,11 @@ public static partial class DataFlowAnalyzer
             foreach (var slot in Locals.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Locals[slot] = replacement;
             foreach (var slot in Arguments.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Arguments[slot] = replacement;
         }
-        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}"));
+
+        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) +
+            // Two paths whose delegate-construction sites differ must not share a state: the
+            // Invoke rewrite reads the set, so a collapsed pair would answer by visit order.
+            (DelegateCtorSites.Count > 0 ? ";D=" + string.Join(',', DelegateCtorSites.Order()) : string.Empty);
     }
 
     /// <summary>
