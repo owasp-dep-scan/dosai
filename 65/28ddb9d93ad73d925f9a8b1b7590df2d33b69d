@@ -1,0 +1,21 @@
+Dosai.Tests/Issue173ConventionalRouteScopingTests.cs
+  s_2dcc86c95ef181::t_5e5fae640e7cc4 1-176,179-182,187-199,201-203,205-215,217-219,221-232,234-236,238-248,250-252,254-264,266-267,269-281,283-286,288-298,300-301,303-311,313-315,317-322,324-334,336-340,342-345,347-375,377-379,384-386,388-389
+  s_2dcc86c95ef181::t_aa88ac62854b51 177-178,183-186,200,204,216,220,233,237,249,253,265,268,282,287,299,302,312,316,323,335,341,346,380-383,387
+  s_2dcc86c95ef181::t_2d1f29f628da98 376
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6528ddb9d93ad73d925f9a8b1b7590df2d33b69d",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
