@@ -768,9 +768,18 @@ namespace Ar
 
         var (_, ilEndpoints) = ScanAssemblyText(ReviewFixture + ParityStubs);
         var ilDup = ilEndpoints.Where(endpoint => endpoint.ClassName == "DupController").Select(endpoint => endpoint.OperationId!).ToList();
-        Assert.Equal(["op:assembly-il:App.dll#GET:/api/Dup/x:X", "op:assembly-il:App.dll#GET:/api/Dup/x:X(System.String)"], ilDup);
+        Assert.Equal(["op:assembly-il:App.dll#GET:/api/Dup/x:X", "op:assembly-il:App.dll#GET:/api/Dup/x:X(string)"], ilDup);
         var ilShop = ilEndpoints.Where(endpoint => endpoint.ClassName == "ShopController").Select(endpoint => endpoint.OperationId!).ToList();
-        Assert.Equal(["op:assembly-il:App.dll#ANY:/Shop/List/{id}:List", "op:assembly-il:App.dll#ANY:/Shop/List/{id}:List(System.Int32)"], ilShop);
+        Assert.Equal(["op:assembly-il:App.dll#ANY:/Shop/List/{id}:List", "op:assembly-il:App.dll#ANY:/Shop/List/{id}:List(int)"], ilShop);
+
+        // The two passes name their ids from different roots (the service, the assembly file),
+        // but a discriminated id ends in the same method name and parameter list in both, so
+        // the two scans of one application tell the same endpoints apart the same way.
+        static List<string> Discriminators(List<ApiEndpoint> endpoints) =>
+            endpoints.Select(endpoint => endpoint.OperationId!).Where(id => id.EndsWith(')'))
+                .Select(id => id[(id.LastIndexOf(':') + 1)..]).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["List(int)", "X(string)"], Discriminators(sourceEndpoints));
+        Assert.Equal(Discriminators(sourceEndpoints), Discriminators(ilEndpoints));
     }
 
     // The path keeps the bare `{id}` form, and RouteParameters says the parameter is

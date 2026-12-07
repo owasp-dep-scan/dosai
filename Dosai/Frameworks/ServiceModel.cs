@@ -299,7 +299,18 @@ public static class FrameworkIds
         }
     }
 
-    /// <summary>The parenthesized parameter list of a method id (<c>Ns.Type.M(int, string):void</c> gives <c>(int, string)</c>), or <c>()</c>.</summary>
+    /// <summary>
+    ///     A parameter list in the one spelling both passes share, so a source scan and an
+    ///     assembly-only scan of one application discriminate an endpoint alike: predefined
+    ///     types by their C# keyword (<c>System.String</c> reads <c>string</c>, through
+    ///     <see cref="GraphIdNormalizer.SignatureKey" />), nested types joined by a dot
+    ///     (<c>Rv.A+Dto</c> reads <c>Rv.A.Dto</c>), and the by-reference marker the source
+    ///     rendering does not write dropped (<c>System.Int32&amp;</c> reads <c>int</c>).
+    /// </summary>
+    private static string OneSpelling(string parameterList) =>
+        GraphIdNormalizer.SignatureKey(parameterList).Replace('+', '.').Replace("&", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>The parenthesized parameter list of a method id (<c>Ns.Type.M(int, string):void</c> gives <c>(int, string)</c>) in the spelling both passes share, or <c>()</c>.</summary>
     internal static string ParameterList(string? methodId)
     {
         var close = methodId?.LastIndexOf("):", StringComparison.Ordinal) ?? -1;
@@ -319,7 +330,7 @@ public static class FrameworkIds
             }
             else if (methodId[index] == '(' && --depth == 0)
             {
-                return methodId[index..(close + 1)];
+                return OneSpelling(methodId[index..(close + 1)]);
             }
         }
 

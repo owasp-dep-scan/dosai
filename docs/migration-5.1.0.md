@@ -993,9 +993,10 @@ Two id and linking changes follow:
   `X(int)` and `X(string)` under one `[HttpGet("x")]`, or the overloads `List()` and
   `List(int page)` of a conventional action (5.0 kept the first overload only, so the
   second had no entry point). The first keeps the plain operation id, and a later one
-  takes its method name and parameter list as a suffix: `...#GET:/api/Dup/x:X(string)`
-  from source, `...#GET:/api/Dup/x:X(System.String)` from an assembly, whose ids already
-  end in the method name. One method that two conventional patterns expand to the same
+  takes its method name and parameter list as a suffix, spelled alike in both passes
+  (C# keywords for predefined types, nested types joined by a dot, no by-reference
+  marker): `...#GET:/api/Dup/x:X(string)` from source and from an assembly, whose ids
+  already end in the method name. One method that two conventional patterns expand to the same
   verb and path stays one row.
 - An endpoint names the type that declares the action in its new `DeclaringType` field
   (`ToolsBase` under `ClassName: ToolsController`), and its location follows the declaring
