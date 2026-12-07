@@ -1,0 +1,29 @@
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_24be17287050dd 4027
+  s_11e3bd56f51733::t_c96a6e71c3d9a8 4029-4031
+Dosai/UnboundCalls.cs
+  s_11e3bd56f51733::t_a5b352eebea05e 58-64
+  s_11e3bd56f51733::t_93df7cdb9fb3c1 57
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_5b71342769317d 997-998,1003-1010,1019-1023,1033-1035,1041-1044
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_11e3bd56f51733::t_a8f6c7840d485e 537-573
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_24be17287050dd 5784
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55a807bf6656274cd6bca1702d5d7e5588362fd8",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

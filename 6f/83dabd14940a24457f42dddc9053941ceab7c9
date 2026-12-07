@@ -1,0 +1,22 @@
+Dosai/UnboundCalls.cs
+  s_11e3bd56f51733::t_729926ed9f03a0 732-739,741-792
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_11e3bd56f51733::t_c90d675c5a7907 587-589,598-600,602-603
+  s_11e3bd56f51733::t_729926ed9f03a0 601
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f83dabd14940a24457f42dddc9053941ceab7c9",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
