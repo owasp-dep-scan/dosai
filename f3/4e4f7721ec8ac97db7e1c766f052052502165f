@@ -1,0 +1,19 @@
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_c88fd1f59694fe 923-925,944-956,966-974,980-983
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f34e4f7721ec8ac97db7e1c766f052052502165f",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

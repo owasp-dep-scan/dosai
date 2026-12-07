@@ -1,0 +1,23 @@
+Dosai.Tests/MvcReviewTests.cs
+  s_11e3bd56f51733::t_f709fb472726b0 771,773-782
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_f709fb472726b0 996-999
+Dosai/Frameworks/ServiceModel.cs
+  s_11e3bd56f51733::t_f709fb472726b0 302-313,333
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d3f0d29d7adf8693789ff103fbd9b9f9a95d750",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

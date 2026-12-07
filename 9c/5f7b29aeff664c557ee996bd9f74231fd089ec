@@ -1,0 +1,22 @@
+Dosai.Tests/MvcReviewTests.cs
+  s_11e3bd56f51733::t_cf0f9e1207bd5e 247,249-252
+  s_11e3bd56f51733::t_454a1be07445e8 223-225,227
+  s_11e3bd56f51733::t_9a083670b1da7a 248,668,678,685,745,752,761-762,764,769-770,772,800
+  s_11e3bd56f51733::t_24143609840613 536-667,669-677,679-684,686-744,746-751,753-760,763,765-768,771,773-799,801-895
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c5f7b29aeff664c557ee996bd9f74231fd089ec",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}

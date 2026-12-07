@@ -1,0 +1,27 @@
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_11e3bd56f51733::t_d62439b89aaa70 1085-1089,1094
+  s_11e3bd56f51733::t_9f23df23bd2594 1484-1488
+  s_11e3bd56f51733::t_5a525bad9d9acb 1095
+Dosai/Frameworks/ServiceModel.cs
+  s_11e3bd56f51733::t_e28308568cf083 270-328
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_b5171ec7e6e479 977-984
+Dosai/AssemblyEndpointAnalyzer.cs
+  s_11e3bd56f51733::t_fed747c36e99c4 49-54,1296-1304,1310
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "63a6e6b5fbabc6db332c769ad75ab096ec76be77",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
