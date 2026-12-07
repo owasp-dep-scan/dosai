@@ -909,6 +909,13 @@ joined flows between unrelated packages and raised a package's reachability with
 from the application. A parent that resolves to no assembly keeps the whole-set lookup those
 shapes always had.
 
+A summary's `SinkCategories` are listed by severity, highest first, then in ordinal order,
+where they were listed in the order the pass met them. A slice takes its category and severity
+from the first of them, so a summary that reaches both a command sink and a log sink reports
+the command sink in every method and assembly order. A call through a type moved behind
+`TypeForwardedTo` reads the summary and the field taints of the assembly that now declares
+the type, and a summary key that two assemblies or two symbols claim answers no call.
+
 ## MVC endpoints read the model ASP.NET routes by (issues #142 and #143, behavioral)
 
 The MVC provider builds one controller model per controller symbol, shared by the
