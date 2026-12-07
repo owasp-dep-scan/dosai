@@ -406,7 +406,7 @@ public static class TransparencyBuilder
                 continue;
             }
 
-            ids ??= [.. callGraph.Edges.Select(edge => edge.Id)];
+            ids ??= [.. callGraph.Edges.Select(edge => edge.Id).OfType<string>()];
             entry.EdgeIds.RemoveAll(id => !ids.Contains(id));
         }
     }
