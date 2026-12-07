@@ -1,0 +1,19 @@
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_3bb5d7570fcca5::t_fbabdda0764581 146
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf0ec51b53c1b0acbd3ebd76f4d31b73339961d4",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
