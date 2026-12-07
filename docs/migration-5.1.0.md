@@ -874,6 +874,10 @@ Two id changes follow from the same report:
 - An assembly whose file name differs from its assembly name, through a rename or a case
   difference, now gives its members; it gave none. A loaded assembly that still yields no
   members adds a `Diagnostics` line naming the file.
+- The IL call graph matches inventory rows to their assembly by the file's full path, so an
+  assembly whose rows it used to miss now gets the `AssemblyIlVirtualCandidate` rows its
+  instantiated types give, like every other analyzed assembly. On the Hangfire tree,
+  `.nuget/NuGet.exe` gains 49,453 such rows, and its direct calls are unchanged.
 
 ## Dependency flows run through the bodies a stub hides (issue #158, behavioral)
 
@@ -909,6 +913,13 @@ joined flows between unrelated packages and raised a package's reachability with
 from the application. A parent that resolves to no assembly keeps the whole-set lookup those
 shapes always had.
 
+A summary's `SinkCategories` are listed by severity, highest first, then in ordinal order,
+where they were listed in the order the pass met them. A slice takes its category and severity
+from the first of them, so a summary that reaches both a command sink and a log sink reports
+the command sink in every method and assembly order. A call through a type moved behind
+`TypeForwardedTo` reads the summary and the field taints of the assembly that now declares
+the type, and a summary key that two assemblies or two symbols claim answers no call.
+
 ## MVC endpoints read the model ASP.NET routes by (issues #142 and #143, behavioral)
 
 The MVC provider builds one controller model per controller symbol, shared by the
@@ -920,7 +931,9 @@ Actions are inherited. A controller exposes the public instance members of itsel
 every base up to `ControllerBase`, `Controller` or `object`: an override replaces its base,
 both members of a `new` pair stay, and routing attributes come from the nearest method of
 the override chain that declares any, so an override with its own `[HttpPost]` replaces the
-base's `[HttpGet]` and an override without attributes inherits the base's. `[NonAction]`,
+base's `[HttpGet]` and an override without attributes inherits the base's. An override
+replaces its base even when it is no action itself, so a `[NonAction]` override hides the
+base action. `[NonAction]`,
 `[ActionName]`, `[Authorize]`, `[AllowAnonymous]`, `[Area]` and `[ApiController]` are
 inherited the same way, and a `[NonController]` or `[Controller]` on any base decides the
 derived type. A base's `[Route]` (nearest declaring type wins, at any depth) prefixes every
@@ -938,14 +951,20 @@ conventional POST). `[ApiController]` excludes its controller from conventional 
 Static, generic, and `object`-override members are not actions; only the implementation of
 `IDisposable.Dispose` is skipped, so a `new Dispose()` is an action.
 
-Conventional expansion follows the registered patterns. `{controller}`, `{action}` and
-`{area}` substitute their concrete values (the area from an inherited `[Area]`), every
-other parameter segment stays verbatim (`{id?}`), and a pattern is not applied to an action
-whose route values it cannot take: `{area:exists}` matches only controllers with an area, a
-controller with an `[Area]` matches only patterns that carry an `{area}` parameter, and a
-`defaults:` entry for a key the pattern has no parameter for constrains the pattern to the
-named controller (`blog/...` with `defaults: new { controller = "Blog" }` maps the blog
-controller's actions only). When no conventional pattern is registered anywhere in the
+Conventional expansion follows the registered patterns, `MapControllerRoute` and
+`MapAreaControllerRoute` alike, with named arguments and constant patterns and area names
+(`AreaNames.Admin`) read like literals. `{controller}`, `{action}` and `{area}` substitute
+their concrete values (the area from an inherited `[Area]`), and every other parameter
+segment keeps its name (`{id}`). Both passes decide whether a pattern serves an action by
+one rule, the test ASP.NET makes for the action's required route values (area, controller
+and action): a value the pattern has a parameter for is accepted, and any other value must
+equal the registration's default for that key. So an area registration, which records its
+area name as a default, serves the controllers of that area only, with the area prefix on
+the path; `{area:exists}` serves only controllers with an area; a controller with an
+`[Area]` is served only by patterns that carry an `{area}` parameter or fix its area; and
+`defaults: new { controller = "Blog" }` on `blog/...` maps the blog controller's actions
+only. A default for any other key (`new { foo = "bar" }`) does not constrain the match, as
+in ASP.NET; such a default used to drop the whole pattern. When no conventional pattern is registered anywhere in the
 scanned set and the set contains the host's startup code, no conventional endpoints are
 invented; a scan that cannot see the host keeps the `{controller}/{action}` fallback.
 
@@ -955,14 +974,41 @@ a base of a referenced library keeps its templates, attributes and declaring typ
 anonymous object a `defaults:` argument builds is decoded from the constructor call. A
 property or event accessor is not an action there, the way reflection's `GetMethods()` never
 returns one, and a `new` slot that hides a base member keeps none of the hidden member's
-attributes, where the slot inheritance of overrides still applies. A controller chain that
-carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the source pass does.
+attributes, where the slot inheritance of overrides still applies. An override is matched to
+its base member by name and parameter types, with a generic base's type parameters replaced
+by the arguments the controller closes it with (`Find(T)` of `GenOne<T>` under
+`Gen1Controller : GenOne<int>`), nested parameter types told apart by their declaring type
+(`Put(A.Dto)` and `Put(B.Dto)`), and a base that does not override the member skipped
+rather than ending the chain. `MapAreaControllerRoute` records its area like the source
+pass does, and two registrations of one pattern with different defaults stay apart. A
+controller chain that carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the
+source pass does.
+
+Attribute-route paths and conventional paths now agree on the bare-parameter form: the
+constraint markers are dropped on both sides (`{userid:int}` and `{id:int?}` both reach
+the path as `{userid}` and `{id}`), while `RouteParameters` keeps the constraints. 5.0
+dropped them on the conventional side too, but dropped a whole optional segment instead
+of its marker: a conventional `{id?}` now keeps the segment as `{id}`. The optional marker
+is kept in `RouteParameters[].Optional`, which is true for `{id?}` and `{id:int?}` in both
+passes and both routing kinds, so a consumer can still tell an optional segment from a
+required one.
 
 Two id and linking changes follow:
 
 - Operation ids carry the path for `ANY` endpoints (`...#Any:/v1/things`), where they were
   the action name alone: an action under two class routes, or an inherited action exposed
-  by two controllers, used to collapse into one id.
+  by two controllers, used to collapse into one id. An operation with no verb (a SignalR
+  hub method, a hosted worker, a queue consumer) keeps the bare operation name it always
+  had; only a verb of `ANY` takes the path.
+- Two methods on one verb and path are two endpoints in ASP.NET, and both are listed:
+  `X(int)` and `X(string)` under one `[HttpGet("x")]`, or the overloads `List()` and
+  `List(int page)` of a conventional action (5.0 kept the first overload only, so the
+  second had no entry point). The first keeps the plain operation id, and a later one
+  takes its method name and parameter list as a suffix, spelled alike in both passes
+  (C# keywords for predefined types, nested types joined by a dot, no by-reference
+  marker): `...#GET:/api/Dup/x:X(string)` from source and from an assembly, whose ids
+  already end in the method name. One method that two conventional patterns expand to the same
+  verb and path stays one row.
 - An endpoint names the type that declares the action in its new `DeclaringType` field
   (`ToolsBase` under `ClassName: ToolsController`), and its location follows the declaring
   method's own file. With every inherited action carrying its own entry point, a flow links
@@ -980,35 +1026,62 @@ receiver or created type was missing. That dropped every call with an argument t
 compilation cannot type (a source-generated `AppJson.Default.Item`, a type from a package
 that was not restored), every ambiguous or inaccessible call, every constructor initializer
 and primary-constructor base call with such an argument, and every call with a `dynamic`
-argument or receiver. Those calls now give rows with the new evidence kind
-`SourceCandidate` (score 3, source `roslyn-source-candidate`).
+argument or receiver. Those calls now give rows. A row whose target is the one candidate the
+call's arguments admit carries the new evidence kind `SourceCandidate` (score 3, source
+`roslyn-source-candidate`); a row whose target is a guess between several admitted candidates
+carries `SourceRoslynVirtualCandidate` (score 1, the score of a virtual-dispatch candidate). In
+`dataflows` such a guess gives no method edge, so no exploit chain runs through it.
 
 `TargetId` is the candidate the call's known arguments admit when every candidate lies in one
-assembly, so the row credits that assembly's package purl as a bound call does. When the
-candidates span several assemblies the target is `Candidates:<name>` and the row has no purl;
-a call on a `dynamic` receiver is `Dynamic:<name>`. A call with a `dynamic` argument gives one
-row per admitted candidate (up to 64), because the runtime may choose any of them, so an
-event projector that calls `When((dynamic)@event)` now reaches every `When` overload.
+assembly, so the row credits that assembly's package purl as a bound call does. The admission
+test reads the arguments Roslyn can still reason about on a call that did not bind: an explicit
+`ref`, `out` or `in` keyword must match the parameter's, and an argument passed that way must
+have exactly the parameter's type (an `int` variable or `out int v` admits neither `ref double`
+nor `out double`; `out var` and a discard admit any type). A `null` literal is admitted only by
+parameters that can hold null, and a method group, `default` or a collection expression rules
+out the candidates Roslyn classifies no conversion for. A lambda that binds is treated the same
+way; a lambda whose body does not bind converts to nothing, so it is admitted by a delegate (or
+an expression tree of one) that takes as many parameters as the lambda declares, and by nothing
+else. When the candidates span several assemblies the target is `Candidates:<name>`
+and the row has no purl; a call on a `dynamic` receiver is `Dynamic:<name>`, and a dynamic
+element access appends the brackets (`Dynamic:handlers[]`). A call with a `dynamic` argument
+gives one row per admitted candidate (up to 64), because the runtime may choose any of them,
+so an event projector that calls `When((dynamic)@event)` now reaches every `When` overload.
 `Confidence` is `Medium` for a single target and `Low` when the target was chosen among
 several candidates or is not a member. When every candidate is declared in source, a
 candidate in the caller's own project is preferred, so two projects that declare the same
-type no longer point each other's calls at one copy.
+type no longer point each other's calls at one copy; `methods`, `dataflows` and `crypto`
+apply the same preference. A row with a member target renders `CalledMethod` and `Arguments`
+the way the bound row of the same call does: an extension call names its static method with
+the type arguments the receiver gave it, and `Arguments` lists that method's parameter types,
+receiver first. `ArgumentExpressions` keeps the call's source text, and a row without a target
+renders the argument expressions.
 
 A call whose receiver resolved but whose member the compilation cannot see (an extension
 method from a package that was not restored, `connection.Query<T>(...)`) is now a
-`SourceUnresolved` row with an `Unresolved:<name>` target, where it gave none. A call on the
-result of an inner call that failed gives no row of its own.
+`SourceUnresolved` row with an `Unresolved:<name>` target, where it gave none.
 
 `DeadCode` leaves out every source method named as a candidate of such a call, and a new
-slice diagnostic counts the kept and dropped call sites by reason. In `dataflows`, a sink
-reached through such a call keeps its slice (sinks are matched against the candidates'
-qualified names, where the call's text was matched before). In `crypto`, a call whose
-candidates are all the same API, such as `Rfc2898DeriveBytes.Pbkdf2` with a
-source-generated argument, is recorded and its argument findings (iteration count, hash
-algorithm) are reported; the chosen overload can differ from the one the build binds when an
-argument's type is unknown. `crypto` now skips `obj/`, `bin/` and `*.g.cs` sources as
-`methods` and `dataflows` do, so it no longer reports findings from generated or build-output
-copies.
+slice diagnostic counts the kept and dropped call sites by reason. Past the per-file cap a
+site gives no row, but the source methods its candidates name still stay out of `DeadCode`.
+A call on the result of an inner call that failed gives no row of its own, however the
+receiver is spelled: parentheses, `await`, a logical not, a null-forgiving `!`, a cast, an
+element access, a chain of member reads and a conditional access are walked through to the call
+that carries the failure. On a
+mixed-target tree, a call whose argument has an error type (a source-generated type the
+compilation has not seen) keeps its candidate rows when every project of the tree is
+restored, because restoring cannot type that argument and the mixed-tree unresolved shape
+would misdescribe it.
+In `dataflows`, a sink reached through such a call keeps its slice (sinks are matched against
+the candidates' qualified names, where the call's text was matched before), and the receiver
+carries its taint as on a bound call: an instance call's receiver reaches a sink pattern that
+admits the receiver, and an extension call's receiver is the first argument of its static
+method. In `crypto`, a call whose candidates are all the same API, such as
+`Rfc2898DeriveBytes.Pbkdf2` with a source-generated argument, is recorded and its argument
+findings (iteration count, hash algorithm) are reported; the chosen overload can differ from
+the one the build binds when an argument's type is unknown. `crypto` now skips `obj/`, `bin/`
+and `*.g.cs` sources as `methods` and `dataflows` do, so it no longer reports findings from
+generated or build-output copies.
 
 
 ## Calls through an `extern alias` bind (issue #157, behavioral)
@@ -1038,10 +1111,30 @@ its output does not change. The visible changes on an aliased tree:
   path outside a `packages.config` folder) no longer carries the purl of a package whose
   name matches the call's namespace: the vendored `FakeNoda.dll` that declares
   `NodaTime.Instant` is not `pkg:nuget/NodaTime`. This holds on trees without aliases too.
+  A hint path into a v3-layout package folder
+  (`packages/clock/1.0.0/lib/net11.0/Clock.dll`) names `clock@1.0.0` the way a
+  `packages.config` folder does, instead of reading the version folder as a composite
+  name.
+- A file inside an in-tree NuGet package folder (one carrying NuGet's `.nupkg.metadata`
+  marker) is left out of the source compilation as build output when a
+  `project.assets.json` of the tree names that package folder, as a library or as a
+  downloaded dependency such as a reference pack, and is offered as restore cache instead; the folder is found from any layout depth
+  (`runtimes/linux-x64/lib/...`, `analyzers/...`) by walking to the root. An unrestored
+  folder's DLL a project references by hint path still binds, and a restored folder's file
+  the restore output does not offer still binds from the file.
 - A call through a `<ProjectReference Aliases>` binds to the referenced project's method,
-  so the method leaves `DeadCode`. Its row's `Assembly` is the referenced project's
-  assembly name (`Lib, Version=0.0.0.0, ...`), because the referenced project is compiled as
-  an assembly of its own to carry the alias.
+  so the method leaves `DeadCode`. The referenced project is compiled as an assembly of its
+  own to carry the alias. That compilation is named after the project, and a
+  `InternalsVisibleTo` from another project of the tree keeps granting access to it (a
+  strong-named friend is claimed through the public key the `InternalsVisibleTo` attribute
+  names, with a diagnostic when that key does not parse), but every output field still renders the
+  family's shared assembly name, so no row, id or graph node changes spelling. Linked
+  files (`<Compile Include="..\Shared\X.cs">`, globs included) join the aliased project's
+  compilation, `Exclude` and `<Compile Remove>` take files out of it, and an item whose path
+  uses an MSBuild property is skipped with one diagnostic per project. A DLL under an aliased
+  project's directory stays with the family when another project references that same path, and
+  an aliased project that another project of the family references binds there as a
+  compiled assembly, so its members and its own access rules apply.
 - An unresolved row loses an extern alias qualifier (`Time::`, named by an `extern alias`
   directive in scope) along with `global::`, so its `Namespace` is the namespace written after
   it and resolves a purl the way an unaliased call does. A using alias's qualifier
@@ -1054,3 +1147,44 @@ its output does not change. The visible changes on an aliased tree:
   building when every project of the tree has its `obj/project.assets.json`: it says what
   else leaves a call unresolved, and points to the extern alias diagnostic when that one is
   present.
+
+## Damaged-assembly reads and delegate summaries in the IL passes (behavioral)
+
+Five fixes change what `dataflows`, `crypto` and `agent-context` report on assemblies read
+from IL. One keeps the commands running where they exited with no report.
+
+- An `ldftn` whose token names no member (a TypeDef token, the shape a damaged assembly
+  carries; the runtime itself refuses to run such a file) crashed the pass with a
+  `NullReferenceException` that escaped the per-method catch, so the scan exited 1 with no
+  report. The prescan keeps only resolved targets, and the scan completes with the damaged
+  method's calls left out.
+- A TypeRef row whose ResolutionScope names the row itself recursed without a bound and
+  overflowed the stack, which no handler catches, and a long crafted signature blob drove
+  the signature readers just as deep. The scope walk is iterative with a seen-set and the
+  nesting bound the qualified-name walks use, the signature readers cap their depth, and a
+  state-machine attribute row that does not decode skips its method instead of taking the
+  run down. A crafted assembly now scans with exit 0 and keeps its application flows.
+- When a facade swap puts a forwarding copy of a referenced assembly beside the app
+  (`[assembly: TypeForwardedTo]`, the real type in the implementing assembly), the
+  interprocedural summary of a callee in the forwarded type was missed and its sink
+  disappeared from the report; a field of the forwarded type was keyed differently by its
+  writer and its reader the same way. Summary lookup and field-taint keys now follow the
+  forwarder chain, bounded, to the assembly that holds the body, so the report matches the
+  binary before the swap.
+- The summary pass rewrote any `Invoke` whose receiver carried no parameter taint into a
+  call to the method's `ldftn` target, so a delegate read from a static field, one returned
+  by another call, and `MethodInfo.Invoke` were analyzed as calling that target and
+  reported flows the program cannot make. Only a delegate the method itself constructs
+  (`newobj` over its own `ldftn`) is rewritten now; the state tracks the instruction that
+  produced each stack value, so the rewrite fires on the delegate object the call built.
+- The open-symbol fallback of the summary lookup opened the whole method symbol, generic
+  arguments in the parameter types included, so two overloads over different `Tuple<T>`
+  arguments claimed one key and a call could answer with the other overload's summary, the
+  winner depending on which assembly settled first. The open key keeps the parameter list
+  and return type closed, a key claimed by two distinct symbols answers nothing, and only a
+  closed-generic call site takes the open path at all.
+- Body-mode `Invoke` on a delegate dropped the bound receiver, the display class or object
+  an instance target closes over, so a captured variable's taint never reached the lambda
+  body's sink. The `Invoke` site now binds the target's receiver facts against the state
+  the caller stored in the delegate object, so a lambda that sinks a captured
+  `Console.ReadLine` result reports that flow; a static target is unchanged.

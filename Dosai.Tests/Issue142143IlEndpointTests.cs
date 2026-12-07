@@ -245,10 +245,10 @@ namespace Microsoft.AspNetCore.Builder
 
         // The area controller reaches only the area pattern, and a controller without an area
         // satisfies no {area} parameter.
-        Assert.Single(endpoints, endpoint => endpoint.Path == "/Admin/Reports/Dashboard/{id?}");
+        Assert.Single(endpoints, endpoint => endpoint.Path == "/Admin/Reports/Dashboard/{id}");
 
         // The anonymous defaults object constrains the pattern to the named controller.
-        Assert.Single(endpoints, endpoint => endpoint.Path == "/blog/Index/{id?}" && endpoint.ClassName == "BlogController");
+        Assert.Single(endpoints, endpoint => endpoint.Path == "/blog/Index/{id}" && endpoint.ClassName == "BlogController");
         Assert.DoesNotContain(endpoints, endpoint => endpoint.ClassName == "LooseController");
     }
 

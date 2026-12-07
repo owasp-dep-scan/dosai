@@ -55,6 +55,14 @@ internal sealed class UnboundCall
     public IMethodSymbol? Target => SpansAssemblies || Narrowed.Count == 0 ? null : Narrowed[0];
 
     /// <summary>
+    ///     Whether <see cref="Target" /> is a guess: a call that is not late-bound kept more than
+    ///     one candidate, and the first in ordinal order was taken for convenience. A guess is
+    ///     never a method edge or a step of an exploit chain, and its methods row scores as a
+    ///     virtual candidate.
+    /// </summary>
+    public bool IsGuess => Kind == UnboundCallKind.Candidates && !IsLateBound && Target is not null && Narrowed.Count > 1;
+
+    /// <summary>
     ///     Whether every narrowed candidate is the same API: one containing type and one member
     ///     name, so a check that depends only on the API (a sink pattern, a crypto rule) holds
     ///     whichever overload the build would choose.
@@ -63,6 +71,23 @@ internal sealed class UnboundCall
         && Narrowed.All(candidate => candidate.Name == Narrowed[0].Name
             && candidate.MethodKind == Narrowed[0].MethodKind
             && SymbolEqualityComparer.Default.Equals(candidate.ContainingType?.OriginalDefinition, Narrowed[0].ContainingType?.OriginalDefinition));
+}
+
+/// <summary>
+///     What the classification of one file's call sites remembers between sites: whether a
+///     call carries the failure of the chain it heads, and whether a lambda argument binds.
+///     Each walker owns one, so no table is shared across files or threads.
+/// </summary>
+internal sealed class UnboundCallMemo
+{
+    /// <summary>Whether a call, by its syntax node, carries a failure (see <c>UnboundCalls.IsFailedCall</c>).</summary>
+    internal Dictionary<SyntaxNode, bool> FailedCalls { get; } = new();
+
+    /// <summary>Whether a lambda argument's body has a binding error, by its syntax node.</summary>
+    internal Dictionary<SyntaxNode, bool> FailingLambdas { get; } = new();
+
+    /// <summary>How many calls the receiver walks looked up; a memoized answer is not counted again.</summary>
+    internal int WalkSteps { get; set; }
 }
 
 /// <summary>
@@ -108,9 +133,10 @@ internal static class UnboundCalls
     ///     Classifies a call site that bound to an invalid or late-bound operation.
     ///     <paramref name="render" /> gives the sort key (the signature the caller renders ids
     ///     with); <paramref name="preferred" />, when given, picks among candidates that are all
-    ///     declared in source (the ones in the caller's own project).
+    ///     declared in source (the ones in the caller's own project). <paramref name="memo" />
+    ///     belongs to one walker of one file and is never shared across files.
     /// </summary>
-    public static UnboundCall Classify(SemanticModel model, SyntaxNode syntax, Func<IMethodSymbol, string> render, bool lateBound, Func<IMethodSymbol, bool>? preferred = null)
+    public static UnboundCall Classify(SemanticModel model, SyntaxNode syntax, Func<IMethodSymbol, string> render, bool lateBound, UnboundCallMemo memo, Func<IMethodSymbol, bool>? preferred = null)
     {
         var arguments = ArgumentsOf(syntax);
         var info = model.GetSymbolInfo(syntax);
@@ -133,7 +159,7 @@ internal static class UnboundCalls
         {
             var kind = lateBound
                 ? UnboundCallKind.DynamicReceiver
-                : IsOnFailedInnerCall(model, syntax) ? UnboundCallKind.OnFailedInnerCall : UnboundCallKind.Missing;
+                : IsOnFailedInnerCall(model, syntax, memo) ? UnboundCallKind.OnFailedInnerCall : UnboundCallKind.Missing;
             return new UnboundCall { Kind = kind, Reason = reason, MemberName = SpelledName(syntax, null), Arguments = arguments };
         }
 
@@ -152,7 +178,7 @@ internal static class UnboundCalls
         }
 
         var argumentTypes = arguments.Select(argument => model.GetTypeInfo(argument.Expression).Type).ToArray();
-        var narrowed = candidates.Where(candidate => Admits(model, candidate, arguments, argumentTypes)).ToList();
+        var narrowed = candidates.Where(candidate => Admits(model, candidate, arguments, argumentTypes, memo)).ToList();
         if (narrowed.Count == 0)
         {
             narrowed = candidates;
@@ -178,6 +204,42 @@ internal static class UnboundCalls
             Candidates = candidates,
             Narrowed = narrowed,
             SpansAssemblies = spans
+        };
+    }
+
+    /// <summary>
+    ///     The <c>preferred</c> filter of <see cref="Classify" /> for the calls of one file: among
+    ///     candidates that are all declared in source (two projects of one family that both
+    ///     declare <c>Tools.Helpers</c>), the ones whose nearest <c>.csproj</c> directory is the
+    ///     calling file's. The caller's project and each candidate file's project are looked up
+    ///     once; the filter belongs to one walker of one file and is never shared across files.
+    /// </summary>
+    public static Func<IMethodSymbol, bool> CallerProjectFilter(string root, string file)
+    {
+        string? callerProject = null;
+        var callerResolved = false;
+        var projectByFile = new Dictionary<string, string?>(StringComparer.Ordinal);
+        return candidate =>
+        {
+            if (!callerResolved)
+            {
+                callerProject = TargetFrameworkDetection.ProjectDirectoryOf(root, file, ".csproj");
+                callerResolved = true;
+            }
+
+            if (callerProject is null
+                || candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath is not { } candidateFile)
+            {
+                return false;
+            }
+
+            if (!projectByFile.TryGetValue(candidateFile, out var candidateProject))
+            {
+                candidateProject = TargetFrameworkDetection.ProjectDirectoryOf(root, candidateFile, ".csproj");
+                projectByFile[candidateFile] = candidateProject;
+            }
+
+            return candidateProject is not null && string.Equals(candidateProject, callerProject, SafeFileRead.PathComparison);
         };
     }
 
@@ -239,41 +301,22 @@ internal static class UnboundCalls
     /// <summary>
     ///     Whether the arguments that did bind fit <paramref name="method" />: no more positional
     ///     arguments than parameters (unless the last is <c>params</c>), every name a parameter's,
-    ///     every required parameter supplied, and every argument whose type is known convertible
-    ///     to its parameter. An argument or parameter type that is an error, <c>dynamic</c>, or
-    ///     not yet inferred proves nothing and passes.
+    ///     every required parameter supplied, and every argument fitting its parameter
+    ///     (<see cref="ArgumentFits" />).
     /// </summary>
-    private static bool Admits(SemanticModel model, IMethodSymbol method, IReadOnlyList<ArgumentSyntax> arguments, ITypeSymbol?[] argumentTypes)
+    private static bool Admits(SemanticModel model, IMethodSymbol method, IReadOnlyList<ArgumentSyntax> arguments, ITypeSymbol?[] argumentTypes, UnboundCallMemo memo)
     {
         var parameters = method.Parameters;
         var supplied = new bool[parameters.Length];
         var mapped = ParametersFor(method, arguments);
         for (var index = 0; index < arguments.Count; index++)
         {
-            if (mapped[index] is not { } parameter)
+            if (mapped[index] is not { } parameter || !ArgumentFits(model, arguments[index], argumentTypes[index], parameter, memo))
             {
                 return false;
             }
 
             supplied[parameter.Ordinal] = true;
-            var argumentType = argumentTypes[index];
-            if (argumentType is null || IsUnknown(argumentType) || IsUnknown(parameter.Type))
-            {
-                continue;
-            }
-
-            if (model.ClassifyConversion(arguments[index].Expression, parameter.Type).IsImplicit)
-            {
-                continue;
-            }
-
-            if (parameter.IsParams && parameter.Type is IArrayTypeSymbol { ElementType: var element } && !IsUnknown(element)
-                && model.ClassifyConversion(arguments[index].Expression, element).IsImplicit)
-            {
-                continue;
-            }
-
-            return false;
         }
 
         for (var ordinal = 0; ordinal < parameters.Length; ordinal++)
@@ -286,6 +329,151 @@ internal static class UnboundCalls
 
         return true;
     }
+
+    /// <summary>
+    ///     Whether one argument fits its parameter: the ref keyword it spells is the parameter's,
+    ///     an argument passed by reference has exactly the parameter's type, and any other
+    ///     argument whose type is known converts implicitly to the parameter (or to the element
+    ///     of a <c>params</c> array). An argument or parameter type that is an error,
+    ///     <c>dynamic</c>, or not yet inferred proves nothing on its own; an argument with no
+    ///     type is decided by <see cref="TypelessArgumentFits" />.
+    /// </summary>
+    private static bool ArgumentFits(SemanticModel model, ArgumentSyntax argument, ITypeSymbol? argumentType, IParameterSymbol parameter, UnboundCallMemo memo)
+    {
+        var refKind = RefKindOf(argument);
+        if (refKind != parameter.RefKind)
+        {
+            // The ref keyword is explicit syntax: an argument without one never fits a
+            // ref-like parameter, and an out argument never fits a plain one.
+            return false;
+        }
+
+        var conversionSource = argument.Expression;
+        if (OutDeclarationType(model, argument.Expression) is { } declared)
+        {
+            conversionSource = declared.Syntax;
+            argumentType = declared.Type;
+        }
+
+        if (refKind != RefKind.None)
+        {
+            // A variable passed by reference is the parameter's own storage, so no conversion
+            // applies: an int variable fits ref int, and never ref double or out long.
+            return argumentType is null || IsUnknown(argumentType) || IsUnknown(parameter.Type)
+                || SymbolEqualityComparer.Default.Equals(argumentType, parameter.Type);
+        }
+
+        if (argumentType is null)
+        {
+            return TypelessArgumentFits(model, conversionSource, parameter, memo);
+        }
+
+        return IsUnknown(argumentType) || IsUnknown(parameter.Type) || ConvertsTo(model, conversionSource, parameter);
+    }
+
+    /// <summary>
+    ///     The type an out declaration spells (<c>out long v</c>) and its syntax, which narrow the
+    ///     overloads even when the call's other arguments do not bind: Roslyn's error recovery
+    ///     would admit the declaration to anything. Null for any other argument and for a
+    ///     discard; the type is null for <c>out var</c>, which takes the chosen overload's type.
+    /// </summary>
+    private static (ExpressionSyntax Syntax, ITypeSymbol? Type)? OutDeclarationType(SemanticModel model, ExpressionSyntax expression)
+    {
+        if (expression is not DeclarationExpressionSyntax { Type: var declaredType } declaration
+            || declaration.Designation is DiscardDesignationSyntax)
+        {
+            return null;
+        }
+
+        return (declaredType, declaredType.IsVar ? null : model.GetTypeInfo(declaredType).Type);
+    }
+
+    /// <summary>
+    ///     Whether an argument with no type of its own fits its parameter. A null literal fits a
+    ///     type that can hold null (Roslyn classifies it as converting to anything). A method
+    ///     group, <c>default</c> or a collection expression fits when Roslyn classifies an
+    ///     implicit conversion. A lambda whose body does not bind gets no conversion at all,
+    ///     so its shape decides: it fits a delegate, or an expression tree of one, whose
+    ///     <c>Invoke</c> takes as many parameters as the lambda declares, a parameter whose type
+    ///     is not known yet, and nothing else.
+    /// </summary>
+    private static bool TypelessArgumentFits(SemanticModel model, ExpressionSyntax argument, IParameterSymbol parameter, UnboundCallMemo memo)
+    {
+        if (argument is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression })
+        {
+            return AcceptsNull(parameter.Type);
+        }
+
+        if (ConvertsTo(model, argument, parameter))
+        {
+            return true;
+        }
+
+        return argument is AnonymousFunctionExpressionSyntax lambda && BodyFails(model, lambda, memo)
+            && (parameter.Type.TypeKind is TypeKind.TypeParameter or TypeKind.Error or TypeKind.Dynamic
+                || DelegateTakes(parameter.Type, LambdaArity(lambda)));
+    }
+
+    /// <summary>
+    ///     Whether a lambda's body has a binding error. Such a lambda converts to no delegate at
+    ///     all, so a conversion Roslyn does not classify says nothing about the candidate; a
+    ///     lambda that binds and still converts to nothing (<c>x =&gt; x + 1</c> to an
+    ///     <c>Action&lt;int&gt;</c>) does. Memoized per lambda: every candidate asks.
+    /// </summary>
+    private static bool BodyFails(SemanticModel model, AnonymousFunctionExpressionSyntax lambda, UnboundCallMemo memo)
+    {
+        if (!memo.FailingLambdas.TryGetValue(lambda, out var fails))
+        {
+            fails = model.GetDiagnostics(lambda.Body.Span).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            memo.FailingLambdas[lambda] = fails;
+        }
+
+        return fails;
+    }
+
+    /// <summary>Whether Roslyn classifies an implicit conversion from the argument to the parameter, or to the element of a <c>params</c> array.</summary>
+    private static bool ConvertsTo(SemanticModel model, ExpressionSyntax argument, IParameterSymbol parameter) =>
+        model.ClassifyConversion(argument, parameter.Type).IsImplicit
+        || parameter.IsParams && parameter.Type is IArrayTypeSymbol { ElementType: var element } && !IsUnknown(element)
+            && model.ClassifyConversion(argument, element).IsImplicit;
+
+    /// <summary>The parameters a lambda declares; null for an anonymous method without a parameter list, which fits a delegate of any arity.</summary>
+    private static int? LambdaArity(AnonymousFunctionExpressionSyntax lambda) => lambda switch
+    {
+        SimpleLambdaExpressionSyntax => 1,
+        ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.ParameterList.Parameters.Count,
+        AnonymousMethodExpressionSyntax { ParameterList: { } parameterList } => parameterList.Parameters.Count,
+        _ => null
+    };
+
+    /// <summary>Whether a type is a delegate, or <c>Expression&lt;TDelegate&gt;</c> of one, whose <c>Invoke</c> takes <paramref name="arity" /> parameters (any number when null).</summary>
+    private static bool DelegateTakes(ITypeSymbol type, int? arity)
+    {
+        if (type is INamedTypeSymbol { Name: "Expression", Arity: 1, ContainingNamespace: { Name: "Expressions", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } } expression)
+        {
+            type = expression.TypeArguments[0];
+        }
+
+        return type is INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke }
+            && (arity is null || invoke.Parameters.Length == arity);
+    }
+
+    /// <summary>Whether a parameter of this type can hold null: a reference type, a pointer, a nullable value type, or a type parameter.</summary>
+    private static bool AcceptsNull(ITypeSymbol type) => type.TypeKind switch
+    {
+        TypeKind.Array or TypeKind.Class or TypeKind.Interface or TypeKind.Delegate or TypeKind.Pointer or TypeKind.TypeParameter => true,
+        TypeKind.Struct => type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T,
+        _ => type.TypeKind is TypeKind.Dynamic or TypeKind.Error or TypeKind.TypeParameter
+    };
+
+    /// <summary>The ref kind the argument spells: its <c>ref</c>, <c>out</c> or <c>in</c> keyword, else none.</summary>
+    private static RefKind RefKindOf(ArgumentSyntax argument) => argument.RefKindKeyword.Value switch
+    {
+        "ref" => RefKind.Ref,
+        "out" => RefKind.Out,
+        "in" => RefKind.In,
+        _ => RefKind.None
+    };
 
     /// <summary>An error type, <c>dynamic</c>, or a type that still holds a type parameter or an error anywhere in it (bounded walk).</summary>
     private static bool IsUnknown(ITypeSymbol type)
@@ -362,38 +550,147 @@ internal static class UnboundCalls
     }
 
     /// <summary>
-    ///     A call whose receiver is itself a call that did not bind but named its candidates
-    ///     (<c>ToList</c> in <c>xs.Select(x =&gt; poisoned).ToList()</c>): the receiver's type is an
-    ///     error only because of the inner call, which is the one that failed.
+    ///     A call whose receiver is itself a call that did not bind but carries the failure
+    ///     (<c>ToList</c> in <c>xs.Where(x =&gt; poisoned).Select(x =&gt; x).ToList()</c>, where
+    ///     <c>Select</c> named no candidates because its own receiver failed): the receiver's
+    ///     type is an error only because of that inner call. The receiver is walked through the
+    ///     wrappers it may wear (a logical not, a null-forgiving <c>!</c>, <c>await</c>, element
+    ///     access, member access, conditional access, casts, parentheses) down to the nearest invocation or creation.
     /// </summary>
-    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax)
+    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax, UnboundCallMemo memo) =>
+        ReceiverCall(syntax) is { } receiverCall && IsFailedCall(model, receiverCall, memo);
+
+    /// <summary>
+    ///     Whether <paramref name="call" /> carries the failure: it did not bind and either Roslyn
+    ///     named its candidates, or it sits on a failed inner call of its own. The chain is walked
+    ///     iteratively, call by call, to the first call that has a symbol or candidates, and the
+    ///     answer is memoized for every call the walk passed, so the calls of one chain cost one
+    ///     walk together instead of one walk each. A walk longer than
+    ///     <see cref="MaxReceiverWalk" /> calls answers true: a call that deep in a chain gives no
+    ///     row rather than a guess.
+    /// </summary>
+    private static bool IsFailedCall(SemanticModel model, ExpressionSyntax call, UnboundCallMemo memo)
+    {
+        var passed = new List<ExpressionSyntax>();
+        ExpressionSyntax? current = call;
+        bool failed;
+        while (true)
+        {
+            if (current is null)
+            {
+                failed = false;
+                break;
+            }
+
+            if (memo.FailedCalls.TryGetValue(current, out var known))
+            {
+                failed = known;
+                break;
+            }
+
+            if (passed.Count >= MaxReceiverWalk)
+            {
+                failed = true;
+                break;
+            }
+
+            memo.WalkSteps++;
+            passed.Add(current);
+            var info = model.GetSymbolInfo(current);
+            if (info.Symbol is not null)
+            {
+                failed = false;
+                break;
+            }
+
+            if (info.CandidateSymbols.Length > 0)
+            {
+                failed = true;
+                break;
+            }
+
+            current = ReceiverCall(current);
+        }
+
+        foreach (var walked in passed)
+        {
+            memo.FailedCalls[walked] = failed;
+        }
+
+        return failed;
+    }
+
+    /// <summary>The most calls one receiver walk passes before it stops.</summary>
+    private const int MaxReceiverWalk = 1024;
+
+    /// <summary>The call an invocation is made on, stripped to its nearest invocation or creation; null for any other call shape.</summary>
+    private static ExpressionSyntax? ReceiverCall(SyntaxNode syntax)
     {
         if (syntax is not InvocationExpressionSyntax invocation)
         {
-            return false;
+            return null;
         }
 
-        ExpressionSyntax? receiver = invocation.Expression switch
+        var receiver = invocation.Expression switch
         {
             MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
             MemberBindingExpressionSyntax => invocation.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression,
             _ => null
         };
-        while (receiver is ParenthesizedExpressionSyntax parenthesized)
-        {
-            receiver = parenthesized.Expression;
-        }
-
-        if (receiver is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax))
-        {
-            return false;
-        }
-
-        var inner = model.GetSymbolInfo(receiver);
-        return inner.Symbol is null && inner.CandidateSymbols.Length > 0;
+        return receiver is null ? null : StripToCall(receiver);
     }
 
-    /// <summary>The member name the call spells: the invoked name, or the created type's name.</summary>
+    /// <summary>
+    ///     The nearest invocation or creation under the wrappers an expression may wear; the
+    ///     walk is bounded, so a hostile chain costs its bound and not the walker.
+    /// </summary>
+    private static ExpressionSyntax? StripToCall(ExpressionSyntax expression)
+    {
+        var current = expression;
+        for (var steps = 0; steps < 64; steps++)
+        {
+            switch (current)
+            {
+                case InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax:
+                    return current;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
+                    break;
+                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } logicalNot:
+                    current = logicalNot.Operand;
+                    break;
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven:
+                    current = forgiven.Operand;
+                    break;
+                case AwaitExpressionSyntax awaited:
+                    current = awaited.Expression;
+                    break;
+                case ElementAccessExpressionSyntax elementAccess:
+                    current = elementAccess.Expression;
+                    break;
+                case MemberAccessExpressionSyntax memberAccess:
+                    current = memberAccess.Expression;
+                    break;
+                case CastExpressionSyntax cast:
+                    current = cast.Expression;
+                    break;
+                case MemberBindingExpressionSyntax:
+                    current = current.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression;
+                    if (current is null)
+                    {
+                        return null;
+                    }
+
+                    break;
+                default:
+                    return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The member name the call spells: the invoked name, or the created type's name. A dynamic invocation through an element access (<c>handlers[0](value)</c>) names the accessed expression, which no member name spells.</summary>
     private static string SpelledName(SyntaxNode syntax, IMethodSymbol? candidate)
     {
         if (syntax is InvocationExpressionSyntax invocation)
@@ -403,6 +700,7 @@ internal static class UnboundCalls
                 MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
                 MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
                 SimpleNameSyntax simple => simple.Identifier.ValueText,
+                ElementAccessExpressionSyntax elementAccess => $"{SpelledReceiver(elementAccess.Expression)}[]",
                 _ => null
             };
             if (!string.IsNullOrEmpty(name))
@@ -430,4 +728,66 @@ internal static class UnboundCalls
             _ => candidate?.Name ?? string.Empty
         };
     }
+
+    /// <summary>
+    ///     The receiver an element access reads from: its member name, else a name built from
+    ///     its syntax (identifiers, member names, <c>()</c> for a call and <c>[]</c> for an element
+    ///     access, so whitespace, comments and arguments never reach it). A receiver whose span
+    ///     is longer than <see cref="MaxSpelledReceiverLength" /> or that holds any other kind
+    ///     of expression names nothing; the span is checked before anything is rendered.
+    /// </summary>
+    private static string SpelledReceiver(ExpressionSyntax expression)
+    {
+        switch (expression)
+        {
+            case MemberAccessExpressionSyntax memberAccess:
+                return memberAccess.Name.Identifier.ValueText;
+            case IdentifierNameSyntax identifier:
+                return identifier.Identifier.ValueText;
+        }
+
+        if (expression.Span.Length > MaxSpelledReceiverLength)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        for (ExpressionSyntax? current = expression; current is not null;)
+        {
+            switch (current)
+            {
+                case IdentifierNameSyntax identifier:
+                    parts.Add(identifier.Identifier.ValueText);
+                    current = null;
+                    break;
+                case ThisExpressionSyntax:
+                    parts.Add("this");
+                    current = null;
+                    break;
+                case MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression } memberAccess:
+                    parts.Add("." + memberAccess.Name.Identifier.ValueText);
+                    current = memberAccess.Expression;
+                    break;
+                case InvocationExpressionSyntax invocation:
+                    parts.Add("()");
+                    current = invocation.Expression;
+                    break;
+                case ElementAccessExpressionSyntax elementAccess:
+                    parts.Add("[]");
+                    current = elementAccess.Expression;
+                    break;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
+                    break;
+                default:
+                    return string.Empty;
+            }
+        }
+
+        parts.Reverse();
+        return string.Concat(parts);
+    }
+
+    /// <summary>The longest receiver span, in characters, a dynamic element invocation is named after.</summary>
+    private const int MaxSpelledReceiverLength = 64;
 }

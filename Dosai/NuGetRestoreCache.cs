@@ -33,7 +33,7 @@ public static class NuGetRestoreCache
 {
     private const int MaxAssetsFiles = 200;
 
-    private sealed record RootResult(List<string> ReferencePaths, NuGetRestoreSummary Summary, List<string> Diagnostics);
+    private sealed record RootResult(List<string> ReferencePaths, NuGetRestoreSummary Summary, List<string> Diagnostics, HashSet<string> LibraryDirectories);
 
     private static readonly Dictionary<string, RootResult> ResultsByRoot = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object ResultsLock = new();
@@ -233,6 +233,8 @@ public static class NuGetRestoreCache
     ///     restore output in the default place (<c>obj/project.assets.json</c> beside it): then a
     ///     restore would change nothing, and advising one is wrong. A tree without projects, or with
     ///     any project that has none (a legacy project, another output layout), answers false.
+    ///     The answer is cached per root (see <see cref="ResetCache" />): the methods walker asks
+    ///     from every file that holds a call it must classify.
     /// </summary>
     internal static bool IsEveryProjectRestored(string? root)
     {
@@ -241,9 +243,40 @@ public static class NuGetRestoreCache
             return false;
         }
 
+        string key;
         try
         {
-            var canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+            key = Path.GetFullPath(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+
+        lock (ResultsLock)
+        {
+            if (RestoredByRoot.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        var restored = ScanEveryProjectRestored(key);
+        lock (ResultsLock)
+        {
+            RestoredByRoot[key] = restored;
+        }
+
+        return restored;
+    }
+
+    private static readonly Dictionary<string, bool> RestoredByRoot = new(StringComparer.Ordinal);
+
+    private static bool ScanEveryProjectRestored(string root)
+    {
+        try
+        {
+            var canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(root);
             var any = false;
             foreach (var pattern in new[] { "*.csproj", "*.vbproj", "*.fsproj" })
             {
@@ -351,6 +384,7 @@ public static class NuGetRestoreCache
             ResultsByRoot.Clear();
             ProjectOffersByRoot.Clear();
             AliasesByRoot.Clear();
+            RestoredByRoot.Clear();
         }
     }
 
@@ -440,7 +474,7 @@ public static class NuGetRestoreCache
     {
         if (string.IsNullOrWhiteSpace(root))
         {
-            return new RootResult([], new NuGetRestoreSummary(0, 0), []);
+            return new RootResult([], new NuGetRestoreSummary(0, 0), [], new HashSet<string>(SafeFileRead.PathComparer));
         }
         string canonicalRoot;
         try
@@ -452,7 +486,7 @@ public static class NuGetRestoreCache
         }
         catch (ArgumentException)
         {
-            return new RootResult([], new NuGetRestoreSummary(0, 0), []);
+            return new RootResult([], new NuGetRestoreSummary(0, 0), [], new HashSet<string>(SafeFileRead.PathComparer));
         }
 
         lock (ResultsLock)
@@ -471,6 +505,7 @@ public static class NuGetRestoreCache
     {
         var referencePaths = new List<string>();
         var referenceFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var libraryDirectories = new HashSet<string>(SafeFileRead.PathComparer);
         var assetsFiles = 0;
         var declaredPackages = 0;
         var diagnostics = new List<string>();
@@ -493,7 +528,7 @@ public static class NuGetRestoreCache
                     continue;
                 }
                 assetsFiles++;
-                declaredPackages += ReadAssetsFile(assetsFile, root, trust, reportedRefusals, diagnostics, referencePaths, referenceFileNames);
+                declaredPackages += ReadAssetsFile(assetsFile, root, trust, reportedRefusals, diagnostics, referencePaths, referenceFileNames, libraryDirectories: libraryDirectories);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -512,11 +547,11 @@ public static class NuGetRestoreCache
             // that does not exist (issue #67).
             diagnostics.Add("Found project.assets.json but no package assemblies were resolved; the NuGet packages cache may be missing (run dotnet restore).");
         }
-        return new RootResult(referencePaths, new NuGetRestoreSummary(assetsFiles, referencePaths.Count), diagnostics);
+        return new RootResult(referencePaths, new NuGetRestoreSummary(assetsFiles, referencePaths.Count), diagnostics, libraryDirectories);
     }
 
     /// <summary>Resolves one assets file's package assemblies; returns how many package libraries it declares.</summary>
-    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames, Action<string?>? onProjectPath = null)
+    private static int ReadAssetsFile(string assetsFile, string scanRoot, PackageFolderTrust trust, HashSet<string> reportedRefusals, List<string> diagnostics, List<string> referencePaths, HashSet<string> referenceFileNames, Action<string?>? onProjectPath = null, HashSet<string>? libraryDirectories = null)
     {
         JsonDocument document;
         try
@@ -541,6 +576,11 @@ public static class NuGetRestoreCache
             var relativeAssetsFile = Path.GetRelativePath(scanRoot, assetsFile);
             var libraryPaths = ReadLibraryPaths(document.RootElement);
             var packageFolders = ReadTrustedPackageFolders(document.RootElement, scanRoot, relativeAssetsFile, libraryPaths.Keys.ToList(), trust, reportedRefusals, diagnostics);
+            if (libraryDirectories is not null)
+            {
+                AddLibraryDirectories(packageFolders, libraryPaths.Values.Concat(ReadDownloadDependencyPaths(document.RootElement)), libraryDirectories);
+            }
+
             if (packageFolders.Count == 0 || libraryPaths.Count == 0 || !document.RootElement.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
             {
                 return libraryPaths.Count;
@@ -622,6 +662,39 @@ public static class NuGetRestoreCache
             return libraryPaths.Count;
         }
     }
+
+    /// <summary>
+    ///     The directory of every package library in every in-tree package folder the assets file
+    ///     names (<c>&lt;folder&gt;/&lt;id&gt;/&lt;version&gt;</c>), whether or not a compile asset
+    ///     of it was selected: the selected list keeps one file per name across the tree, and a
+    ///     second version of a package is restore cache all the same. The reference packs a
+    ///     project downloads (<c>downloadDependencies</c>, such as an older
+    ///     <c>Microsoft.NETCore.App.Ref</c>) are restored into the same folder and count too.
+    /// </summary>
+    private static void AddLibraryDirectories(List<TrustedPackageFolder> packageFolders, IEnumerable<string> libraryPaths, HashSet<string> libraryDirectories)
+    {
+        foreach (var packageFolder in packageFolders)
+        {
+            if (!packageFolder.InTree)
+            {
+                continue;
+            }
+
+            foreach (var libraryPath in libraryPaths)
+            {
+                if (TrySplitIntoSegments(libraryPath, out var segments))
+                {
+                    libraryDirectories.Add(Path.Combine([packageFolder.FullPath, .. segments]));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The package library directories inside the tree that the tree's restore output names
+    ///     (<see cref="AddLibraryDirectories" />), compared with the platform's path comparer.
+    /// </summary>
+    internal static IReadOnlySet<string> GetRestoredLibraryDirectories(string? root) => ResolveRoot(root).LibraryDirectories;
 
     /// <summary>
     ///     The assembly version of one package asset a project.assets.json lists, read from the
@@ -1096,6 +1169,74 @@ public static class NuGetRestoreCache
             }
         }
         return paths;
+    }
+
+    /// <summary>
+    ///     The <c>&lt;id&gt;/&lt;version&gt;</c> folder paths of the packages each framework of
+    ///     the project downloads, lower-cased as NuGet extracts them. Only an exact version
+    ///     (<c>[1.2.3, 1.2.3]</c> or a bare <c>1.2.3</c>) names one folder; a range is skipped.
+    /// </summary>
+    private static List<string> ReadDownloadDependencyPaths(JsonElement root)
+    {
+        var paths = new List<string>();
+        if (!root.TryGetProperty("project", out var project) || project.ValueKind != JsonValueKind.Object
+            || !project.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Object)
+        {
+            return paths;
+        }
+
+        foreach (var framework in frameworks.EnumerateObject())
+        {
+            if (framework.Value.ValueKind != JsonValueKind.Object
+                || !framework.Value.TryGetProperty("downloadDependencies", out var downloads)
+                || downloads.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var download in downloads.EnumerateArray())
+            {
+                if (download.ValueKind != JsonValueKind.Object
+                    || !download.TryGetProperty("name", out var nameElement) || nameElement.ValueKind != JsonValueKind.String
+                    || !download.TryGetProperty("version", out var versionElement) || versionElement.ValueKind != JsonValueKind.String
+                    || nameElement.GetString() is not { Length: > 0 } name
+                    || ExactVersion(versionElement.GetString()) is not { } version)
+                {
+                    continue;
+                }
+
+                paths.Add(name.ToLowerInvariant() + "/" + version.ToLowerInvariant());
+            }
+        }
+
+        return paths;
+
+        static string? ExactVersion(string? range)
+        {
+            if (string.IsNullOrWhiteSpace(range))
+            {
+                return null;
+            }
+
+            var trimmed = range.Trim();
+            if (trimmed[0] != '[' && trimmed[0] != '(')
+            {
+                return trimmed;
+            }
+
+            if (trimmed.Length < 2 || trimmed[0] != '[' || trimmed[^1] != ']')
+            {
+                return null;
+            }
+
+            var parts = trimmed[1..^1].Split(',', StringSplitOptions.TrimEntries);
+            return parts.Length switch
+            {
+                1 when parts[0].Length > 0 => parts[0],
+                2 when parts[0].Length > 0 && string.Equals(parts[0], parts[1], StringComparison.OrdinalIgnoreCase) => parts[0],
+                _ => null
+            };
+        }
     }
 
     private static List<string> ReadAssetNames(JsonElement library, string propertyName)

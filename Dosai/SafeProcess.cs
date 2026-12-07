@@ -50,7 +50,7 @@ public static class SafeProcess
     internal static IReadOnlyList<string> ProbeExcludedRoots()
     {
         var ambient = AmbientExcludedRoots.Value;
-        return AnalysisExcludedRoots(ambient?.ToArray());
+        return AnalysisExcludedRoots(ambient?.ToArray() ?? []);
     }
 
     /// <summary>

@@ -622,7 +622,7 @@ public static partial class CryptoAnalyzer
         }
 
         // The projects whose references carry an extern alias (issue #157), each on its own.
-        AliasCompilations.Add(familyPartition, "Dosai.Crypto.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        AliasCompilations.Add(familyPartition, basePath, csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
         {
             if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
             {
@@ -1919,7 +1919,7 @@ public static partial class CryptoAnalyzer
         {
             var family = partition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
-            var set = new CompilationReferenceSet(familyBase.References, path);
+            var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
                 set.AddBuildOutput(offer, CreateReference);
@@ -1946,7 +1946,7 @@ public static partial class CryptoAnalyzer
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References, path);
+            var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
@@ -1977,7 +1977,7 @@ public static partial class CryptoAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References, path);
+            var references = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             // A family compiles against the output and restore assets of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
@@ -2052,6 +2052,9 @@ public static partial class CryptoAnalyzer
             base.VisitDynamicObjectCreation(operation);
         }
 
+        private readonly UnboundCallMemo unboundCallMemo = new();
+        private Func<IMethodSymbol, bool>? inCallerProject;
+
         /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type (<c>Pbkdf2(AppJson.Default..., salt, 1000,
@@ -2067,7 +2070,8 @@ public static partial class CryptoAnalyzer
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, sourceFilePath);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, inCallerProject);
             if (call.Kind != UnboundCallKind.Candidates || !call.IsOneApi)
             {
                 return;

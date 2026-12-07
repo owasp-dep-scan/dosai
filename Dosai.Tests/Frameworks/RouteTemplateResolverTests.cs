@@ -299,7 +299,7 @@ public class RouteTemplateResolverTests
     [Fact]
     public void ExpandConventional_ReplacesControllerAndAction()
     {
-        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}/{id?}", "Orders", "List");
+        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}/{id?}", "Orders", "List")!;
         // Parameter segments stay verbatim, the shape ASP.NET serves (issue #143's ground truth).
         Assert.Equal("/Orders/List/{id?}", resolved.Path);
         var parameter = Assert.Single(resolved.Parameters);
@@ -310,29 +310,54 @@ public class RouteTemplateResolverTests
     [Fact]
     public void ExpandConventional_FallsBackToDefaultsWhenActionMissing()
     {
-        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", "Orders", null);
+        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", "Orders", null)!;
         Assert.Equal("/Orders/Index", resolved.Path);
     }
 
     [Fact]
     public void ExpandConventional_ControllerDefaultUsedWhenValueMissing()
     {
-        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", null, "About");
+        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", null, "About")!;
         Assert.Equal("/Home/About", resolved.Path);
     }
 
     [Fact]
     public void ExpandConventional_NoValues_ProducesNothing()
     {
-        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", null, null);
+        var resolved = RouteTemplateResolver.ExpandConventional("{controller=Home}/{action=Index}", null, null)!;
         Assert.Null(resolved.Path);
     }
 
     [Fact]
     public void ExpandConventional_ConstraintsOnControllerSegmentAreIgnored()
     {
-        var resolved = RouteTemplateResolver.ExpandConventional("{controller:alpha}/{id:int}", "Orders", "List");
+        var resolved = RouteTemplateResolver.ExpandConventional("{controller:alpha}/{id:int}", "Orders", "List")!;
         Assert.Equal("/Orders/{id:int}", resolved.Path);
+    }
+
+    // The required-value test of ASP.NET's RoutePatternTransformer: a parameter accepts any
+    // value, a registration default pins its key, and a default for any other key does not
+    // constrain the match.
+    [Theory]
+    [InlineData("{controller=Home}/{action=Index}/{id?}", null, "Shop", "List", null, false, true)]
+    [InlineData("{controller=Home}/{action=Index}/{id?}", null, "Shop", "List", null, true, true)]
+    [InlineData("{controller=Home}/{action=Index}/{id?}", null, "Panel", "Index", "Admin", true, false)]
+    [InlineData("{area:exists}/{controller}/{action}", null, "Panel", "Index", "Admin", true, true)]
+    [InlineData("{area:exists}/{controller}/{action}", null, "Shop", "List", null, true, false)]
+    [InlineData("adm/{controller}/{action}", "area=admin", "Panel", "Index", "Admin", true, true)]
+    [InlineData("adm/{controller}/{action}", "area=Admin", "Chart", "Index", "Reports", true, false)]
+    [InlineData("adm/{controller}/{action}", "area=Admin", "Shop", "List", null, true, false)]
+    [InlineData("adm/{controller}/{action}", "area=Admin;foo=bar", "Panel", "Index", "Admin", true, true)]
+    [InlineData("{controller}/{action}", "foo=bar", "Shop", "List", null, false, true)]
+    [InlineData("blog/{action}", "controller=Blog", "Blog", "Index", null, false, true)]
+    [InlineData("blog/{action}", "controller=Blog", "Shop", "List", null, false, false)]
+    [InlineData("detail/{controller}/{id}", "action=Detail", "Shop", "List", null, false, false)]
+    public void ConventionalRouteAccepts_TestsTheRequiredRouteValues(string pattern, string? defaults, string controller, string action, string? area, bool areaIsRequiredValue, bool expected)
+    {
+        var values = (defaults ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(pair => pair.Split('='))
+            .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(expected, RouteTemplateResolver.ConventionalRouteAccepts(pattern, values, controller, action, area, areaIsRequiredValue));
     }
 
     [Fact]

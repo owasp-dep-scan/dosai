@@ -3375,7 +3375,7 @@ public static partial class Dosai
             [
                 (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
                     frameworkReferences,
-                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null, familyPartition.OffersShared))
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, null, familyPartition.OffersShared))
             ];
         }
         else
@@ -3385,7 +3385,7 @@ public static partial class Dosai
             {
                 var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
-                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan, familyPartition.OffersShared)));
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, plan, familyPartition.OffersShared)));
             }
 
             purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
@@ -3573,16 +3573,17 @@ public static partial class Dosai
             }
         }
 
-        // A project whose references carry an extern alias compiles on its own (issue #157), against
-        // its family's base, the family's offers with its own directory's assemblies instead of
-        // other aliased projects', its aliases applied by assembly name, and the rest of the
-        // family as a compilation reference. A tree without aliases has no such plan.
+        // A project whose references carry an extern alias compiles on its own (issue #157),
+        // named as the project builds so an InternalsVisibleTo naming it keeps granting access,
+        // against its family's base, the family's offers with its own directory's assemblies
+        // instead of other aliased projects', its aliases applied by assembly name, and the rest
+        // of the family as a compilation reference. A tree without aliases has no such plan.
         var aliasReferenceSets = new List<(string? Family, CompilationReferenceSet Set)>();
-        AliasCompilations.Add(familyPartition, "Dosai.SourceAnalysis.CSharp", csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
+        AliasCompilations.Add(familyPartition, path, csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
         {
             var family = familyPartition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
-            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), family, offer => familyPartition.OffersAliasPlan(plan, offer));
+            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, family, offer => familyPartition.OffersAliasPlan(plan, offer));
             aliasReferenceSets.Add((family?.Moniker, set));
             foreach (var setDiagnostic in set.Diagnostics().Where(setDiagnostic => !mergedDiagnostics.Contains(setDiagnostic, StringComparer.Ordinal)))
             {
@@ -4150,9 +4151,9 @@ public static partial class Dosai
                         {
                             Path = relativePath,
                             FileName = fileName,
-                            Assembly = model.Compilation.Assembly.ToDisplayString(),
-                            Module = model.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                            Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? model.Compilation.Assembly.Name,
+                            Assembly = SourceAssemblyDisplays.AssemblyDisplay(model.Compilation.Assembly),
+                            Module = SourceAssemblyDisplays.ModuleDisplay(model.Compilation.Assembly.Modules.FirstOrDefault()),
+                            Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? SourceAssemblyDisplays.Name(model.Compilation.Assembly),
                             ClassName = GetContainingTypeName(fieldDeclaration),
                             Attributes = TitleCase(string.Join(", ", modifiers)),
                             Name = variable.Identifier.Text,
@@ -4211,9 +4212,9 @@ public static partial class Dosai
                             {
                                 Path = relativePath,
                                 FileName = fileName,
-                                Assembly = model?.Compilation.Assembly.ToDisplayString(),
-                                Module = model?.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                                Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? model?.Compilation.Assembly.Name,
+                                Assembly = SourceAssemblyDisplays.AssemblyDisplay(model?.Compilation.Assembly),
+                                Module = SourceAssemblyDisplays.ModuleDisplay(model?.Compilation.Assembly.Modules.FirstOrDefault()),
+                                Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? SourceAssemblyDisplays.Name(model?.Compilation.Assembly),
                                 ClassName = GetContainingTypeNameVb(fieldDeclaration), // Use VB-specific method
                                 Attributes = TitleCase(string.Join(", ", modifiers)),
                                 Name = variable.Names.FirstOrDefault()?.Identifier.Text ?? "",
@@ -4320,9 +4321,9 @@ public static partial class Dosai
                         {
                             Path = relativePath,
                             FileName = fileName,
-                            Assembly = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingAssembly) : model?.Compilation.Assembly.ToDisplayString(),
-                            Module = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingModule) : model?.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                            Namespace = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingNamespace) : model?.Compilation.Assembly.Name,
+                            Assembly = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingAssembly) : SourceAssemblyDisplays.AssemblyDisplay(model?.Compilation.Assembly),
+                            Module = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingModule) : SourceAssemblyDisplays.ModuleDisplay(model?.Compilation.Assembly.Modules.FirstOrDefault()),
+                            Namespace = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingNamespace) : SourceAssemblyDisplays.Name(model?.Compilation.Assembly),
                             ClassName = eventSymbol is null ? GetContainingTypeName(eventFieldDeclaration) : GetNamedContainingTypeName(eventSymbol),
                             Attributes = TitleCase(string.Join(", ", modifiers)),
                             Name = variable.Identifier.Text,
@@ -4757,12 +4758,12 @@ public static partial class Dosai
         if (filesAtUnresolvedCallCap > 0 && keptPackageSites > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
+                $"{droppedUnresolvedSites} call site(s) that did not bind (a missing target, or candidates Roslyn named) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
         }
         else if (filesAtUnresolvedCallCap > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
+                $"{droppedUnresolvedSites} call site(s) that did not bind (a missing target, or candidates Roslyn named) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
@@ -5409,8 +5410,8 @@ public static partial class Dosai
         private readonly Dictionary<string, int> droppedUnboundSites = new(StringComparer.Ordinal);
         private readonly HashSet<string> candidateMethodIds = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId, string TargetId)> recordedCandidateRows = [];
-        private string? callerProjectDirectory;
-        private bool callerProjectResolved;
+        private readonly UnboundCallMemo unboundCallMemo = new();
+        private Func<IMethodSymbol, bool>? inCallerProject;
 
         /// <summary>Call sites of this file kept as <c>SourceCandidate</c> rows, by candidate reason.</summary>
         public IReadOnlyDictionary<string, int> KeptCandidateSites => keptCandidateSites;
@@ -5431,29 +5432,6 @@ public static partial class Dosai
             {
                 counts[reason] = counts.GetValueOrDefault(reason) + 1;
             }
-        }
-
-        /// <summary>
-        ///     Among candidates that are all declared in source (two projects of one family that
-        ///     both declare <c>Tools.Helpers</c>), the ones in the caller's own project: the
-        ///     nearest project directory of each file, which is a pure function of the tree.
-        /// </summary>
-        private bool InCallerProject(IMethodSymbol candidate)
-        {
-            if (!callerProjectResolved)
-            {
-                callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(rootPath, sourceFilePath, ".csproj");
-                callerProjectResolved = true;
-            }
-
-            if (callerProjectDirectory is null)
-            {
-                return false;
-            }
-
-            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
-            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(rootPath, file, ".csproj") is { } candidateProject
-                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
         }
 
         /// <summary>
@@ -5492,9 +5470,7 @@ public static partial class Dosai
             }
             // The site id is per call, not per chain: the statement's start and where the
             // callee's own spelling ends (its name token's position in the full span), which
-            // two calls of one chain never share. The two starts used here before collapsed
-            // every call of a chain into the chain's first site, and the cap stopped counting
-            // past it.
+            // two calls of one chain never share, so the cap counts every call of a chain.
             var siteId = (syntax.FullSpan.Start, (calleeSyntax ?? syntax).FullSpan.End);
             var siteIsKnown = recordedSites.Contains(siteId);
             if (!siteIsKnown && capCountedSites >= MaxUnresolvedCallsPerFileSize)
@@ -5509,8 +5485,9 @@ public static partial class Dosai
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, InCallerProject);
-            foreach (var candidate in call.Candidates)
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(rootPath, sourceFilePath);
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, unboundCallMemo, inCallerProject);
+            foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
             {
                 if (candidate.Locations.Any(location => location.IsInSource))
                 {
@@ -5532,7 +5509,7 @@ public static partial class Dosai
                 // signature that needs a package no restore output supplies (System.Memory beside a
                 // net48 caller) fails overload resolution against methods that do exist. That call
                 // stays the unresolved site it always was; a single-family tree never takes this arm.
-                case UnboundCallKind.Candidates when calleeSyntax is not null && IsOverloadFailureIntoBridgedSource(call):
+                case UnboundCallKind.Candidates when calleeSyntax is not null && IsOverloadFailureIntoBridgedSource(call) && !HasErrorArgument(call):
                     if (UnresolvedSite(syntax, calleeSyntax) is { } bridged)
                     {
                         RecordSite(siteId, siteIsKnown);
@@ -5569,6 +5546,18 @@ public static partial class Dosai
             recordedSites.Add(siteId);
         }
 
+        /// <summary>
+        ///     Whether an argument of the call has an error type and every project of the tree
+        ///     is restored: the argument is then what failed (issue #144) and no restore can
+        ///     fix it, so the candidate rows answer and the restore wording would advise
+        ///     nothing. On a tree with unrestored projects the same shape stays the unresolved
+        ///     site it has been (issue #146): the argument may fail for the missing package,
+        ///     and restoring is what gives the call its target.
+        /// </summary>
+        private bool HasErrorArgument(UnboundCall call) =>
+            call.Arguments.Any(argument => model.GetTypeInfo(argument.Expression).Type is { TypeKind: TypeKind.Error })
+            && NuGetRestoreCache.IsEveryProjectRestored(rootPath);
+
         private bool IsOverloadFailureIntoBridgedSource(UnboundCall call) =>
             isBridgedTree is not null
             && call.Reason == CandidateReason.OverloadResolutionFailure
@@ -5595,6 +5584,23 @@ public static partial class Dosai
                 return;
             }
 
+            // Past the cap the site gives no rows, but its in-source candidates still keep
+            // their DeadCode protection: a member the call may reach is not unreachable.
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false, unboundCallMemo);
+            foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
+            {
+                if (candidate.Locations.Any(location => location.IsInSource))
+                {
+                    candidateMethodIds.Add(renderCache.Signature(candidate));
+                }
+            }
+
+            if (call.Kind != UnboundCallKind.Missing)
+            {
+                droppedSiteKeys.Add(site.Key);
+                return;
+            }
+
             var purl = lateBound || site.Namespace is null
                 ? null
                 : purlResolver.Resolve(namespaceName: site.Namespace, location: sourceFilePath);
@@ -5605,7 +5611,7 @@ public static partial class Dosai
             }
 
             var resolution = ResolveCallers(operation, syntax.SpanStart);
-            if (resolution.Callers.Count == 0 || UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false).Kind != UnboundCallKind.Missing)
+            if (resolution.Callers.Count == 0)
             {
                 droppedSiteKeys.Add(site.Key);
                 return;
@@ -5747,6 +5753,11 @@ public static partial class Dosai
                 ? new IMethodSymbol?[] { null }
                 : call.IsLateBound ? call.Narrowed.Take(MaxLateBoundTargets).ToList<IMethodSymbol?>() : new IMethodSymbol?[] { call.Target };
             var reason = call.Kind == UnboundCallKind.DynamicReceiver ? "late-bound on a dynamic receiver" : call.Reason == CandidateReason.None ? "LateBound" : call.Reason.ToString();
+            // A guess between the candidates that remain scores 1 (a virtual candidate): the
+            // first in ordinal order is a choice of convenience, and reachability must not
+            // rank it as a bound call.
+            var isGuess = call.IsGuess;
+            var evidenceKind = isGuess ? AnalysisEvidenceKind.SourceRoslynVirtualCandidate : AnalysisEvidenceKind.SourceCandidate;
             var confidence = targets[0] is null || (!call.IsLateBound && call.Narrowed.Count > 1) ? "Low" : "Medium";
             var description = call.Kind == UnboundCallKind.DynamicReceiver
                 ? "Late-bound call on a dynamic receiver: the member is looked up at run time, so the row names it without a target."
@@ -5772,18 +5783,21 @@ public static partial class Dosai
                     continue;
                 }
 
-                var parameters = target is null ? null : UnboundCalls.ParametersFor(target, call.Arguments);
-                var argumentList = parameters is null
+                // An extension call is rendered as its static method, constructed with the type
+                // arguments the receiver gave it: the receiver is the first parameter, as it is
+                // in the invocation operation of a call that binds.
+                var rendered = target?.GetConstructedReducedFrom() ?? target;
+                var argumentList = rendered is null
                     ? argumentExpressions
-                    : parameters.Select(parameter => parameter is null ? string.Empty : renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
+                    : rendered.Parameters.Select(parameter => renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
                 var isInMetadata = target?.Locations.Any(locationInfo => locationInfo.IsInMetadata) == true;
                 var isInSource = target?.Locations.Any(locationInfo => locationInfo.IsInSource) == true;
                 var isInternal = target is not null && (isInSource || SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, model.Compilation.Assembly)) && !isInMetadata;
-                var calledMethod = target is null
+                var calledMethod = rendered is null
                     ? call.MemberName
-                    : target.MethodKind == MethodKind.Constructor
-                        ? target.ContainingType?.Name ?? target.Name
-                        : IsNestedFunction(target) ? renderCache.MemberName(target) : renderCache.NormalizedErrorMessage(target);
+                    : rendered.MethodKind == MethodKind.Constructor
+                        ? rendered.ContainingType?.Name ?? rendered.Name
+                        : IsNestedFunction(rendered) ? renderCache.MemberName(rendered) : renderCache.NormalizedErrorMessage(rendered);
                 var siteKey = string.Create(CultureInfo.InvariantCulture, $"{location.Line}:{location.Character}:{syntax.FullSpan.End}");
                 foreach (var callerSymbol in callers)
                 {
@@ -5813,12 +5827,12 @@ public static partial class Dosai
                         CallerNamespace = renderCache.Display(callerSymbol.ContainingNamespace),
                         CallerClass = GetNamedContainingTypeName(callerSymbol),
                         IsInternal = isInternal,
-                        EvidenceKind = AnalysisEvidenceKind.SourceCandidate,
+                        EvidenceKind = evidenceKind,
                         Evidence =
                         [
                             new AnalysisEvidence
                             {
-                                Kind = AnalysisEvidenceKind.SourceCandidate,
+                                Kind = evidenceKind,
                                 Source = "roslyn-source-candidate",
                                 Confidence = confidence,
                                 Description = description,

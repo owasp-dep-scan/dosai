@@ -56,27 +56,59 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     }
 
                     var parts = new CandidateParts(typeDeclaration, tree.FilePath, rawUrls, confidence);
-                    if (!candidates.TryAdd(symbol, parts) &&
-                        string.CompareOrdinal(tree.FilePath, candidates[symbol].FilePath) < 0)
+                    if (!candidates.TryAdd(symbol, parts))
                     {
-                        candidates[symbol] = parts;
+                        // The parts of one partial controller share one candidate: the raw URLs
+                        // of every part merge in tree order, and the earliest part carries the
+                        // location (issue #142). The first part's list is the per-file list
+                        // FrameworkContext caches for every controller of that file, so the
+                        // merge goes into a copy.
+                        var existing = candidates[symbol];
+                        var merged = new List<string>(existing.RawUrls);
+                        foreach (var url in rawUrls)
+                        {
+                            ProviderHelpers.AddDistinct(merged, url);
+                        }
+
+                        existing = existing with { RawUrls = merged };
+                        candidates[symbol] = existing;
+
+                        if (string.CompareOrdinal(tree.FilePath, existing.FilePath) < 0)
+                        {
+                            candidates[symbol] = existing with { Syntax = typeDeclaration, FilePath = tree.FilePath, Confidence = confidence };
+                        }
                     }
                 }
             }
 
-            foreach (var invocation in ctx.InvocationsNamed(tree, static name => name is "MapControllerRoute" or "MapRoute" or "MapDefaultControllerRoute"))
+            foreach (var invocation in ctx.InvocationsNamed(tree, static name => name is "MapControllerRoute" or "MapRoute" or "MapDefaultControllerRoute" or "MapAreaControllerRoute"))
             {
                 var name = ProviderHelpers.InvocationName(invocation);
                 if (name.Equals("MapControllerRoute", StringComparison.Ordinal) || name.Equals("MapRoute", StringComparison.Ordinal))
                 {
-                    // MapControllerRoute(name, pattern[, defaults]) / MapRoute(name, pattern[, defaults])
-                    var arguments = invocation.ArgumentList.Arguments;
-                    var patternArgument = arguments.Count > 1 ? arguments[1].Expression : arguments.Count == 1 ? arguments[0].Expression : null;
-                    if (patternArgument is LiteralExpressionSyntax patternLiteral)
+                    // MapControllerRoute(name, pattern[, defaults]) / MapRoute(name, template[, defaults])
+                    var arguments = ArgumentsByParameter(invocation, MapControllerRouteParameters);
+                    if (ConstantString(arguments.GetValueOrDefault("pattern") ?? SinglePositional(invocation), model) is { } pattern)
                     {
-                        // A literal pattern implies at least one argument, so the name argument exists.
-                        var defaults = arguments.Count > 2 ? DefaultsOf(arguments[2].Expression, model) : null;
-                        conventionalPatterns.Add(new ConventionalPattern(arguments[0].Expression.ToString(), patternLiteral.Token.ValueText, defaults));
+                        var defaults = arguments.GetValueOrDefault("defaults") is { } defaultsArgument ? DefaultsOf(defaultsArgument, model) : null;
+                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, defaults));
+                    }
+                }
+                else if (name.Equals("MapAreaControllerRoute", StringComparison.Ordinal))
+                {
+                    // MapAreaControllerRoute(name, areaName, pattern[, defaults]): the area name
+                    // becomes a default, so only the controllers of that area expand under the
+                    // pattern. Arguments may be named and in any order, and the area name is
+                    // often a constant (AreaNames.Admin).
+                    var arguments = ArgumentsByParameter(invocation, MapAreaControllerRouteParameters);
+                    if (ConstantString(arguments.GetValueOrDefault("pattern"), model) is { } pattern && arguments.GetValueOrDefault("areaName") is { } areaArgument)
+                    {
+                        var defaults = arguments.GetValueOrDefault("defaults") is { } defaultsArgument ? DefaultsOf(defaultsArgument, model) : null;
+                        var withArea = defaults is null
+                            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
+                        withArea["area"] = ConstantString(areaArgument, model) ?? areaArgument.ToString();
+                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, withArea));
                     }
                 }
                 else if (name.Equals("MapDefaultControllerRoute", StringComparison.Ordinal))
@@ -96,6 +128,8 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             }
         }
 
+        // ASP.NET gives every action an area route value once any controller declares an area.
+        run.AreaIsRequiredValue = controllers.Any(controller => controller.Area is not null);
         foreach (var controller in controllers)
         {
             run.Services.TryAdd(controller.Service.Id, new ServiceEmissionState());
@@ -108,6 +142,50 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
     /// <summary>A pattern a controller's conventional actions expand under, with the defaults that constrain its parameters (issue #143).</summary>
     private sealed record ConventionalPattern(string Name, string Pattern, Dictionary<string, string>? Defaults);
+
+    private static readonly string[] MapControllerRouteParameters = ["name", "pattern", "defaults", "constraints", "dataTokens"];
+    private static readonly string[] MapAreaControllerRouteParameters = ["name", "areaName", "pattern", "defaults", "constraints", "dataTokens"];
+
+    /// <summary>
+    ///     The arguments of a route registration by parameter name: a named argument by its
+    ///     name (<c>template:</c> and <c>url:</c>, the IRouteBuilder and System.Web spellings,
+    ///     read as the pattern), a positional one by its place in the extension method's
+    ///     parameter list.
+    /// </summary>
+    private static Dictionary<string, ExpressionSyntax> ArgumentsByParameter(InvocationExpressionSyntax invocation, string[] parameters)
+    {
+        var byName = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
+        var arguments = invocation.ArgumentList.Arguments;
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var argument = arguments[index];
+            var parameter = argument.NameColon?.Name.Identifier.ValueText ?? (index < parameters.Length ? parameters[index] : null);
+            if (parameter is "template" or "url")
+            {
+                parameter = "pattern";
+            }
+
+            if (parameter is not null)
+            {
+                byName.TryAdd(parameter, argument.Expression);
+            }
+        }
+
+        return byName;
+    }
+
+    /// <summary>The only argument of a one-argument registration, read as its pattern.</summary>
+    private static ExpressionSyntax? SinglePositional(InvocationExpressionSyntax invocation) =>
+        invocation.ArgumentList.Arguments is [{ NameColon: null } only] ? only.Expression : null;
+
+    /// <summary>A string argument's value: a literal, or a constant the model resolves (<c>AreaNames.Admin</c>).</summary>
+    private static string? ConstantString(ExpressionSyntax? expression, SemanticModel model) =>
+        expression switch
+        {
+            null => null,
+            LiteralExpressionSyntax literal when literal.Token.Value is string text => text,
+            _ => model.GetConstantValue(expression) is { HasValue: true, Value: string value } ? value : null
+        };
 
     /// <summary>One (name, value) member of a <c>defaults:</c> initializer, of either initializer shape.</summary>
     private static IEnumerable<(string Name, ExpressionSyntax? Value)> InitializerMembers(ExpressionSyntax expression)
@@ -342,10 +420,12 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         var ownAttributes = symbol.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).ToList();
 
         // The nearest type of the chain that declares routes gives the class route, at any
-        // depth (issue #142's matrix); [controller] still names the derived controller.
+        // depth (issue #142's matrix); [controller] still names the derived controller. An
+        // empty template is a route to the root, not no route, so it is kept verbatim and
+        // only an attribute with no template argument is skipped.
         var classRoutes = chain
             .Select(type => type.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(attribute => attribute.Name.Equals("Route", StringComparison.OrdinalIgnoreCase))
-                .Select(attribute => attribute.FirstPositional).OfType<string>().ToList())
+                .Select(attribute => attribute.Positional.FirstOrDefault()).OfType<string>().ToList())
             .FirstOrDefault(routes => routes.Count > 0) ?? [];
 
         // Only [Area] (own or inherited) confers an area: a namespace shaped
@@ -408,11 +488,12 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     /// <summary>
     ///     Every action the controller exposes: the members of the type and of every base up to
     ///     ControllerBase, Controller or object, an override replacing its base and both members
-    ///     of a `new` pair staying (issue #142's M1). Routing attributes come from the nearest
-    ///     method of the override chain that declares any; [NonAction], [ActionName],
-    ///     [Authorize] and [AllowAnonymous] are inherited from the chain like ASP.NET reads
-    ///     them. The table is memoized per controller symbol for the provider run (issue #142's
-    ///     M20): a flat equivalent of a deep chain re-reads the same bases once per controller.
+    ///     of a `new` pair staying (issue #142's M1). Routing attributes come from the action
+    ///     itself or from the root of its override chain, never from a middle override;
+    ///     [NonAction], [ActionName], [Authorize] and [AllowAnonymous] are inherited from the
+    ///     chain like ASP.NET reads them. The table is memoized per controller symbol for the
+    ///     provider run (issue #142's M20): a flat equivalent of a deep chain re-reads the same
+    ///     bases once per controller.
     /// </summary>
     private List<ActionModel> ActionsOf(FrameworkContext ctx, INamedTypeSymbol controller)
     {
@@ -453,10 +534,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 if (BuildAction(ctx, controller, method) is { } action)
                 {
                     actions.Add(action);
-                    for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
-                    {
-                        replaced.Add(overridden);
-                    }
+                }
+
+                // Reflection lists only the most derived member of an override chain, so an
+                // override replaces its bases whether or not it is an action itself: a
+                // [NonAction] override hides the base action too.
+                for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
+                {
+                    replaced.Add(overridden);
                 }
             }
         }
@@ -508,11 +593,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             return null;
         }
 
-        // The routing attributes of the nearest method in the override chain that declares any:
-        // an override's own routes replace the base's, an override without any inherits them.
-        var routingAttributes = chain
-            .Select(member => member.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList())
-            .FirstOrDefault(routes => routes.Count > 0) ?? [];
+        // ASP.NET reads route attributes from the action itself or from the root of its
+        // override chain (GetBaseDefinition), never from a middle override: an override's own
+        // routes replace the base-most declaration's, and an override without any inherits
+        // the base-most declaration's.
+        var ownRoutingAttributes = chain[0].GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList();
+        var routingAttributes = ownRoutingAttributes.Count > 0
+            ? ownRoutingAttributes
+            : chain[^1].GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList();
 
         var actionName = chainAttributes.Where(attribute => attribute.Name.Equals("ActionName", StringComparison.OrdinalIgnoreCase))
             .Select(attribute => attribute.FirstPositional).OfType<string>().FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
@@ -842,7 +930,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             {
                 foreach (var verb in verbs)
                 {
-                    EmitEndpoint(ctx, results, controller, action, service, verb, prefix, template, "Attribute", run: run);
+                    EmitEndpoint(ctx, results, controller, action, service, verb, prefix, template, "Attribute", run);
                 }
             }
         }
@@ -869,17 +957,16 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         {
             foreach (var verb in templateless)
             {
-                EmitEndpoint(ctx, results, controller, action, service, verb, prefix, string.Empty, "Attribute", run: run);
+                EmitEndpoint(ctx, results, controller, action, service, verb, prefix, string.Empty, "Attribute", run);
             }
         }
     }
 
     /// <summary>
     ///     The conventional endpoints of one action: one per mapped pattern the action's route
-    ///     values satisfy (issue #143's M16). A defaults entry for a key the pattern has no
-    ///     parameter for (`defaults: new { controller = "Blog" }`) constrains the pattern to the
-    ///     actions whose value matches, and an action without an [Area] satisfies no area
-    ///     parameter that carries no default.
+    ///     values satisfy (issue #143's M16), decided by
+    ///     <see cref="RouteTemplateResolver.ConventionalRouteAccepts" />, the rule the
+    ///     assembly-only pass applies too.
     /// </summary>
     private void EmitConventionalEndpoints(FrameworkContext ctx, FrameworkResults results, ControllerModel controller, ActionModel action, ServiceComponent service, List<ConventionalPattern> conventionalPatterns, RunState run)
     {
@@ -901,45 +988,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 return;
             }
 
-            // A controller with an [Area] carries the area as a required route value, so it
-            // satisfies no pattern without an {area} parameter (issue #143's M16: the fixture's
-            // ground truth lists no /Reports/... endpoint from the area-less default route).
-            if (controller.Area is not null && !RouteTemplateResolver.HasParameter(pattern.Pattern, "area"))
+            if (!RouteTemplateResolver.ConventionalRouteAccepts(pattern.Pattern, pattern.Defaults, controller.ControllerName, action.ActionName, controller.Area, run.AreaIsRequiredValue))
             {
                 continue;
-            }
-
-            var routeValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["controller"] = controller.ControllerName,
-                ["action"] = action.ActionName
-            };
-            if (controller.Area is { } area)
-            {
-                routeValues["area"] = area;
-            }
-
-            if (pattern.Defaults is { } defaults)
-            {
-                var viable = true;
-                foreach (var pair in defaults)
-                {
-                    if (RouteTemplateResolver.HasParameter(pattern.Pattern, pair.Key))
-                    {
-                        continue;
-                    }
-
-                    if (!routeValues.TryGetValue(pair.Key, out var value) || !value.Equals(pair.Value, StringComparison.OrdinalIgnoreCase))
-                    {
-                        viable = false;
-                        break;
-                    }
-                }
-
-                if (!viable)
-                {
-                    continue;
-                }
             }
 
             var resolved = RouteTemplateResolver.ExpandConventional(pattern.Pattern, controller.ControllerName, action.ActionName, controller.Area);
@@ -962,9 +1013,19 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 }
 
                 run.ConventionalEmitted++;
-                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", resolved, pattern.Pattern, run);
+                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", run, resolved, pattern.Pattern);
             }
         }
+    }
+
+    /// <summary>What one emission routes: the controller, the action, the verb, and the routing kind and conventional pattern it came from.</summary>
+    private sealed record Emission(ControllerModel Controller, ActionModel Action, ServiceComponent Service, string HttpMethod, string RoutingKind, ResolvedRouteTemplate? Conventional, string? ConventionalPattern)
+    {
+        /// <summary>The template the row names: the conventional pattern, or the combined attribute template.</summary>
+        public string? RouteTemplate(string verbatim) => Conventional is null ? verbatim : ConventionalPattern;
+
+        /// <summary>The file of the running method, or the controller's when the method has no syntax.</summary>
+        public string File => Action.Location.FilePath is { Length: > 0 } path ? path : Controller.FilePath;
     }
 
     /// <summary>
@@ -983,144 +1044,34 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         string? classRoute,
         string? actionTemplate,
         string routingKind,
+        RunState run,
         ResolvedRouteTemplate? conventional = null,
-        string? conventionalPattern = null,
-        RunState? run = null)
+        string? conventionalPattern = null)
     {
-        var tokens = new RouteTokenValues
-        {
-            Controller = controller.ControllerName,
-            Action = action.ActionName,
-            Area = controller.Area
-        };
-        ResolvedRouteTemplate resolved;
-        string verbatim;
-        if (conventional is not null)
-        {
-            resolved = conventional;
-            verbatim = conventionalPattern ?? string.Empty;
-        }
-        else
-        {
-            verbatim = RouteTemplateResolver.Combine(classRoute, actionTemplate);
-            var route = action.Routes.FirstOrDefault(candidate => candidate.Template == actionTemplate);
-            resolved = route is null || route.Resolvable
-                ? RouteTemplateResolver.Resolve(verbatim, tokens)
-                : new ResolvedRouteTemplate { NormalizedTemplate = verbatim ?? string.Empty };
-        }
-
-        var methodSymbol = action.Symbol;
-        var methodId = Depscan.Dosai.FormatMethodSignature(methodSymbol.OriginalDefinition);
+        var emission = new Emission(controller, action, service, httpMethod, routingKind, conventional, conventionalPattern);
+        var (resolved, verbatim) = ResolveRoute(emission, classRoute, actionTemplate);
+        var methodId = Depscan.Dosai.FormatMethodSignature(action.Symbol.OriginalDefinition);
         var apiVersions = EffectiveApiVersions(controller.Attributes, action.Attributes);
-
-        // "{version:apiVersion}" has a statically known value domain: emit one concrete endpoint
-        // per declared API version instead of shipping the constraint inside the path.
         var versionParameter = resolved.Parameters.FirstOrDefault(parameter => parameter.Constraints.Any(constraint => constraint.Equals("apiVersion", StringComparison.OrdinalIgnoreCase)));
-        List<(string? ApiVersion, ResolvedRouteTemplate Template)> expansions;
-        if (versionParameter is not null && apiVersions.Count > 0)
-        {
-            expansions = apiVersions
-                .Select(version => ((string?)version, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, version)))
-                .ToList();
-        }
-        else
-        {
-            expansions = [((string?)null, resolved)];
-        }
 
-        foreach (var (apiVersion, expanded) in expansions)
+        foreach (var (apiVersion, expanded) in ApiVersionExpansions(resolved, versionParameter, apiVersions))
         {
             var declaredVersion = apiVersion ?? (apiVersions.Count == 1 ? apiVersions[0] : null);
             var operationId = FrameworkIds.Operation(service.Id, httpMethod, expanded.Path, action.ActionName);
-            var endpointConfidence = expanded.Path is null ? "low" : conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
-            var file = action.Location.FilePath is { Length: > 0 } path ? path : controller.FilePath;
-
-            var endpoint = new ApiEndpoint
+            // Two conventional patterns can expand one method to the same verb and path; that
+            // is one row. Overloads on one path are separate methods and keep their own rows
+            // and entry points, as ASP.NET maps one endpoint per method, so a later one takes
+            // its parameter list into the id.
+            if (conventional is not null && !run.ConventionalRows.Add((operationId, methodId)))
             {
-                Path = expanded.Path,
-                FilePath = CodeLocation.From(ctx.BasePath, file).Path,
-                FileName = Path.GetFileName(file),
-                Namespace = controller.Namespace,
-                ClassName = controller.Symbol.Name,
-                DeclaringType = action.DeclaringTypeName,
-                MethodName = methodSymbol.Name,
-                HttpMethod = httpMethod,
-                Route = conventional is null ? verbatim : conventionalPattern,
-                EndpointKind = routingKind,
-                RoutingKind = routingKind,
-                Framework = "aspnetcore-mvc",
-                ServiceId = service.Id,
-                OperationId = operationId,
-                ApiVersion = declaredVersion,
-                Confidence = endpointConfidence,
-                LineNumber = action.Location.Line,
-                ColumnNumber = action.Location.Column,
-                RawUrls = controller.RawUrls,
-                Evidence = new AnalysisEvidence
-                {
-                    Kind = AnalysisEvidenceKind.FrameworkModel,
-                    Source = "aspnetcore-mvc",
-                    Description = conventional is not null
-                        ? $"Expanded conventional route pattern '{conventionalPattern}'."
-                        : expanded.Path is null
-                            ? "Route template could not be resolved to a path."
-                            : apiVersion is null ? $"Attribute-routed controller action (declared by {action.DeclaringTypeName})." : $"Attribute-routed controller action (API version {apiVersion}).",
-                    Confidence = endpointConfidence,
-                    FileName = Path.GetFileName(file),
-                    LineNumber = action.Location.Line,
-                    ColumnNumber = action.Location.Column
-                }
-            };
-            ApplyAuthorization(controller, action, endpoint);
-            if (conventional is null)
-            {
-                BindRouteParameters(endpoint, expanded.Parameters, action);
-            }
-            else
-            {
-                endpoint.RouteParameters = expanded.Parameters;
+                continue;
             }
 
-            ApplyContentTypesAndVersion(endpoint, controller.Attributes, action.Attributes);
+            operationId = FrameworkIds.UniqueOperation(run.OperationIds, operationId, ":" + action.Symbol.Name, methodId);
+            var endpoint = BuildEndpoint(ctx, emission, expanded, verbatim, operationId, apiVersion, declaredVersion);
             results.ApiEndpoints.Add(endpoint);
 
-            var operation = new ServiceOperation
-            {
-                Id = operationId,
-                Name = action.ActionName,
-                HttpMethod = httpMethod,
-                Path = expanded.Path,
-                RouteTemplate = conventional is null ? verbatim : conventionalPattern,
-                RouteParameters = endpoint.RouteParameters,
-                RequestType = RequestTypeOf(methodSymbol),
-                ResponseType = methodSymbol.ReturnType?.ToDisplayString(),
-                ContentTypes = endpoint.ContentTypes,
-                MethodId = methodId,
-                Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired,
-                Confidence = endpoint.Confidence,
-                Location = CodeLocation.From(ctx.BasePath, file, action.Location.Line, action.Location.Column)
-            };
-            if (!string.IsNullOrWhiteSpace(declaredVersion))
-            {
-                operation.Properties["apiVersion"] = declaredVersion;
-            }
-
-            if (ctx.ClassifyData)
-            {
-                // Classify request/response DTOs from their members; every non-unknown
-                // classification names the triggering member (auditable).
-                var requestSymbol = methodSymbol.Parameters.FirstOrDefault(parameter => parameter.Type is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error } && !parameter.Type.Name.Contains("CancellationToken", StringComparison.Ordinal))?.Type;
-                if (requestSymbol is not null)
-                {
-                    service.Data.AddRange(DataClassifier.Describe(requestSymbol, ServiceDirections.Inbound, service.Id, "inbound"));
-                }
-
-                if (methodSymbol.ReturnType is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error })
-                {
-                    service.Data.AddRange(DataClassifier.Describe(methodSymbol.ReturnType, ServiceDirections.Outbound, service.Id, "outbound"));
-                }
-            }
-
+            var operation = BuildOperation(ctx, emission, endpoint, expanded, verbatim, operationId, methodId, declaredVersion);
             service.Operations.Add(operation);
             AddEndpointPath(service, expanded.Path, run);
             // ASP.NET parses a missing minor as 0, so [ApiVersion("1.0")] matches both the "1.0"
@@ -1130,67 +1081,211 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 AddEndpointPath(service, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, aliasVersion).Path, run);
             }
 
-            // Authorization is aggregated across the controller's actions, never assigned from whichever
-            // action happened to be visited last. A single [AllowAnonymous] action on an [Authorize]d
-            // controller makes the controller anonymously reachable, that is the fact a reviewer needs,
-            // while "authenticated" may only be claimed when every action requires authorization.
-            // The aggregates are kept beside the service (issue #142's M20): an Any/All over the
-            // operation list per endpoint made one controller with 24,000 actions quadratic.
-            operation.Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired;
-            foreach (var scheme in endpoint.AuthenticationSchemes) ProviderHelpers.AddDistinct(service.AuthenticationSchemes, scheme);
-            foreach (var policy in endpoint.AuthorizationPolicies) ProviderHelpers.AddDistinct(service.AuthorizationPolicies, policy);
-            foreach (var role in endpoint.Roles) ProviderHelpers.AddDistinct(service.Roles, role);
-
-            var state = (run ?? throw new InvalidOperationException("EmitEndpoint needs its run state")).Services[service.Id];
-            state.MethodIds.Add(methodId);
-            service.MethodIds.Add(methodId);
-            state.Count++;
-            if (operation.Authenticated == true)
-            {
-                state.AuthenticatedCount++;
-            }
-            else if (operation.Authenticated == false)
-            {
-                state.AnyAnonymous = true;
-            }
-
-            service.AllowAnonymous = state.AnyAnonymous ? true : null;
-            service.Authenticated = state.AnyAnonymous
-                ? false
-                : state.AuthenticatedCount == state.Count ? true : null;
-            service.TrustZone = state.AnyAnonymous
-                ? TrustZones.Public
-                : service.Authenticated == true ? TrustZones.Authenticated : TrustZones.Unknown;
-
-            results.EntryPoints.Add(new EntryPoint
-            {
-                Id = $"ep:{operationId}",
-                Kind = "HttpController",
-                MethodId = methodId,
-                MethodName = methodSymbol.Name,
-                ClassName = controller.Symbol.Name,
-                Namespace = controller.Namespace,
-                FileName = endpoint.FileName,
-                Path = endpoint.FilePath,
-                LineNumber = endpoint.LineNumber,
-                ColumnNumber = endpoint.ColumnNumber,
-                HttpMethod = httpMethod,
-                Route = expanded.Path ?? verbatim,
-                AuthorizationRequired = endpoint.AuthorizationRequired,
-                AuthorizationPolicies = endpoint.AuthorizationPolicies,
-                Roles = endpoint.Roles,
-                AllowAnonymous = endpoint.AllowAnonymous,
-                AuthenticationSchemes = endpoint.AuthenticationSchemes,
-                RequiredClaims = endpoint.RequiredClaims,
-                RequiredScopes = endpoint.RequiredScopes,
-                CorsPolicies = endpoint.CorsPolicies,
-                AntiForgeryRequired = endpoint.AntiForgeryRequired,
-                RawUrls = endpoint.RawUrls
-            });
-
+            AggregateAuthorization(service, operation, endpoint, methodId, run);
+            results.EntryPoints.Add(EntryPointOf(emission, endpoint, expanded, verbatim, operationId, methodId));
             AddTaintSeeds(results, endpoint, action, controller);
         }
     }
+
+    /// <summary>The resolved route of one emission and the verbatim template it came from.</summary>
+    private static (ResolvedRouteTemplate Resolved, string Verbatim) ResolveRoute(Emission emission, string? classRoute, string? actionTemplate)
+    {
+        if (emission.Conventional is { } conventional)
+        {
+            // One path form for both routing kinds: the expansion's template re-resolves
+            // through the shared parser, so a conventional path carries bare parameter names
+            // like an attribute path does while RouteParameters keeps the constraints.
+            return (RouteTemplateResolver.Resolve(conventional.NormalizedTemplate), emission.ConventionalPattern ?? string.Empty);
+        }
+
+        var tokens = new RouteTokenValues
+        {
+            Controller = emission.Controller.ControllerName,
+            Action = emission.Action.ActionName,
+            Area = emission.Controller.Area
+        };
+        var verbatim = RouteTemplateResolver.Combine(classRoute, actionTemplate);
+        var route = emission.Action.Routes.FirstOrDefault(candidate => candidate.Template == actionTemplate);
+        var resolved = route is null || route.Resolvable
+            ? RouteTemplateResolver.Resolve(verbatim, tokens)
+            : new ResolvedRouteTemplate { NormalizedTemplate = verbatim };
+        return (resolved, verbatim);
+    }
+
+    /// <summary>
+    ///     "{version:apiVersion}" has a statically known value domain: one concrete route per
+    ///     declared API version instead of the constraint inside the path, or the route alone.
+    /// </summary>
+    private static List<(string? ApiVersion, ResolvedRouteTemplate Template)> ApiVersionExpansions(ResolvedRouteTemplate resolved, RouteParameter? versionParameter, List<string> apiVersions) =>
+        versionParameter is not null && apiVersions.Count > 0
+            ? apiVersions.Select(version => ((string?)version, RouteTemplateResolver.SubstituteParameter(resolved, versionParameter.Name, version))).ToList()
+            : [((string?)null, resolved)];
+
+    /// <summary>The endpoint row of one emission, with its authorization, route parameters and content types applied.</summary>
+    private static ApiEndpoint BuildEndpoint(FrameworkContext ctx, Emission emission, ResolvedRouteTemplate expanded, string verbatim, string operationId, string? apiVersion, string? declaredVersion)
+    {
+        var (controller, action) = (emission.Controller, emission.Action);
+        var endpointConfidence = expanded.Path is null ? "low" : emission.Conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
+        var file = emission.File;
+        var endpoint = new ApiEndpoint
+        {
+            Path = expanded.Path,
+            FilePath = CodeLocation.From(ctx.BasePath, file).Path,
+            FileName = Path.GetFileName(file),
+            Namespace = controller.Namespace,
+            ClassName = controller.Symbol.Name,
+            DeclaringType = action.DeclaringTypeName,
+            MethodName = action.Symbol.Name,
+            HttpMethod = emission.HttpMethod,
+            Route = emission.RouteTemplate(verbatim),
+            EndpointKind = emission.RoutingKind,
+            RoutingKind = emission.RoutingKind,
+            Framework = "aspnetcore-mvc",
+            ServiceId = emission.Service.Id,
+            OperationId = operationId,
+            ApiVersion = declaredVersion,
+            Confidence = endpointConfidence,
+            LineNumber = action.Location.Line,
+            ColumnNumber = action.Location.Column,
+            RawUrls = controller.RawUrls,
+            Evidence = new AnalysisEvidence
+            {
+                Kind = AnalysisEvidenceKind.FrameworkModel,
+                Source = "aspnetcore-mvc",
+                Description = emission.Conventional is not null
+                    ? $"Expanded conventional route pattern '{emission.ConventionalPattern}'."
+                    : expanded.Path is null
+                        ? "Route template could not be resolved to a path."
+                        : apiVersion is null ? $"Attribute-routed controller action (declared by {action.DeclaringTypeName})." : $"Attribute-routed controller action (API version {apiVersion}).",
+                Confidence = endpointConfidence,
+                FileName = Path.GetFileName(file),
+                LineNumber = action.Location.Line,
+                ColumnNumber = action.Location.Column
+            }
+        };
+        ApplyAuthorization(controller, action, endpoint);
+        if (emission.Conventional is null)
+        {
+            BindRouteParameters(endpoint, expanded.Parameters, action);
+        }
+        else
+        {
+            endpoint.RouteParameters = expanded.Parameters;
+        }
+
+        ApplyContentTypesAndVersion(endpoint, controller.Attributes, action.Attributes);
+        return endpoint;
+    }
+
+    /// <summary>The service operation of one endpoint row, with the request and response data classified onto the service when asked for.</summary>
+    private static ServiceOperation BuildOperation(FrameworkContext ctx, Emission emission, ApiEndpoint endpoint, ResolvedRouteTemplate expanded, string verbatim, string operationId, string methodId, string? declaredVersion)
+    {
+        var (action, service) = (emission.Action, emission.Service);
+        var methodSymbol = action.Symbol;
+        var operation = new ServiceOperation
+        {
+            Id = operationId,
+            Name = action.ActionName,
+            HttpMethod = emission.HttpMethod,
+            Path = expanded.Path,
+            RouteTemplate = emission.RouteTemplate(verbatim),
+            RouteParameters = endpoint.RouteParameters,
+            RequestType = RequestTypeOf(methodSymbol),
+            ResponseType = methodSymbol.ReturnType?.ToDisplayString(),
+            ContentTypes = endpoint.ContentTypes,
+            MethodId = methodId,
+            Authenticated = endpoint.AllowAnonymous ? false : endpoint.AuthorizationRequired,
+            Confidence = endpoint.Confidence,
+            Location = CodeLocation.From(ctx.BasePath, emission.File, action.Location.Line, action.Location.Column)
+        };
+        if (!string.IsNullOrWhiteSpace(declaredVersion))
+        {
+            operation.Properties["apiVersion"] = declaredVersion;
+        }
+
+        if (ctx.ClassifyData)
+        {
+            // Classify request/response DTOs from their members; every non-unknown
+            // classification names the triggering member (auditable).
+            var requestSymbol = methodSymbol.Parameters.FirstOrDefault(parameter => parameter.Type is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error } && !parameter.Type.Name.Contains("CancellationToken", StringComparison.Ordinal))?.Type;
+            if (requestSymbol is not null)
+            {
+                service.Data.AddRange(DataClassifier.Describe(requestSymbol, ServiceDirections.Inbound, service.Id, "inbound"));
+            }
+
+            if (methodSymbol.ReturnType is { SpecialType: SpecialType.None, TypeKind: not TypeKind.Error })
+            {
+                service.Data.AddRange(DataClassifier.Describe(methodSymbol.ReturnType, ServiceDirections.Outbound, service.Id, "outbound"));
+            }
+        }
+
+        return operation;
+    }
+
+    /// <summary>
+    ///     Authorization is aggregated across the controller's actions, never assigned from
+    ///     whichever action happened to be visited last. A single [AllowAnonymous] action on an
+    ///     [Authorize]d controller makes the controller anonymously reachable, that is the fact
+    ///     a reviewer needs, while "authenticated" may only be claimed when every action
+    ///     requires authorization. The aggregates are kept beside the service (issue #142's
+    ///     M20): an Any/All over the operation list per endpoint made one controller with
+    ///     24,000 actions quadratic.
+    /// </summary>
+    private static void AggregateAuthorization(ServiceComponent service, ServiceOperation operation, ApiEndpoint endpoint, string methodId, RunState run)
+    {
+        foreach (var scheme in endpoint.AuthenticationSchemes) ProviderHelpers.AddDistinct(service.AuthenticationSchemes, scheme);
+        foreach (var policy in endpoint.AuthorizationPolicies) ProviderHelpers.AddDistinct(service.AuthorizationPolicies, policy);
+        foreach (var role in endpoint.Roles) ProviderHelpers.AddDistinct(service.Roles, role);
+
+        var state = run.Services[service.Id];
+        state.MethodIds.Add(methodId);
+        service.MethodIds.Add(methodId);
+        state.Count++;
+        if (operation.Authenticated == true)
+        {
+            state.AuthenticatedCount++;
+        }
+        else if (operation.Authenticated == false)
+        {
+            state.AnyAnonymous = true;
+        }
+
+        service.AllowAnonymous = state.AnyAnonymous ? true : null;
+        service.Authenticated = state.AnyAnonymous
+            ? false
+            : state.AuthenticatedCount == state.Count ? true : null;
+        service.TrustZone = state.AnyAnonymous
+            ? TrustZones.Public
+            : service.Authenticated == true ? TrustZones.Authenticated : TrustZones.Unknown;
+    }
+
+    /// <summary>The entry point of one endpoint row, named by its operation id.</summary>
+    private static EntryPoint EntryPointOf(Emission emission, ApiEndpoint endpoint, ResolvedRouteTemplate expanded, string verbatim, string operationId, string methodId) =>
+        new()
+        {
+            Id = $"ep:{operationId}",
+            Kind = "HttpController",
+            MethodId = methodId,
+            MethodName = emission.Action.Symbol.Name,
+            ClassName = emission.Controller.Symbol.Name,
+            Namespace = emission.Controller.Namespace,
+            FileName = endpoint.FileName,
+            Path = endpoint.FilePath,
+            LineNumber = endpoint.LineNumber,
+            ColumnNumber = endpoint.ColumnNumber,
+            HttpMethod = emission.HttpMethod,
+            Route = expanded.Path ?? verbatim,
+            AuthorizationRequired = endpoint.AuthorizationRequired,
+            AuthorizationPolicies = endpoint.AuthorizationPolicies,
+            Roles = endpoint.Roles,
+            AllowAnonymous = endpoint.AllowAnonymous,
+            AuthenticationSchemes = endpoint.AuthenticationSchemes,
+            RequiredClaims = endpoint.RequiredClaims,
+            RequiredScopes = endpoint.RequiredScopes,
+            CorsPolicies = endpoint.CorsPolicies,
+            AntiForgeryRequired = endpoint.AntiForgeryRequired,
+            RawUrls = endpoint.RawUrls
+        };
 
     /// <summary>
     ///     One taint seed per action parameter and per route the action is exposed at: the seed
@@ -1419,6 +1514,16 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     private sealed class RunState
     {
         public Dictionary<string, ServiceEmissionState> Services { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Every (operation id, method id) pair the conventional expansion emitted: one method under two patterns that expand alike is one row.</summary>
+        public HashSet<(string OperationId, string MethodId)> ConventionalRows { get; } = [];
+
+        /// <summary>Every operation id emitted this run, so a later method on the same verb and path gets an id of its own.</summary>
+        public HashSet<string> OperationIds { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Whether any controller declares an area, which makes the area a required route value of every action.</summary>
+        public bool AreaIsRequiredValue { get; set; }
+
         public int ConventionalEmitted { get; set; }
         public bool ConventionalCapReported { get; set; }
     }

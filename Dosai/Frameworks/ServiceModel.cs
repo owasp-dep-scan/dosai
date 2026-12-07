@@ -255,12 +255,86 @@ public static class FrameworkIds
     /// <summary>e.g. op:svc:grpc:pkg/Greeter#/greet.Greeter/SayHello</summary>
     public static string Operation(string serviceId, string? httpMethod, string? path, string operationName)
     {
-        // An ANY endpoint is told apart by its path too: one action under two class routes, or
-        // an inherited action exposed by two controllers, must not share one operation id (M16).
-        var discriminator = string.IsNullOrWhiteSpace(httpMethod) || string.Equals(httpMethod, "ANY", StringComparison.OrdinalIgnoreCase)
-            ? $"{operationName}:{path ?? operationName}"
-            : $"{httpMethod.ToUpperInvariant()}:{path ?? operationName}";
+        // A verbless operation (a hub method, a hosted worker, a gRPC action, a queue consumer)
+        // is named by its operation name alone. An ANY endpoint is told apart by its path too:
+        // one action under two class routes, or an inherited action exposed by two controllers,
+        // must not share one operation id (M16).
+        var discriminator = string.IsNullOrWhiteSpace(httpMethod)
+            ? operationName
+            : string.Equals(httpMethod, "ANY", StringComparison.OrdinalIgnoreCase)
+                ? $"{operationName}:{path ?? operationName}"
+                : $"{httpMethod.ToUpperInvariant()}:{path ?? operationName}";
         return $"op:{serviceId}#{discriminator}";
+    }
+
+    /// <summary>
+    ///     An operation id no earlier operation of the run holds. Two methods mapped to one verb
+    ///     and path (<c>X(int)</c> and <c>X(string)</c> under one <c>[HttpGet("x")]</c>, or the
+    ///     overloads of a conventional action) are two endpoints in ASP.NET, so the first keeps
+    ///     <paramref name="id" /> and a later one appends <paramref name="stem" /> and the
+    ///     parameter list of its method id (<c>X(string)</c>); a run that still collides appends
+    ///     <c>#2</c>, <c>#3</c> and so on. The emission order is the declaration order, so the
+    ///     choice is the same on every run.
+    /// </summary>
+    public static string UniqueOperation(ISet<string> taken, string id, string stem, string? methodId)
+    {
+        if (taken.Add(id))
+        {
+            return id;
+        }
+
+        var discriminated = $"{id}{stem}{ParameterList(methodId)}";
+        if (taken.Add(discriminated))
+        {
+            return discriminated;
+        }
+
+        for (var ordinal = 2; ; ordinal++)
+        {
+            var numbered = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{discriminated}#{ordinal}");
+            if (taken.Add(numbered))
+            {
+                return numbered;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     A parameter list in the one spelling both passes share, so a source scan and an
+    ///     assembly-only scan of one application discriminate an endpoint alike: predefined
+    ///     types by their C# keyword (<c>System.String</c> reads <c>string</c>, through
+    ///     <see cref="GraphIdNormalizer.SignatureKey" />), nested types joined by a dot
+    ///     (<c>Rv.A+Dto</c> reads <c>Rv.A.Dto</c>), and the by-reference marker the source
+    ///     rendering does not write dropped (<c>System.Int32&amp;</c> reads <c>int</c>).
+    /// </summary>
+    private static string OneSpelling(string parameterList) =>
+        GraphIdNormalizer.SignatureKey(parameterList).Replace('+', '.').Replace("&", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>The parenthesized parameter list of a method id (<c>Ns.Type.M(int, string):void</c> gives <c>(int, string)</c>) in the spelling both passes share, or <c>()</c>.</summary>
+    internal static string ParameterList(string? methodId)
+    {
+        var close = methodId?.LastIndexOf("):", StringComparison.Ordinal) ?? -1;
+        if (methodId is null || close < 0)
+        {
+            return "()";
+        }
+
+        // Walk back to the parenthesis that opens the list: tuple and function pointer
+        // parameter types nest their own.
+        var depth = 0;
+        for (var index = close; index >= 0; index--)
+        {
+            if (methodId[index] == ')')
+            {
+                depth++;
+            }
+            else if (methodId[index] == '(' && --depth == 0)
+            {
+                return OneSpelling(methodId[index..(close + 1)]);
+            }
+        }
+
+        return "()";
     }
 
     /// <summary>e.g. ai:model:openai/gpt-4o</summary>

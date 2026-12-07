@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -103,7 +104,16 @@ internal static class SourceFamilies
     ///     reference. Its files stay in the family's compilation too, so the other projects'
     ///     calls into it bind as before.
     /// </summary>
-    internal sealed record AliasPlan(FamilyPlan Family, ExternAliases.ProjectAliases Project, List<string> CSharpFiles);
+    internal sealed record AliasPlan(FamilyPlan Family, ExternAliases.ProjectAliases Project, List<string> CSharpFiles)
+    {
+        /// <summary>
+        ///     The project directories of this plan's <c>&lt;ProjectReference Aliases&gt;</c>
+        ///     items that another project of the family also references, so the binding
+        ///     compilation joins the family's rest with the global alias, the way the build's
+        ///     transitive reference does.
+        /// </summary>
+        public IReadOnlySet<string> FamilySharedReferences { get; internal set; } = ImmutableHashSet<string>.Empty;
+    }
 
     /// <summary>
     ///     The families of one tree. <see cref="IsSingleFamily" /> is the byte-parity contract:
@@ -154,15 +164,54 @@ internal static class SourceFamilies
         /// <summary>The C# files of each project an aliased <c>ProjectReference</c> names, by project directory.</summary>
         internal IReadOnlyDictionary<string, List<string>> AliasReferencedFiles { get; init; } = new Dictionary<string, List<string>>();
 
+        /// <summary>
+        ///     The project directories of the family's alias plans that another project of the
+        ///     family also references. A plan whose rest compilation holds such a project's trees
+        ///     replaces them with the project's binding compilation, so the signatures its own
+        ///     extern aliases need resolve the way the build's reference to its assembly does.
+        /// </summary>
+        internal IReadOnlySet<string> AliasDirectoriesReferencedByFamily { get; init; } = ImmutableHashSet<string>.Empty;
+
+        /// <summary>The full paths of the assembly files each project references, by project directory.</summary>
+        internal IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedPathsByProject { get; init; } = new Dictionary<string, IReadOnlySet<string>>();
+
         private IReadOnlyDictionary<string, AliasPlan>? _aliasPlanByDirectory;
 
         /// <summary>
-        ///     Whether the family's shared compilation takes the assembly at <paramref name="path" />:
-        ///     not when it sits under the directory of a project with an alias plan (its own
-        ///     <c>lib/</c> or build output), which only that project's compilation takes. Always on
-        ///     a tree without aliases.
+        ///     Whether the family's shared compilation takes the assembly at <paramref name="path" />.
+        ///     A file outside every alias plan's project directory always joins it. A file under
+        ///     such a directory belongs to that project's compilation, and joins the family too
+        ///     only when the project gives its simple name no alias other than <c>global</c> and
+        ///     another project of the tree references that very file (its <c>HintPath</c> or
+        ///     <c>Include</c> resolves to <paramref name="path" />), the way the build's reference
+        ///     to that file does. Another file of the same name, such as the project's own build
+        ///     output copy, stays with the project.
         /// </summary>
-        internal bool OffersShared(string path) => AliasPlans.Count == 0 || AliasOwnerOf(path) is null;
+        internal bool OffersShared(string path)
+        {
+            if (AliasPlans.Count == 0 || AliasOwnerOf(path) is not { } owner)
+            {
+                return true;
+            }
+
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (owner.Project.ByAssemblyName.TryGetValue(name, out var aliases) && ExternAliases.IsNonGlobal(aliases))
+            {
+                return false;
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return false;
+            }
+
+            return FileReferencedPathsByProject.Any(entry => !SafeFileRead.PathComparer.Equals(entry.Key, owner.Project.ProjectDirectory) && entry.Value.Contains(fullPath));
+        }
 
         /// <summary>Whether the compilation of <paramref name="plan" /> takes the assembly at <paramref name="path" />: not when it sits under another alias project's directory.</summary>
         internal bool OffersAliasPlan(AliasPlan plan, string path) => AliasOwnerOf(path) is not { } owner || ReferenceEquals(owner, plan);
@@ -257,6 +306,10 @@ internal static class SourceFamilies
         var rawKindByFile = new FamilyKind[sourceFiles.Count];
         var declaredKindsByFile = new HashSet<FamilyKind>[sourceFiles.Count];
         var projectDirectoryByFile = new string?[sourceFiles.Count];
+        // The project file of each analyzed file's project, by project directory: the graph the
+        // alias plans read to learn which of their aliased references another project also
+        // references (a directory can hold the project file under any name).
+        var projectFileByDirectory = new Dictionary<string, string>(SafeFileRead.PathComparer);
         // A library whose netstandard targets are all 2.1 or later: no .NET Framework project can reference it.
         var noNetFrameworkByFile = new bool[sourceFiles.Count];
         // What builds each C# file (issue #149): the version of its own project or app (null for
@@ -288,7 +341,16 @@ internal static class SourceFamilies
 
             var projectTargets = TargetFrameworkDetection.ForFile(root, file, projectExtension);
             var targets = projectTargets.TargetFrameworks;
-            projectDirectoryByFile[index] = projectTargets.ProjectFile is { } projectFile && contextRoot is not null ? Path.GetDirectoryName(Path.GetFullPath(Path.Combine(contextRoot, projectFile))) : null;
+            if (projectTargets.ProjectFile is { } projectFile && contextRoot is not null)
+            {
+                var fullProjectFile = Path.GetFullPath(Path.Combine(contextRoot, projectFile));
+                projectDirectoryByFile[index] = Path.GetDirectoryName(fullProjectFile);
+                projectFileByDirectory.TryAdd(Path.GetDirectoryName(fullProjectFile)!, fullProjectFile);
+            }
+            else
+            {
+                projectDirectoryByFile[index] = null;
+            }
             string? representative = null;
             if (FrameworkPreprocessorDefines.TrySelectRepresentative(targets, out var fileRepresentative))
             {
@@ -483,11 +545,13 @@ internal static class SourceFamilies
             }
         }
 
-        var (aliasPlans, aliasReferencedFiles) = PlanAliasProjects(root, sourceFiles, appByFile, projectDirectoryByFile, homeByFile, diagnostics);
+        var (aliasPlans, aliasReferencedFiles, aliasDirectoriesReferencedByFamily) = PlanAliasProjects(root, sourceFiles, appByFile, projectDirectoryByFile, projectFileByDirectory, homeByFile, diagnostics);
         return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics, familyByProjectDirectory)
         {
             AliasPlans = aliasPlans,
-            AliasReferencedFiles = aliasReferencedFiles
+            AliasReferencedFiles = aliasReferencedFiles,
+            AliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily,
+            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root)
         };
     }
 
@@ -499,11 +563,12 @@ internal static class SourceFamilies
     ///     aliased DLL in one project from making a type ambiguous in the next. The projects
     ///     without aliases keep the family's compilation, unchanged.
     /// </summary>
-    private static (List<AliasPlan> Plans, Dictionary<string, List<string>> ReferencedFiles) PlanAliasProjects(
+    private static (List<AliasPlan> Plans, Dictionary<string, List<string>> ReferencedFiles, IReadOnlySet<string> AliasDirectoriesReferencedByFamily) PlanAliasProjects(
         string? root,
         IReadOnlyList<string> sourceFiles,
         LanguageVersionDetection.FileBasedApp?[] appByFile,
         string?[] projectDirectoryByFile,
+        IReadOnlyDictionary<string, string> projectFileByDirectory,
         Dictionary<string, FamilyPlan> homeByFile,
         List<string> diagnostics)
     {
@@ -512,7 +577,7 @@ internal static class SourceFamilies
         var projects = ExternAliases.ForTree(root).Projects;
         if (projects.Count == 0)
         {
-            return (plans, referencedFiles);
+            return (plans, referencedFiles, ImmutableHashSet<string>.Empty);
         }
 
         var byDirectory = new Dictionary<string, ExternAliases.ProjectAliases>(SafeFileRead.PathComparer);
@@ -576,7 +641,38 @@ internal static class SourceFamilies
                 $"{plans.Count} project(s) give references an extern alias, so each compiles on its own with its references aliased as its build aliases them, against the other projects of its family as a compilation reference: {string.Join(", ", shown)}{(plans.Count > 10 ? ", ..." : string.Empty)}."));
         }
 
-        return (plans, referencedFiles);
+        // Which aliased references another project of the family also references: those bindings
+        // join the family's rest with the global alias, as the build's transitive reference does.
+        // An alias plan whose project another family project references is marked the same way,
+        // whether or not the referencing project gives it an alias of its own.
+        var referenceTargets = ExternAliases.ProjectReferenceTargets(root);
+        var aliasDirectoriesReferencedByFamily = ImmutableHashSet<string>.Empty.WithComparer(SafeFileRead.PathComparer);
+        foreach (var plan in plans)
+        {
+            if (projectFileByDirectory.Any(entry => !SafeFileRead.PathComparer.Equals(entry.Value, plan.Project.ProjectFile)
+                                                    && referenceTargets.TryGetValue(entry.Value, out var familyTargets)
+                                                    && familyTargets.Contains(plan.Project.ProjectFile)))
+            {
+                aliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily.Add(plan.Project.ProjectDirectory);
+            }
+
+            var shared = ImmutableHashSet<string>.Empty.WithComparer(SafeFileRead.PathComparer);
+            foreach (var reference in plan.Project.ProjectReferences)
+            {
+                var sharedByAnother = projectFileByDirectory.Any(entry => !SafeFileRead.PathComparer.Equals(entry.Value, plan.Project.ProjectFile)
+                                                                          && !plan.Project.ProjectReferences.Any(other => SafeFileRead.PathComparer.Equals(other.ProjectDirectory, entry.Key))
+                                                                          && referenceTargets.TryGetValue(entry.Value, out var targets)
+                                                                          && targets.Contains(reference.ProjectFile));
+                if (sharedByAnother)
+                {
+                    shared = shared.Add(reference.ProjectDirectory);
+                }
+            }
+
+            plan.FamilySharedReferences = shared;
+        }
+
+        return (plans, referencedFiles, aliasDirectoriesReferencedByFamily);
     }
 
     /// <summary>

@@ -46,8 +46,13 @@ internal sealed class SourceRenderCache
         ? string.Empty
         : _signatures.GetValue(methodSymbol, Dosai.FormatMethodSignature);
 
-    /// <summary>The default <c>ToDisplayString()</c> of a symbol, memoized.</summary>
-    public string Display(ISymbol? symbol) => symbol is null ? string.Empty : _displays.GetValue(symbol, static s => s.ToDisplayString());
+    /// <summary>
+    ///     The default <c>ToDisplayString()</c> of a symbol, memoized. An assembly or module of a
+    ///     compilation that carries its project's assembly name (an alias plan, or the binding
+    ///     compilation an aliased project reference needs) renders under its family's shared
+    ///     name, so no output field names the compilation.
+    /// </summary>
+    public string Display(ISymbol? symbol) => symbol is null ? string.Empty : _displays.GetValue(symbol, static s => SourceAssemblyDisplays.Shared(s) is { } shared ? shared.ToDisplayString() : s.ToDisplayString());
 
     /// <summary>The fully-qualified display of a type with <c>global::</c>/<c>Global.</c> prefixes stripped, memoized.</summary>
     public string NormalizedFullyQualified(ITypeSymbol? type) => type is null

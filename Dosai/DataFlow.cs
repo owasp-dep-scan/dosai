@@ -530,7 +530,7 @@ public static partial class DataFlowAnalyzer
         }
 
         // The projects whose references carry an extern alias (issue #157), each on its own.
-        AliasCompilations.Add(familyPartition, "Dosai.DataFlow.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        AliasCompilations.Add(familyPartition, path, csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
         {
             if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
             {
@@ -2148,7 +2148,7 @@ public static partial class DataFlowAnalyzer
         {
             var family = partition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
-            var set = new CompilationReferenceSet(familyBase.References, path);
+            var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
                 set.AddBuildOutput(offer, CreateReference);
@@ -2176,7 +2176,7 @@ public static partial class DataFlowAnalyzer
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References, path);
+            var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
@@ -2217,7 +2217,7 @@ public static partial class DataFlowAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References, path);
+            var references = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             // A family compiles against the output and restore assets of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
@@ -3096,7 +3096,7 @@ public static partial class DataFlowAnalyzer
                 {
                     Method = key,
                     EvidenceKind = AnalysisEvidenceKind.SourceRoslynSummary,
-                    Identity = MethodIdentityFactory.FromParts(key, key, null, key, method.ContainingAssembly?.ToDisplayString(), method.ContainingModule?.ToDisplayString(), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynSummary),
+                    Identity = MethodIdentityFactory.FromParts(key, key, null, key, SourceAssemblyDisplays.AssemblyDisplay(method.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method.ContainingModule), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynSummary),
                     Evidence =
                     [
                         new AnalysisEvidence
@@ -3970,12 +3970,15 @@ public static partial class DataFlowAnalyzer
             base.VisitDynamicObjectCreation(operation);
         }
 
+        private readonly UnboundCallMemo unboundCallMemo = new();
+        private Func<IMethodSymbol, bool>? inCallerProject;
+
         /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
         ///     patterns are matched against the candidates' qualified names through the pattern
-        ///     index, as for a bound call, where the call's text (<c>Process.Start(...)</c>) never
-        ///     matched the qualified pattern. An argument is a sink argument when the parameter it
+        ///     index, as for a bound call: the call's text (<c>Process.Start(...)</c>) does not
+        ///     match a qualified pattern. An argument is a sink argument when the parameter it
         ///     passes to is one in any admitted candidate. Returns whether the call named
         ///     candidates, which retires the text fallback.
         /// </summary>
@@ -3986,7 +3989,8 @@ public static partial class DataFlowAnalyzer
                 return false;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound);
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, sourceFilePath);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, inCallerProject);
             if (call.Candidates.Count == 0)
             {
                 return false;
@@ -4004,8 +4008,11 @@ public static partial class DataFlowAnalyzer
                     RecordMethodEdge(candidate);
                 }
             }
-            else
+            else if (!call.IsGuess)
             {
+                // Exploit chains follow method edges, so a guess between several candidates
+                // gives none: only a call with one admitted target, or every target of a
+                // late-bound call, is an edge.
                 RecordMethodEdge(call.Target);
             }
 
@@ -4046,6 +4053,10 @@ public static partial class DataFlowAnalyzer
             var parametersByCandidate = call.Narrowed.Select(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)).ToList();
             var representativeParameters = UnboundCalls.ParametersFor(representative, call.Arguments);
             var sinkCategory = matchedSinkPatterns[0].Category;
+            // An extension call is described as its static method, whose first argument is the
+            // receiver, as the invocation operation of a call that binds describes it.
+            var described = representative.GetConstructedReducedFrom() ?? representative;
+            var argumentOffset = representative.ReducedFrom is null ? 0 : 1;
             for (var index = 0; index < call.Arguments.Count; index++)
             {
                 if (argumentTaints[index] is not { } taint
@@ -4056,20 +4067,57 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var argumentSyntax = call.Arguments[index];
-                var sinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                var sinkNode = graph.AddNode("Sink", described.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
                     isSink: true,
                     matchedPatterns: matchedSinkPatterns,
                     category: sinkCategory,
-                    symbol: DescribeSymbol(representative),
-                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    symbol: DescribeSymbol(described),
+                    typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index}");
-                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index);
+                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index + argumentOffset}");
+                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index + argumentOffset);
+            }
+
+            // The receiver can carry the taint too. An instance call's receiver reaches a sink
+            // whose patterns admit the receiver; an extension call's receiver is the first
+            // argument of its static method, and reaches a sink that admits that parameter.
+            var receiverParameter = representative.ReducedFrom is null ? null : described.Parameters.FirstOrDefault();
+            var receiverIsSinkArgument = representative.ReducedFrom is null
+                ? IsSinkArgument(matchedSinkPatterns, null)
+                : call.Narrowed.Any(candidate => (candidate.GetConstructedReducedFrom() ?? candidate).Parameters.FirstOrDefault() is { } first && IsSinkArgument(matchedSinkPatterns, first));
+            if (receiverIsSinkArgument
+                && ReceiverSyntax(operation.Syntax) is { } receiverSyntax
+                && operation.ChildOperations.FirstOrDefault(child => child.Syntax == receiverSyntax) is { } receiverOperation
+                && GetTaint(receiverOperation) is { } receiverTaint
+                && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
+            {
+                var receiverSinkNode = graph.AddNode("Sink", described.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                    isSource: false,
+                    isSink: true,
+                    matchedPatterns: matchedSinkPatterns,
+                    category: sinkCategory,
+                    symbol: DescribeSymbol(described),
+                    typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    code: operationText);
+                graph.AddEdges(receiverTaint.NodeIds, receiverSinkNode.Id, receiverParameter is null ? "SinkReceiver" : "SinkArgument", receiverSyntax, sourceFilePath, receiverParameter?.Name ?? "receiver");
+                graph.AddSlice(receiverTaint, receiverSinkNode, matchedSinkPatterns[0], SyntaxText(receiverSyntax), receiverParameter is null ? -1 : 0);
             }
 
             return true;
         }
+
+        /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
+        private static SyntaxNode? ReceiverSyntax(SyntaxNode syntax) => syntax switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.Expression switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax elementAccess => elementAccess.Expression,
+                _ => null
+            },
+            _ => null
+        };
 
         public override void VisitReturn(IReturnOperation operation)
         {
@@ -6242,10 +6290,10 @@ public static partial class DataFlowAnalyzer
         {
             if (symbol is not null && FrameworkBoundCallee(syntax, model, symbol, sourceFilePath) is { } callee)
             {
-                return purlResolver.Resolve(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
+                return purlResolver.Resolve(SourceAssemblyDisplays.AssemblyDisplay(callee.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(callee.ContainingModule), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
             }
 
-            return purlResolver.Resolve(method?.ContainingAssembly?.ToDisplayString(), method?.ContainingModule?.ToDisplayString(), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
+            return purlResolver.Resolve(SourceAssemblyDisplays.AssemblyDisplay(method?.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method?.ContainingModule), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
         }
 
         private ISymbol? FrameworkBoundCallee(SyntaxNode syntax, SemanticModel model, string symbol, string sourceFilePath)
@@ -6262,7 +6310,7 @@ public static partial class DataFlowAnalyzer
 
             if (callee is not { Kind: SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event, ContainingType: { } containingType }
                 || !callee.Locations.Any(location => location.IsInMetadata)
-                || !purlResolver.IsFrameworkBound(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), sourceFilePath))
+                || !purlResolver.IsFrameworkBound(SourceAssemblyDisplays.AssemblyDisplay(callee.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(callee.ContainingModule), sourceFilePath))
             {
                 return null;
             }
@@ -6297,7 +6345,7 @@ public static partial class DataFlowAnalyzer
                 IsSink = isSink,
                 MatchedPatterns = matchedPatterns.Select(p => p.Pattern).Distinct(StringComparer.Ordinal).ToList(),
                 Category = category,
-                MethodIdentity = method is null ? null : MethodIdentityFactory.FromParts(null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), method.ContainingAssembly?.ToDisplayString(), method.ContainingModule?.ToDisplayString(), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynDirect),
+                MethodIdentity = method is null ? null : MethodIdentityFactory.FromParts(null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), SourceAssemblyDisplays.AssemblyDisplay(method.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method.ContainingModule), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynDirect),
                 Evidence =
                 [
                     new AnalysisEvidence

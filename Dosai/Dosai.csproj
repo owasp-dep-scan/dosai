@@ -4,6 +4,9 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Nullable warnings fail the build: a warning left in the build output goes unnoticed,
+         and the next edit can turn it into a null dereference. -->
+    <WarningsAsErrors>nullable</WarningsAsErrors>
     <!-- Source analysis is a wide parallel workload (parse, dispatch index and the per-file
          symbol loop all run on a worker team), but the process defaulted to workstation GC:
          one GC thread behind fourteen allocating workers. On the large trees of issue #65 that

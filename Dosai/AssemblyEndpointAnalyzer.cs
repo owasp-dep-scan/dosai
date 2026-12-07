@@ -46,6 +46,12 @@ internal static class AssemblyEndpointAnalyzer
         /// <summary>Whether any analyzed assembly registers <c>AutoValidateAntiforgeryTokenAttribute</c> as a global filter.</summary>
         public bool GlobalAntiforgery { get; set; }
 
+        /// <summary>Every operation id emitted so far, so a later method on the same verb and path gets an id of its own.</summary>
+        public HashSet<string> OperationIds { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Every (operation id, method id) pair the conventional expansion emitted: one method under two patterns that expand alike is one row.</summary>
+        public HashSet<(string OperationId, string MethodId)> ConventionalRows { get; } = [];
+
         /// <summary>The endpoints with their inputs, for the metadata-only security rules.</summary>
         public List<(ApiEndpoint Endpoint, IReadOnlyList<string> Sensitive, string? MassAssignmentDto)> ForSecurityRules() =>
             [.. Endpoints.Select(endpoint => Inputs.TryGetValue(endpoint, out var inputs) ? (endpoint, (IReadOnlyList<string>)inputs.Sensitive, inputs.MassAssignmentDto) : (endpoint, [], null))];
@@ -182,6 +188,7 @@ internal static class AssemblyEndpointAnalyzer
         var templates = new List<IlConventionalTemplate>();
         var typesByName = new Dictionary<string, (int File, TypeDefinitionHandle Type)>(StringComparer.Ordinal);
         var metadataReaders = readers.Select(peReader => peReader.GetMetadataReader()).ToList();
+        var anyArea = false;
         for (var index = 0; index < metadataReaders.Count; index++)
         {
             var reader = metadataReaders[index];
@@ -192,7 +199,7 @@ internal static class AssemblyEndpointAnalyzer
 
             foreach (var template in ConventionalTemplatesWithDefaults(readers[index]))
             {
-                if (!templates.Any(existing => existing.Template.Equals(template.Template, StringComparison.Ordinal)))
+                if (!templates.Any(existing => existing.SameRegistration(template)))
                 {
                     templates.Add(template);
                 }
@@ -205,6 +212,8 @@ internal static class AssemblyEndpointAnalyzer
                 {
                     typesByName[full] = (index, typeHandle);
                 }
+
+                anyArea |= Attributes(reader, reader.GetTypeDefinition(typeHandle).GetCustomAttributes()).Any(attribute => attribute.Name == "AreaAttribute");
             }
         }
 
@@ -212,6 +221,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             Templates = templates,
             HostPresent = AnyHostAssembly(readers),
+            AreaIsRequiredValue = anyArea,
             TypesByName = typesByName,
             PeReaders = readers,
             Readers = metadataReaders,
@@ -372,7 +382,14 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>One conventional template with the defaults its registration fixes (issue #143's M16).</summary>
-    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults);
+    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults)
+    {
+        /// <summary>Whether two registrations are one: the same template with the same defaults (two areas often share a pattern).</summary>
+        public bool SameRegistration(IlConventionalTemplate other) =>
+            Template.Equals(other.Template, StringComparison.Ordinal) &&
+            Defaults.Count == other.Defaults.Count &&
+            Defaults.All(pair => other.Defaults.TryGetValue(pair.Key, out var value) && value.Equals(pair.Value, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     ///     The conventional registrations of one assembly, with the defaults an anonymous object
@@ -432,9 +449,17 @@ internal static class AssemblyEndpointAnalyzer
                         defaults[property] = value;
                     }
 
-                    if (!templates.Any(existing => existing.Template.Equals(template, StringComparison.Ordinal)))
+                    // MapAreaControllerRoute(name, areaName, pattern, ...) records its area name
+                    // as a default, which pins the pattern to the controllers of that area.
+                    if (name == "MapAreaControllerRoute" && strings.Count >= 3)
                     {
-                        templates.Add(new IlConventionalTemplate(template, defaults));
+                        defaults["area"] = strings[1];
+                    }
+
+                    var registration = new IlConventionalTemplate(template, defaults);
+                    if (!templates.Any(existing => existing.SameRegistration(registration)))
+                    {
+                        templates.Add(registration);
                     }
                 }
 
@@ -512,6 +537,9 @@ internal static class AssemblyEndpointAnalyzer
     {
         public required List<IlConventionalTemplate> Templates { get; init; }
         public required bool HostPresent { get; init; }
+
+        /// <summary>Whether any type of the set declares an area, which makes the area a required route value of every action.</summary>
+        public required bool AreaIsRequiredValue { get; init; }
         public required Dictionary<string, (int File, TypeDefinitionHandle Type)> TypesByName { get; init; }
         public required IReadOnlyList<PEReader> PeReaders { get; init; }
         public required IReadOnlyList<MetadataReader> Readers { get; init; }
@@ -598,20 +626,26 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>One type of the chain that leads to a controller: its own metadata reader and place in the scan.</summary>
-    private sealed record IlChainType(int File, TypeDefinitionHandle Handle, string MetadataName, string Name, string Namespace, List<DecodedAttribute> Attributes, MetadataReader Reader);
+    /// <param name="GenericArguments">
+    ///     The type arguments that close this link as the controller derives from it
+    ///     (<c>Int32</c> for <c>GenOne&lt;T&gt;</c> under <c>Gen1Controller : GenOne&lt;int&gt;</c>),
+    ///     empty for the controller itself and for a non-generic base.
+    /// </param>
+    private sealed record IlChainType(int File, TypeDefinitionHandle Handle, string MetadataName, string Name, string Namespace, List<DecodedAttribute> Attributes, MetadataReader Reader, ImmutableArray<string> GenericArguments);
 
     private static List<IlChainType> ControllerChain(IlScanContext scan, int file, TypeDefinitionHandle handle)
     {
         var chain = new List<IlChainType>();
         var currentFile = file;
         var currentHandle = handle;
+        var arguments = ImmutableArray<string>.Empty;
         for (var depth = 0; depth < MaxChainDepth; depth++)
         {
             var reader = scan.Readers[currentFile];
             var type = reader.GetTypeDefinition(currentHandle);
             var name = reader.GetString(type.Name);
             var metadataName = name;
-            chain.Add(new IlChainType(currentFile, currentHandle, metadataName, name, reader.GetString(type.Namespace), Attributes(reader, type.GetCustomAttributes()).ToList(), reader));
+            chain.Add(new IlChainType(currentFile, currentHandle, metadataName, name, reader.GetString(type.Namespace), Attributes(reader, type.GetCustomAttributes()).ToList(), reader, arguments));
             if (name is "ControllerBase" or "Controller" && chain[^1].Namespace == "Microsoft.AspNetCore.Mvc" || chain[^1].Namespace == "System" && name == "Object")
             {
                 break;
@@ -623,11 +657,59 @@ internal static class AssemblyEndpointAnalyzer
                 break;
             }
 
+            arguments = BaseTypeArguments(reader, type.BaseType, arguments);
             currentFile = next.File;
             currentHandle = next.Type;
         }
 
         return chain;
+    }
+
+    /// <summary>Most type arguments a base type instance is read with; inspected metadata is untrusted.</summary>
+    private const int MaxGenericArguments = 64;
+
+    /// <summary>
+    ///     The type arguments of a generic base type instance, rendered as overload keys render
+    ///     types, with the deriving link's own type parameters replaced by
+    ///     <paramref name="context" />, so every link's arguments are those the controller
+    ///     closes it with.
+    /// </summary>
+    private static ImmutableArray<string> BaseTypeArguments(MetadataReader reader, EntityHandle baseType, ImmutableArray<string> context)
+    {
+        if (baseType.Kind != HandleKind.TypeSpecification)
+        {
+            return ImmutableArray<string>.Empty;
+        }
+
+        try
+        {
+            var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)baseType).Signature);
+            if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            blob.ReadSignatureTypeCode();
+            blob.ReadTypeHandle();
+            var count = blob.ReadCompressedInteger();
+            if (count > MaxGenericArguments)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            var decoder = new SignatureDecoder<string, IReadOnlyList<string>?>(TypeNameProvider.Qualified, reader, context);
+            var builder = ImmutableArray.CreateBuilder<string>(count);
+            for (var index = 0; index < count; index++)
+            {
+                builder.Add(decoder.DecodeType(ref blob));
+            }
+
+            return builder.MoveToImmutable();
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+        {
+            return ImmutableArray<string>.Empty;
+        }
     }
 
     /// <summary>Whether a type, or any base of it that the scan can see, carries the attribute.</summary>
@@ -687,42 +769,83 @@ internal static class AssemblyEndpointAnalyzer
     /// <summary>One action of an IL controller: the most-derived method of its slot, with the chain's attributes.</summary>
     private sealed record IlAction(IlChainType Declaring, MethodDefinitionHandle Handle, string MethodName, List<DecodedAttribute> ChainAttributes, List<DecodedAttribute> RoutingAttributes, string ActionName, List<(string Verb, string? Template)> Templates, List<string> ConventionalVerbs);
 
-    private static int ParameterCountOf(MetadataReader reader, MethodDefinition method) =>
-        method.GetParameters().Count(handle => reader.GetParameter(handle).SequenceNumber > 0);
+    /// <summary>One method of an action's override chain: the chain link that declares it and its handle.</summary>
+    private readonly record struct IlChainMethod(IlChainType Link, MethodDefinitionHandle Handle)
+    {
+        public MethodDefinition Definition => Link.Reader.GetMethodDefinition(Handle);
+    }
 
-    private static List<IlAction> IlActionsOf(IlScanContext scan, List<IlChainType> chain)
+    /// <summary>
+    ///     An overload identity a derived type's override can be matched by: the method name
+    ///     plus its parameter types' full names, nested types through their declaring chain
+    ///     (<c>Rv.A/Dto</c>), and the link's type parameters replaced by the arguments the
+    ///     controller closes it with, so <c>Find(T)</c> of <c>GenOne&lt;T&gt;</c> reads
+    ///     <c>Find(Int32)</c> under <c>Gen1Controller : GenOne&lt;int&gt;</c>. Definitions and
+    ///     references render alike, so overloads and their overrides compare across assemblies.
+    /// </summary>
+    private static string OverloadKey(IlChainType link, MethodDefinition method)
+    {
+        var parameterTypes = method.DecodeSignature(TypeNameProvider.Qualified, link.GenericArguments).ParameterTypes;
+        return link.Reader.GetString(method.Name) + "(" + string.Join(",", parameterTypes) + ")";
+    }
+
+    /// <summary>Whether a method is virtual and overrides its base slot (not a `new` slot).</summary>
+    private static bool OverridesBase(MethodDefinition method) =>
+        (method.Attributes & MethodAttributes.Virtual) != 0 && (method.Attributes & MethodAttributes.NewSlot) == 0;
+
+    /// <summary>
+    ///     The override chain of a method declared by <c>chain[index]</c>, most derived first:
+    ///     each step is the virtual member of the nearest deeper link with the same name and
+    ///     overload key. A link that declares no such member is skipped, not the end of the
+    ///     chain (<c>SkipController : MidBase : RootBase</c>, where only the root declares
+    ///     <c>Run</c>), and the chain ends at a `new` slot, which overrides nothing (issue
+    ///     #142's M10).
+    /// </summary>
+    private static List<IlChainMethod> OverrideChain(List<IlChainType> chain, int index, MethodDefinitionHandle handle, string methodName, string key)
+    {
+        var steps = new List<IlChainMethod> { new(chain[index], handle) };
+        for (var deeper = index + 1; deeper < chain.Count && OverridesBase(steps[^1].Definition); deeper++)
+        {
+            var link = chain[deeper];
+            foreach (var candidateHandle in link.Reader.GetTypeDefinition(link.Handle).GetMethods())
+            {
+                var candidate = link.Reader.GetMethodDefinition(candidateHandle);
+                if ((candidate.Attributes & MethodAttributes.Virtual) != 0 && !candidate.Name.IsNil &&
+                    link.Reader.GetString(candidate.Name) == methodName && OverloadKey(link, candidate).Equals(key, StringComparison.Ordinal))
+                {
+                    steps.Add(new IlChainMethod(link, candidateHandle));
+                    break;
+                }
+            }
+        }
+
+        return steps;
+    }
+
+    /// <summary>
+    ///     Every action an IL controller exposes, the way reflection's <c>GetMethods()</c> lists
+    ///     them: the public instance non-generic methods of the controller and every base,
+    ///     where an override replaces each member of its chain, even when the override is no
+    ///     action itself (a <c>[NonAction]</c> override hides the base action too).
+    /// </summary>
+    private static List<IlAction> IlActionsOf(List<IlChainType> chain)
     {
         var actions = new List<IlAction>();
-        var replaced = new HashSet<string>(StringComparer.Ordinal);
+        var replaced = new HashSet<(int File, MethodDefinitionHandle Handle)>();
         for (var index = 0; index < chain.Count; index++)
         {
             var link = chain[index];
-            var typeDefinition = link.Reader.GetTypeDefinition(link.Handle);
-            var accessors = new HashSet<MethodDefinitionHandle>(EqualityComparer<MethodDefinitionHandle>.Default);
-            foreach (var propertyHandle in typeDefinition.GetProperties())
+            var accessors = AccessorsOf(link);
+            foreach (var methodHandle in link.Reader.GetTypeDefinition(link.Handle).GetMethods())
             {
-                var access = link.Reader.GetPropertyDefinition(propertyHandle).GetAccessors();
-                if (!access.Getter.IsNil) accessors.Add(access.Getter);
-                if (!access.Setter.IsNil) accessors.Add(access.Setter);
-            }
-
-            foreach (var eventHandle in typeDefinition.GetEvents())
-            {
-                var access = link.Reader.GetEventDefinition(eventHandle).GetAccessors();
-                if (!access.Adder.IsNil) accessors.Add(access.Adder);
-                if (!access.Remover.IsNil) accessors.Add(access.Remover);
-            }
-
-            foreach (var methodHandle in typeDefinition.GetMethods())
-            {
-                if (accessors.Contains(methodHandle))
+                var method = link.Reader.GetMethodDefinition(methodHandle);
+                if (accessors.Contains(methodHandle) || replaced.Contains((link.File, methodHandle)) || method.Name.IsNil)
                 {
                     continue;
                 }
 
-                var method = link.Reader.GetMethodDefinition(methodHandle);
                 var methodName = link.Reader.GetString(method.Name);
-                if (method.Name.IsNil || methodName is ".ctor" or ".cctor" ||
+                if (methodName is ".ctor" or ".cctor" ||
                     (method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public ||
                     (method.Attributes & MethodAttributes.Static) != 0 ||
                     method.GetGenericParameters().Count > 0)
@@ -730,80 +853,90 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
 
-                var parameterCount = ParameterCountOf(link.Reader, method);
-                var slot = $"{methodName}/{parameterCount}";
-                if (replaced.Contains(slot))
+                var actionChain = OverrideChain(chain, index, methodHandle, methodName, OverloadKey(link, method));
+                foreach (var step in actionChain.Skip(1))
                 {
-                    continue;
+                    replaced.Add((step.Link.File, step.Handle));
                 }
 
-                // The slot's chain follows overrides only (issue #142's M10): a genuine override
-                // walks up, a `new` slot (NewSlot, or hiding a non-virtual member) stands alone
-                // and never inherits the hidden method's attributes.
-                var actionChain = new List<(MetadataReader Reader, MethodDefinitionHandle Handle)> { (link.Reader, methodHandle) };
-                var current = method;
-                for (var deeper = index + 1; deeper < chain.Count && (current.Attributes & MethodAttributes.Virtual) != 0 && (current.Attributes & MethodAttributes.NewSlot) == 0; deeper++)
+                if (IlActionOf(chain, actionChain, methodName) is { } action)
                 {
-                    var found = false;
-                    foreach (var deeperHandle in chain[deeper].Reader.GetTypeDefinition(chain[deeper].Handle).GetMethods())
-                    {
-                        var candidate = chain[deeper].Reader.GetMethodDefinition(deeperHandle);
-                        if (chain[deeper].Reader.GetString(candidate.Name) == methodName && ParameterCountOf(chain[deeper].Reader, candidate) == parameterCount)
-                        {
-                            actionChain.Add((chain[deeper].Reader, deeperHandle));
-                            current = candidate;
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found)
-                    {
-                        break;
-                    }
-                }
-
-                var chainAttributes = actionChain.SelectMany(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes())).ToList();
-                if (chainAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
-                {
-                    continue;
-                }
-
-                // An override of a System.Object member is never an action (issue #143's M15):
-                // the controller chain declares none of ToString, Equals or GetHashCode.
-                if (methodName is "ToString" or "Equals" or "GetHashCode" && (method.Attributes & MethodAttributes.Virtual) != 0)
-                {
-                    continue;
-                }
-
-                // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
-                if (methodName == "Dispose" && parameterCount == 0 && (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
-                {
-                    continue;
-                }
-
-                var routing = actionChain
-                    .Select(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes()).Where(IsRoutingAttribute).ToList())
-                    .FirstOrDefault(stepAttributes => stepAttributes.Count > 0) ?? [];
-                var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
-                var templates = GroupRoutingAttributes(routing);
-                actions.Add(new IlAction(
-                    link,
-                    methodHandle,
-                    methodName,
-                    chainAttributes,
-                    routing,
-                    actionName,
-                    templates,
-                    templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList()));
-                if ((method.Attributes & MethodAttributes.Virtual) != 0)
-                {
-                    replaced.Add(slot);
+                    actions.Add(action);
                 }
             }
         }
 
         return actions;
+    }
+
+    /// <summary>A type's property and event accessors, which are never actions.</summary>
+    private static HashSet<MethodDefinitionHandle> AccessorsOf(IlChainType link)
+    {
+        var typeDefinition = link.Reader.GetTypeDefinition(link.Handle);
+        var accessors = new HashSet<MethodDefinitionHandle>();
+        foreach (var propertyHandle in typeDefinition.GetProperties())
+        {
+            var access = link.Reader.GetPropertyDefinition(propertyHandle).GetAccessors();
+            if (!access.Getter.IsNil) accessors.Add(access.Getter);
+            if (!access.Setter.IsNil) accessors.Add(access.Setter);
+        }
+
+        foreach (var eventHandle in typeDefinition.GetEvents())
+        {
+            var access = link.Reader.GetEventDefinition(eventHandle).GetAccessors();
+            if (!access.Adder.IsNil) accessors.Add(access.Adder);
+            if (!access.Remover.IsNil) accessors.Add(access.Remover);
+        }
+
+        return accessors;
+    }
+
+    /// <summary>The action a public instance method is, or null when [NonAction], an object override or the IDisposable.Dispose implementation rules it out.</summary>
+    private static IlAction? IlActionOf(List<IlChainType> chain, List<IlChainMethod> actionChain, string methodName)
+    {
+        var method = actionChain[0].Definition;
+        var chainAttributes = actionChain.SelectMany(step => Attributes(step.Link.Reader, step.Definition.GetCustomAttributes())).ToList();
+        if (chainAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
+        {
+            return null;
+        }
+
+        // An override of a System.Object member is never an action (issue #143's M15):
+        // the controller chain declares none of ToString, Equals or GetHashCode.
+        if (methodName is "ToString" or "Equals" or "GetHashCode" && (method.Attributes & MethodAttributes.Virtual) != 0)
+        {
+            return null;
+        }
+
+        // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
+        var reader = actionChain[0].Link.Reader;
+        if (methodName == "Dispose" && !method.GetParameters().Any(handle => reader.GetParameter(handle).SequenceNumber > 0) &&
+            (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
+        {
+            return null;
+        }
+
+        // ASP.NET reads route attributes from the action itself or from the root of its
+        // override chain (GetBaseDefinition), never from a middle override: an override with
+        // its own attribute replaces the base-most declaration's, and one without inherits
+        // the base-most declaration's.
+        var routing = RoutingAttributesOf(actionChain[0]);
+        if (routing.Count == 0)
+        {
+            routing = RoutingAttributesOf(actionChain[^1]);
+        }
+
+        var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
+        var templates = GroupRoutingAttributes(routing);
+        return new IlAction(
+            actionChain[0].Link,
+            actionChain[0].Handle,
+            methodName,
+            chainAttributes,
+            routing,
+            actionName,
+            templates,
+            templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList());
     }
 
     /// <summary>Whether any interface the type implements (through its own chain) is IDisposable.</summary>
@@ -823,6 +956,10 @@ internal static class AssemblyEndpointAnalyzer
 
     private static bool IsRoutingAttribute(DecodedAttribute attribute) =>
         attribute.Name == "RouteAttribute" || HttpAttributes.ContainsKey(attribute.Name) || attribute.Name == "AcceptVerbsAttribute";
+
+    /// <summary>The routing attributes of one method of an action's chain.</summary>
+    private static List<DecodedAttribute> RoutingAttributesOf(IlChainMethod step) =>
+        Attributes(step.Link.Reader, step.Definition.GetCustomAttributes()).Where(IsRoutingAttribute).ToList();
 
     /// <summary>Strips the Async suffix the way the source pass names actions.</summary>
     private static string ActionNameOf(string methodName) =>
@@ -918,7 +1055,7 @@ internal static class AssemblyEndpointAnalyzer
             ? []
             : [new IlConventionalTemplate("{controller}/{action}", [])];
 
-        foreach (var action in IlActionsOf(scan, chain))
+        foreach (var action in IlActionsOf(chain))
         {
             var hasTemplate = action.Templates.Any(template => template.Template is not null);
             if (classRoutes.Count > 0 || hasTemplate)
@@ -963,39 +1100,7 @@ internal static class AssemblyEndpointAnalyzer
 
             foreach (var template in templates)
             {
-                if (area is null && Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area") && !template.Defaults.TryGetValue("area", out _))
-                {
-                    continue;
-                }
-
-                if (area is not null && !Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area"))
-                {
-                    continue;
-                }
-
-                var viable = true;
-                foreach (var (key, value) in template.Defaults)
-                {
-                    if (Frameworks.RouteTemplateResolver.HasParameter(template.Template, key))
-                    {
-                        continue;
-                    }
-
-                    var actual = key switch
-                    {
-                        "controller" => controllerName,
-                        "action" => action.ActionName,
-                        "area" => area,
-                        _ => null
-                    };
-                    if (actual is null || !actual.Equals(value, StringComparison.OrdinalIgnoreCase))
-                    {
-                        viable = false;
-                        break;
-                    }
-                }
-
-                if (!viable)
+                if (!Frameworks.RouteTemplateResolver.ConventionalRouteAccepts(template.Template, template.Defaults, controllerName, action.ActionName, area, scan.AreaIsRequiredValue))
                 {
                     continue;
                 }
@@ -1029,7 +1134,12 @@ internal static class AssemblyEndpointAnalyzer
             Action = action.ActionName,
             Area = area
         };
-        var resolved = conventional ?? Frameworks.RouteTemplateResolver.Resolve(combined, tokens);
+        // One path form for both routing kinds: the conventional expansion re-resolves through
+        // the shared parser, so a conventional path carries bare parameter names like an
+        // attribute path does while RouteParameters keeps the constraints.
+        var resolved = conventional is null
+            ? Frameworks.RouteTemplateResolver.Resolve(combined, tokens)
+            : Frameworks.RouteTemplateResolver.Resolve(conventional.NormalizedTemplate);
         var methodId = AssemblyCallGraphAnalyzer.MethodId(declaringReader, action.Handle, declaringPath, knownMethods);
         var endpoint = new ApiEndpoint
         {
@@ -1214,12 +1324,21 @@ internal static class AssemblyEndpointAnalyzer
 
     private static void Add(Result result, ApiEndpoint endpoint, string kind, string? methodId, string assemblyPath, int token, MetadataReader reader, string? exposingAssemblyPath = null)
     {
+        var operationId = $"op:{Framework}:{endpoint.FilePath}#{endpoint.HttpMethod}:{endpoint.Path}:{endpoint.MethodName}";
+        // The rule of the source pass: one method that two conventional patterns expand alike
+        // is one row, and a later method on the same verb and path takes its parameter list
+        // into the id, since ASP.NET maps one endpoint per method.
+        if (endpoint.RoutingKind == "Conventional" && !result.ConventionalRows.Add((operationId, methodId ?? string.Empty)))
+        {
+            return;
+        }
+
         if (token != 0)
         {
             result.Inputs[endpoint] = ClassifyInputs(reader, MetadataTokens.MethodDefinitionHandle(token & 0xFFFFFF));
         }
 
-        var operationId = $"op:{Framework}:{endpoint.FilePath}#{endpoint.HttpMethod}:{endpoint.Path}:{endpoint.MethodName}";
+        operationId = Frameworks.FrameworkIds.UniqueOperation(result.OperationIds, operationId, string.Empty, methodId);
         endpoint.OperationId = operationId;
         result.Endpoints.Add(endpoint);
         result.EntryPoints.Add(new EntryPoint
@@ -1260,10 +1379,10 @@ internal static class AssemblyEndpointAnalyzer
         foreach (var authorize in attributes.Where(attribute => attribute.Name == "AuthorizeAttribute"))
         {
             endpoint.AuthorizationRequired = true;
-            if (authorize.FirstString is { } policy) AddDistinct(endpoint.AuthorizationPolicies, policy);
-            if (authorize.Named.GetValueOrDefault("Policy") is { } named) AddDistinct(endpoint.AuthorizationPolicies, named);
-            foreach (var role in (authorize.Named.GetValueOrDefault("Roles") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) AddDistinct(endpoint.Roles, role);
-            foreach (var scheme in (authorize.Named.GetValueOrDefault("AuthenticationSchemes") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) AddDistinct(endpoint.AuthenticationSchemes, scheme);
+            if (authorize.FirstString is { } policy) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthorizationPolicies, policy);
+            if (authorize.Named.GetValueOrDefault("Policy") is { } named) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthorizationPolicies, named);
+            foreach (var role in (authorize.Named.GetValueOrDefault("Roles") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) Frameworks.ProviderHelpers.AddDistinct(endpoint.Roles, role);
+            foreach (var scheme in (authorize.Named.GetValueOrDefault("AuthenticationSchemes") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) Frameworks.ProviderHelpers.AddDistinct(endpoint.AuthenticationSchemes, scheme);
         }
 
         // [AllowAnonymous] wins over every authorization attribute; their roles and policies stay
@@ -1292,7 +1411,7 @@ internal static class AssemblyEndpointAnalyzer
         var sensitive = new List<string>();
         string? massAssignment = null;
         var method = reader.GetMethodDefinition(handle);
-        var signature = method.DecodeSignature(TypeNameProvider.Instance, null);
+        var signature = method.DecodeSignature(TypeNameProvider.RowTokens, null);
         foreach (var parameterHandle in method.GetParameters())
         {
             var parameter = reader.GetParameter(parameterHandle);
@@ -1343,7 +1462,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             try
             {
-                if (reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row)).DecodeSignature(TypeNameProvider.Instance, null).Contains(Filter))
+                if (reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row)).DecodeSignature(TypeNameProvider.RowTokens, null).Contains(Filter))
                 {
                     return true;
                 }
@@ -1366,7 +1485,7 @@ internal static class AssemblyEndpointAnalyzer
             {
                 if (opCode == OpCodes.Newobj && operand is int token && MetadataTokens.EntityHandle(token) is { Kind: HandleKind.MemberReference } reference &&
                     reader.GetMemberReference((MemberReferenceHandle)reference).Parent is { Kind: HandleKind.TypeReference } parent &&
-                    TypeNameProvider.Instance.GetTypeFromReference(reader, (TypeReferenceHandle)parent, 0) == Filter)
+                    TypeNameProvider.RowTokens.GetTypeFromReference(reader, (TypeReferenceHandle)parent, 0) == Filter)
                 {
                     return true;
                 }
@@ -1376,68 +1495,53 @@ internal static class AssemblyEndpointAnalyzer
         return false;
     }
 
-    /// <summary>Type names for signatures: full names for references, <c>#row</c> for this assembly's definitions.</summary>
-    private sealed class TypeNameProvider : ISignatureTypeProvider<string, object?>
+    /// <summary>
+    ///     Type names for signatures, in one of two modes. <see cref="RowTokens" /> names this
+    ///     assembly's definitions <c>#row</c> and references by namespace and name, and drops a
+    ///     generic instance's arguments: the input classification and the global filter check
+    ///     read it. <see cref="Qualified" /> names definitions and references alike through
+    ///     their declaring chain (<c>Rv.A/Dto</c>, bounded like every chain walk here), keeps
+    ///     generic arguments, and replaces a type parameter with the argument the generic
+    ///     context supplies: overload keys read it.
+    /// </summary>
+    private sealed class TypeNameProvider : ISignatureTypeProvider<string, IReadOnlyList<string>?>
     {
-        public static readonly TypeNameProvider Instance = new();
+        public static readonly TypeNameProvider RowTokens = new(qualified: false);
+        public static readonly TypeNameProvider Qualified = new(qualified: true);
+
+        private readonly bool _qualified;
+
+        private TypeNameProvider(bool qualified) => _qualified = qualified;
+
         public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
         public string GetByReferenceType(string elementType) => elementType + "&";
         public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
-        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) => genericType;
-        public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) =>
+            _qualified ? genericType + "<" + string.Join(",", typeArguments) + ">" : genericType;
+        public string GetGenericMethodParameter(IReadOnlyList<string>? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetGenericTypeParameter(IReadOnlyList<string>? genericContext, int index) =>
+            _qualified && genericContext is not null && index < genericContext.Count ? genericContext[index] : "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
         public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
         public string GetPinnedType(string elementType) => elementType;
         public string GetPointerType(string elementType) => elementType + "*";
         public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
         public string GetSZArrayType(string elementType) => elementType + "[]";
-        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => "#" + MetadataTokens.GetRowNumber(handle).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
+            _qualified ? FullTypeName(reader, handle) : "#" + MetadataTokens.GetRowNumber(handle).ToString(System.Globalization.CultureInfo.InvariantCulture);
         public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
         {
+            if (_qualified)
+            {
+                return TypeReferenceName(reader, handle);
+            }
+
             var reference = reader.GetTypeReference(handle);
             var space = reader.GetString(reference.Namespace);
             return space.Length == 0 ? reader.GetString(reference.Name) : $"{space}.{reader.GetString(reference.Name)}";
         }
 
-        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+        public string GetTypeFromSpecification(MetadataReader reader, IReadOnlyList<string>? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
             reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
-    }
-
-    private static void AddDistinct(List<string> list, string value)
-    {
-        if (!list.Contains(value, StringComparer.Ordinal)) list.Add(value);
-    }
-
-    private static string Combine(string? prefix, string? template)
-    {
-        if (template is not null && (template.StartsWith('/') || template.StartsWith("~/", StringComparison.Ordinal)))
-        {
-            return "/" + template.TrimStart('~', '/');
-        }
-
-        var parts = new[] { prefix, template }.Where(part => !string.IsNullOrEmpty(part)).Select(part => part!.Trim('/'));
-        return "/" + string.Join('/', parts);
-    }
-
-    /// <summary>The type's attributes and those of the base types this assembly defines (a base controller's <c>[Authorize]</c>).</summary>
-    private static IEnumerable<DecodedAttribute> InheritedAttributes(MetadataReader reader, TypeDefinition type)
-    {
-        foreach (var attribute in Attributes(reader, type.GetCustomAttributes()))
-        {
-            yield return attribute;
-        }
-
-        var baseType = type.BaseType;
-        for (var depth = 0; depth < 16 && baseType.Kind == HandleKind.TypeDefinition; depth++)
-        {
-            var definition = reader.GetTypeDefinition((TypeDefinitionHandle)baseType);
-            foreach (var attribute in Attributes(reader, definition.GetCustomAttributes()).Where(attribute => attribute.Name is "AuthorizeAttribute" or "AllowAnonymousAttribute"))
-            {
-                yield return attribute;
-            }
-
-            baseType = definition.BaseType;
-        }
     }
 
     private sealed record DecodedAttribute(string Name, string? FirstString, Dictionary<string, string?> Named, List<object?>? Fixed = null);

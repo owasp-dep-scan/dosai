@@ -69,6 +69,7 @@ internal sealed class CompilationReferenceSet
     // tree in discovery order, then the cache), and a replaced reference keeps its slot.
     private readonly List<Entry> _slots = [];
     private readonly string? _root;
+    private readonly string? _scanRoot;
     private readonly Dictionary<string, Entry> _byName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _replacedFramework = new(StringComparer.OrdinalIgnoreCase);
@@ -82,7 +83,17 @@ internal sealed class CompilationReferenceSet
     private int _packageFolderSkips;
     private string? _packageFolderExample;
     private readonly HashSet<string> _packageFolderSkipped = new(SafeFileRead.PathComparer);
-    private readonly Dictionary<string, bool> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, string?> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, bool> _restoreOffersByPackageFolder = new(SafeFileRead.PathComparer);
+
+    /// <summary>
+    ///     The paths the tree's restore output offers, set before any build output is added. A
+    ///     build-output file inside a restored package folder is skipped only when these are set
+    ///     and the tree's restore output names that folder (<see cref="IsOfferedByRestore" />):
+    ///     on a tree with no restore output, a <c>HintPath</c> into an in-tree package folder is
+    ///     the only way its assembly binds.
+    /// </summary>
+    public IReadOnlyCollection<string>? RestoreOffers { get; set; }
 
     /// <param name="framework">The framework references, in their claim order (<see cref="FrameworkReferences.ForTree" />).</param>
     /// <param name="root">
@@ -92,6 +103,7 @@ internal sealed class CompilationReferenceSet
     public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework, string? root = null)
     {
         _root = SourceDocumentPaths.Root(root ?? string.Empty);
+        _scanRoot = root;
         foreach (var (key, reference) in framework)
         {
             if (!_offered.Add(key))
@@ -156,8 +168,30 @@ internal sealed class CompilationReferenceSet
     ///     The references in claim order with a project's extern aliases applied by assembly simple
     ///     name (issue #157): the kept copy of a name takes the aliases whichever origin supplied it.
     /// </summary>
-    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName) =>
-        AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName)
+    {
+        var references = AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+        for (var index = 0; index < references.Count; index++)
+        {
+            if (_slots[index].Origin == Origin.BuildOutput)
+            {
+                BuildOutputReferences.AddOrUpdate(references[index], BuildOutputMarker);
+            }
+        }
+
+        return references;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MetadataReference, object> BuildOutputReferences = new();
+    private static readonly object BuildOutputMarker = new();
+
+    /// <summary>
+    ///     Whether <paramref name="reference" /> is a kept build-output file of an aliased set
+    ///     (<see cref="References(IReadOnlyDictionary{string, System.Collections.Immutable.ImmutableArray{string}})" />):
+    ///     the alias plans read friend declarations from these and from source, never from the
+    ///     framework or the restore cache.
+    /// </summary>
+    internal static bool IsBuildOutput(MetadataReference reference) => BuildOutputReferences.TryGetValue(reference, out _);
 
     /// <summary>
     ///     The kept references the tree's build or restore output gave, by simple name with their
@@ -228,8 +262,9 @@ internal sealed class CompilationReferenceSet
         // the restore cache, not build output: offered as output, every target framework of
         // every package competed with the reference packs, and two families of the tree reported
         // tens of thousands of CS0518 errors. The check runs before the path is recorded as
-        // offered: the restore assets offer the same file again, and that offer must be heard.
-        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path))
+        // offered, and defers to the restore offers: they alone name a path in the same package
+        // folder, so a tree with no restore output keeps its HintPath into the folder.
+        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path) is { } packageFolder && IsOfferedByRestore(packageFolder))
         {
             if (!_packageFolderSkipped.Add(path))
             {
@@ -364,36 +399,86 @@ internal sealed class CompilationReferenceSet
     }
 
     /// <summary>
-    ///     Whether a file sits in a restored package folder: a directory at most four levels
-    ///     above it (<c>&lt;id&gt;/&lt;version&gt;/lib/&lt;tfm&gt;/</c>) holds the
-    ///     <c>.nupkg.metadata</c> marker NuGet writes into every package it extracts. The walk
-    ///     stops at the scan root, and each directory's answer is kept for the set.
+    ///     The restored package folder a file sits in, or null: walking up from its directory to
+    ///     the scan root, the first directory that holds the <c>.nupkg.metadata</c> marker NuGet
+    ///     writes into every package it extracts names the folder, which the
+    ///     <c>&lt;id&gt;/&lt;version&gt;</c> layout makes an ancestor of every asset a package
+    ///     ships (<c>lib/&lt;tfm&gt;/</c>, <c>runtimes/&lt;rid&gt;/lib/&lt;tfm&gt;/</c>,
+    ///     <c>analyzers/dotnet/roslyn4.x/cs/</c>). Each directory's answer is kept for the set.
     /// </summary>
-    private bool InRestoredPackageFolder(string path)
+    private string? InRestoredPackageFolder(string path)
     {
         var directory = Path.GetDirectoryName(path);
-        for (var depth = 0; depth < 4 && !string.IsNullOrEmpty(directory); depth++)
+        List<string>? visited = null;
+        while (!string.IsNullOrEmpty(directory))
         {
-            if (_root is not null && !directory.StartsWith(_root, SafeFileRead.PathComparison))
+            if (_root is not null && !SafeFileRead.IsWithinRoot(directory, _root))
             {
-                return false;
+                break;
             }
 
-            if (!_packageFolderByDirectory.TryGetValue(directory, out var marked))
+            if (_packageFolderByDirectory.TryGetValue(directory, out var markedFolder))
             {
-                marked = File.Exists(Path.Combine(directory, ".nupkg.metadata"));
-                _packageFolderByDirectory[directory] = marked;
+                if (visited is not null)
+                {
+                    foreach (var visitedDirectory in visited)
+                    {
+                        _packageFolderByDirectory[visitedDirectory] = markedFolder;
+                    }
+                }
+
+                return markedFolder;
             }
 
-            if (marked)
+            visited ??= [];
+            visited.Add(directory);
+            if (File.Exists(Path.Combine(directory, ".nupkg.metadata")))
             {
-                return true;
+                foreach (var visitedDirectory in visited)
+                {
+                    _packageFolderByDirectory[visitedDirectory] = directory;
+                }
+
+                return directory;
             }
 
             directory = Path.GetDirectoryName(directory);
         }
 
-        return false;
+        if (visited is not null)
+        {
+            foreach (var visitedDirectory in visited)
+            {
+                _packageFolderByDirectory[visitedDirectory] = null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     Whether the tree's restore output names <paramref name="packageFolder" />: a
+    ///     <c>project.assets.json</c> of the tree lists that library under one of its package
+    ///     folders, or the restore offers name a file inside it. Only then is the folder a
+    ///     restore cache; any version of a package the restore names counts, not only the one
+    ///     whose files the deduplicated offers kept.
+    /// </summary>
+    private bool IsOfferedByRestore(string packageFolder)
+    {
+        if (RestoreOffers is null)
+        {
+            return false;
+        }
+
+        if (_restoreOffersByPackageFolder.TryGetValue(packageFolder, out var offers))
+        {
+            return offers;
+        }
+
+        offers = NuGetRestoreCache.GetRestoredLibraryDirectories(_scanRoot).Contains(packageFolder)
+                 || RestoreOffers.Any(offer => SafeFileRead.IsWithinRoot(offer, packageFolder));
+        _restoreOffersByPackageFolder[packageFolder] = offers;
+        return offers;
     }
 
     /// <summary>The path a diagnostic names: root-relative when the set knows the root, else as offered.</summary>
