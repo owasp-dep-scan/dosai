@@ -1239,3 +1239,14 @@ by project:
   from IL and expands a controller only under the registrations of its own assembly and of the
   assemblies that reference it, so two apps' build outputs scanned side by side each keep
   their own routes.
+
+## Record request types no longer classify through EqualityContract (issue #124, fix)
+
+The data classifier walked every member of a request type, including the compiler-generated
+`EqualityContract` property every record has, and followed that property's `System.Type` into
+`Type.FullName`, which matches the `fullname` pii keyword: a `PaymentRequest(string
+CardNumber, decimal Amount)` record was reported as carrying pii beside its financial entry.
+Implicitly declared members are skipped now (`ISymbol.IsImplicitlyDeclared`), and the walk
+does not enter framework types (System.* and Microsoft.* namespaces and the assemblies that
+carry them), whose members are runtime surface rather than request data. Nested user types
+are still walked, so a record holding another record keeps that record's classifications.

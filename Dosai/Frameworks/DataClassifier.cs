@@ -152,13 +152,21 @@ public static class DataClassifier
 
     private static void Collect(ITypeSymbol? type, HashSet<string> seen, HashSet<INamedTypeSymbol> visited, List<(string, string?)> results, int depth)
     {
-        if (type is null or ITypeParameterSymbol || depth > 3)
+        if (type is null or ITypeParameterSymbol || depth > 3 || IsFrameworkType(type))
         {
             return;
         }
 
         foreach (var member in type.GetMembers())
         {
+            // Compiler-generated members (a record's EqualityContract) are not request data
+            // (issue #124): their names and types say what the compiler made, not what the
+            // request carries.
+            if (member.IsImplicitlyDeclared)
+            {
+                continue;
+            }
+
             string? name = null;
             string? memberType = null;
             switch (member)
@@ -256,4 +264,24 @@ public static class DataClassifier
     /// <summary>System.Text.Json closed-type polymorphism and union serialization markers, matched by name so analyzing older targets stays safe.</summary>
     private static bool HasJsonSerializationAttribute(INamedTypeSymbol type) =>
         type.GetAttributes().Any(attribute => attribute.AttributeClass?.Name is "JsonPolymorphicAttribute" or "JsonUnionAttribute");
+
+    /// <summary>
+    ///     A framework type (System.* and Microsoft.* namespaces and the assemblies that carry
+    ///     them): its members are runtime surface, never request data, so the walk does not
+    ///     enter it (issue #124; a record's EqualityContract is a System.Type, and Type.FullName
+    ///     matched the fullname pii keyword).
+    /// </summary>
+    private static bool IsFrameworkType(ITypeSymbol type)
+    {
+        var namespaceName = type.ContainingNamespace?.ToDisplayString();
+        if (namespaceName is "System" || namespaceName is "Microsoft" ||
+            namespaceName is not null && (namespaceName.StartsWith("System.", StringComparison.Ordinal) || namespaceName.StartsWith("Microsoft.", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        var assemblyName = type.ContainingAssembly?.Name;
+        return assemblyName is "System" or "mscorlib" or "netstandard" ||
+               assemblyName is not null && (assemblyName.StartsWith("System.", StringComparison.Ordinal) || assemblyName.StartsWith("Microsoft.", StringComparison.Ordinal));
+    }
 }
