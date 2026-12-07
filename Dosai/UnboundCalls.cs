@@ -67,13 +67,16 @@ internal sealed class UnboundCall
 
 /// <summary>
 ///     What the classification of one file's call sites remembers between sites: whether a
-///     call carries the failure of the chain it heads. One instance per walker; the walkers
+///     call carries the failure of the chain it heads, and whether a lambda argument binds. One instance per walker; the walkers
 ///     of a file run on one thread, so the table needs no lock.
 /// </summary>
 internal sealed class UnboundCallMemo
 {
     /// <summary>Whether a call, by its syntax node, carries a failure (see <c>UnboundCalls.IsFailedCall</c>).</summary>
     internal Dictionary<SyntaxNode, bool> FailedCalls { get; } = new();
+
+    /// <summary>Whether a lambda argument's body has a binding error, by its syntax node.</summary>
+    internal Dictionary<SyntaxNode, bool> FailingLambdas { get; } = new();
 
     /// <summary>The calls the receiver walks bound in all, memoized ones not counted again.</summary>
     internal int WalkSteps { get; set; }
@@ -167,7 +170,7 @@ internal static class UnboundCalls
         }
 
         var argumentTypes = arguments.Select(argument => model.GetTypeInfo(argument.Expression).Type).ToArray();
-        var narrowed = candidates.Where(candidate => Admits(model, candidate, arguments, argumentTypes)).ToList();
+        var narrowed = candidates.Where(candidate => Admits(model, candidate, arguments, argumentTypes, memo)).ToList();
         if (narrowed.Count == 0)
         {
             narrowed = candidates;
@@ -254,89 +257,22 @@ internal static class UnboundCalls
     /// <summary>
     ///     Whether the arguments that did bind fit <paramref name="method" />: no more positional
     ///     arguments than parameters (unless the last is <c>params</c>), every name a parameter's,
-    ///     every required parameter supplied, the argument's ref keyword its parameter's, and
-    ///     every argument whose type is known convertible to its parameter. An argument or
-    ///     parameter type that is an error, <c>dynamic</c>, or not yet inferred proves nothing
-    ///     on its own: Roslyn still classifies a conversion for a typeless argument (a null
-    ///     literal, a lambda, a method group, <c>default</c>, a collection expression), and when
-    ///     it classifies none, the candidate is out.
+    ///     every required parameter supplied, and every argument fitting its parameter
+    ///     (<see cref="ArgumentFits" />).
     /// </summary>
-    private static bool Admits(SemanticModel model, IMethodSymbol method, IReadOnlyList<ArgumentSyntax> arguments, ITypeSymbol?[] argumentTypes)
+    private static bool Admits(SemanticModel model, IMethodSymbol method, IReadOnlyList<ArgumentSyntax> arguments, ITypeSymbol?[] argumentTypes, UnboundCallMemo memo)
     {
         var parameters = method.Parameters;
         var supplied = new bool[parameters.Length];
         var mapped = ParametersFor(method, arguments);
         for (var index = 0; index < arguments.Count; index++)
         {
-            if (mapped[index] is not { } parameter)
+            if (mapped[index] is not { } parameter || !ArgumentFits(model, arguments[index], argumentTypes[index], parameter, memo))
             {
                 return false;
             }
 
             supplied[parameter.Ordinal] = true;
-            if (RefKindOf(arguments[index]) != parameter.RefKind)
-            {
-                // The ref keyword is explicit syntax: an argument without one never fits a
-                // ref-like parameter, and an out argument never fits a plain one.
-                return false;
-            }
-
-            var argumentType = argumentTypes[index];
-            ExpressionSyntax conversionSource = arguments[index].Expression;
-            if (conversionSource is DeclarationExpressionSyntax { Type: var declaredType } declaration
-                && declaration.Designation is not DiscardDesignationSyntax)
-            {
-                // An out declaration spells its type ("out long v") even when the call's other
-                // arguments do not bind: the declared type narrows the overloads, and Roslyn's
-                // error recovery would admit the declaration to anything.
-                conversionSource = declaredType;
-                argumentType = model.GetTypeInfo(declaredType).Type ?? argumentType;
-            }
-
-            if (argumentType is null)
-            {
-                if (conversionSource is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression })
-                {
-                    // Roslyn classifies a null literal as converting to anything, so the
-                    // parameter itself decides: only a type that can hold null admits it.
-                    if (!AcceptsNull(parameter.Type))
-                    {
-                        return false;
-                    }
-
-                    continue;
-                }
-
-                // A typeless argument (a lambda, a method group, default, a collection
-                // expression) rules out the candidate when Roslyn classifies no conversion at
-                // all to the parameter.
-                if (!model.ClassifyConversion(conversionSource, parameter.Type).IsImplicit
-                    && !(parameter.IsParams && parameter.Type is IArrayTypeSymbol { ElementType: var paramsElement } && !IsUnknown(paramsElement)
-                        && model.ClassifyConversion(conversionSource, paramsElement).IsImplicit))
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (IsUnknown(argumentType) || IsUnknown(parameter.Type))
-            {
-                continue;
-            }
-
-            if (model.ClassifyConversion(conversionSource, parameter.Type).IsImplicit)
-            {
-                continue;
-            }
-
-            if (parameter.IsParams && parameter.Type is IArrayTypeSymbol { ElementType: var element } && !IsUnknown(element)
-                && model.ClassifyConversion(conversionSource, element).IsImplicit)
-            {
-                continue;
-            }
-
-            return false;
         }
 
         for (var ordinal = 0; ordinal < parameters.Length; ordinal++)
@@ -348,6 +284,134 @@ internal static class UnboundCalls
         }
 
         return true;
+    }
+
+    /// <summary>
+    ///     Whether one argument fits its parameter: the ref keyword it spells is the parameter's,
+    ///     an argument passed by reference has exactly the parameter's type, and any other
+    ///     argument whose type is known converts implicitly to the parameter (or to the element
+    ///     of a <c>params</c> array). An argument or parameter type that is an error,
+    ///     <c>dynamic</c>, or not yet inferred proves nothing on its own; an argument with no
+    ///     type is decided by <see cref="TypelessArgumentFits" />.
+    /// </summary>
+    private static bool ArgumentFits(SemanticModel model, ArgumentSyntax argument, ITypeSymbol? argumentType, IParameterSymbol parameter, UnboundCallMemo memo)
+    {
+        var refKind = RefKindOf(argument);
+        if (refKind != parameter.RefKind)
+        {
+            // The ref keyword is explicit syntax: an argument without one never fits a
+            // ref-like parameter, and an out argument never fits a plain one.
+            return false;
+        }
+
+        var conversionSource = argument.Expression;
+        if (OutDeclarationType(model, argument.Expression) is { } declared)
+        {
+            conversionSource = declared.Syntax;
+            argumentType = declared.Type;
+        }
+
+        if (refKind != RefKind.None)
+        {
+            // A variable passed by reference is the parameter's own storage, so no conversion
+            // applies: an int variable fits ref int, and never ref double or out long.
+            return argumentType is null || IsUnknown(argumentType) || IsUnknown(parameter.Type)
+                || SymbolEqualityComparer.Default.Equals(argumentType, parameter.Type);
+        }
+
+        if (argumentType is null)
+        {
+            return TypelessArgumentFits(model, conversionSource, parameter, memo);
+        }
+
+        return IsUnknown(argumentType) || IsUnknown(parameter.Type) || ConvertsTo(model, conversionSource, parameter);
+    }
+
+    /// <summary>
+    ///     The type an out declaration spells (<c>out long v</c>) and its syntax, which narrow the
+    ///     overloads even when the call's other arguments do not bind: Roslyn's error recovery
+    ///     would admit the declaration to anything. Null for any other argument and for a
+    ///     discard; the type is null for <c>out var</c>, which takes the chosen overload's type.
+    /// </summary>
+    private static (ExpressionSyntax Syntax, ITypeSymbol? Type)? OutDeclarationType(SemanticModel model, ExpressionSyntax expression)
+    {
+        if (expression is not DeclarationExpressionSyntax { Type: var declaredType } declaration
+            || declaration.Designation is DiscardDesignationSyntax)
+        {
+            return null;
+        }
+
+        return (declaredType, declaredType.IsVar ? null : model.GetTypeInfo(declaredType).Type);
+    }
+
+    /// <summary>
+    ///     Whether an argument with no type of its own fits its parameter. A null literal fits a
+    ///     type that can hold null (Roslyn classifies it as converting to anything). A method
+    ///     group, <c>default</c> or a collection expression fits when Roslyn classifies an
+    ///     implicit conversion. A lambda whose body does not bind gets no conversion at all,
+    ///     so its shape decides: it fits a delegate, or an expression tree of one, whose
+    ///     <c>Invoke</c> takes as many parameters as the lambda declares, a parameter whose type
+    ///     is not known yet, and nothing else.
+    /// </summary>
+    private static bool TypelessArgumentFits(SemanticModel model, ExpressionSyntax argument, IParameterSymbol parameter, UnboundCallMemo memo)
+    {
+        if (argument is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression })
+        {
+            return AcceptsNull(parameter.Type);
+        }
+
+        if (ConvertsTo(model, argument, parameter))
+        {
+            return true;
+        }
+
+        return argument is AnonymousFunctionExpressionSyntax lambda && BodyFails(model, lambda, memo)
+            && (parameter.Type.TypeKind is TypeKind.TypeParameter or TypeKind.Error or TypeKind.Dynamic
+                || DelegateTakes(parameter.Type, LambdaArity(lambda)));
+    }
+
+    /// <summary>
+    ///     Whether a lambda's body has a binding error. Such a lambda converts to no delegate at
+    ///     all, so a conversion Roslyn does not classify says nothing about the candidate; a
+    ///     lambda that binds and still converts to nothing (<c>x =&gt; x + 1</c> to an
+    ///     <c>Action&lt;int&gt;</c>) does. Memoized per lambda: every candidate asks.
+    /// </summary>
+    private static bool BodyFails(SemanticModel model, AnonymousFunctionExpressionSyntax lambda, UnboundCallMemo memo)
+    {
+        if (!memo.FailingLambdas.TryGetValue(lambda, out var fails))
+        {
+            fails = model.GetDiagnostics(lambda.Body.Span).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            memo.FailingLambdas[lambda] = fails;
+        }
+
+        return fails;
+    }
+
+    /// <summary>Whether Roslyn classifies an implicit conversion from the argument to the parameter, or to the element of a <c>params</c> array.</summary>
+    private static bool ConvertsTo(SemanticModel model, ExpressionSyntax argument, IParameterSymbol parameter) =>
+        model.ClassifyConversion(argument, parameter.Type).IsImplicit
+        || parameter.IsParams && parameter.Type is IArrayTypeSymbol { ElementType: var element } && !IsUnknown(element)
+            && model.ClassifyConversion(argument, element).IsImplicit;
+
+    /// <summary>The parameters a lambda declares; null for an anonymous method without a parameter list, which fits a delegate of any arity.</summary>
+    private static int? LambdaArity(AnonymousFunctionExpressionSyntax lambda) => lambda switch
+    {
+        SimpleLambdaExpressionSyntax => 1,
+        ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.ParameterList.Parameters.Count,
+        AnonymousMethodExpressionSyntax { ParameterList: { } parameterList } => parameterList.Parameters.Count,
+        _ => null
+    };
+
+    /// <summary>Whether a type is a delegate, or <c>Expression&lt;TDelegate&gt;</c> of one, whose <c>Invoke</c> takes <paramref name="arity" /> parameters (any number when null).</summary>
+    private static bool DelegateTakes(ITypeSymbol type, int? arity)
+    {
+        if (type is INamedTypeSymbol { Name: "Expression", Arity: 1, ContainingNamespace: { Name: "Expressions", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } } expression)
+        {
+            type = expression.TypeArguments[0];
+        }
+
+        return type is INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke }
+            && (arity is null || invoke.Parameters.Length == arity);
     }
 
     /// <summary>Whether a parameter of this type can hold null: a reference type, a pointer, a nullable value type, or a type parameter.</summary>

@@ -282,6 +282,10 @@ public class Lib
     public void R(ref int a, string s) { }
     public int Parse(string value, out int parsed) { parsed = 0; return 0; }
     public int Parse(string value, out long parsed) { parsed = 0; return 0; }
+    public bool T(string s, out double v) { v = 0; return true; }
+    public bool T(string s, out int v) { v = 0; return true; }
+    public void Q(ref double a, string s) { }
+    public void Q(ref int a, string s) { }
 }
 
 public static class Program
@@ -292,6 +296,8 @@ public static class Program
         var n = 0;
         lib.R(ref n, AppJson.Default.Order.Type.Name);
         long stored = lib.Parse(AppJson.Default.Order.Type.Name, out long v);
+        lib.T(AppJson.Default.Order.Type.Name, out int w);
+        lib.Q(ref n, AppJson.Default.Order.Type.Name);
     }
 }
 """;
@@ -309,6 +315,61 @@ public static class Program
         var parse = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Parse(", StringComparison.Ordinal));
         Assert.Equal("Lib.Parse(string, out long)", parse.CalledMethod);
         Assert.Equal("Lib.Parse(string,long):int", parse.TargetId);
+        // A ref or out argument passes by reference, so its type must be the parameter's own:
+        // an int variable fits neither out double nor ref double, which an implicit
+        // conversion would admit.
+        var t = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("T(", StringComparison.Ordinal));
+        Assert.Equal("Lib.T(string,int):bool", t.TargetId);
+        Assert.Equal(AnalysisEvidenceKind.SourceCandidate, t.EvidenceKind);
+        var q = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Q(", StringComparison.Ordinal));
+        Assert.Equal("Lib.Q(int,string):void", q.TargetId);
+        Assert.Equal(AnalysisEvidenceKind.SourceCandidate, q.EvidenceKind);
+    }
+
+    [Fact]
+    public void Methods_LambdaWhoseBodyFails_KeepsTheDelegateCandidatesOfItsArity()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+using System.Linq;
+
+public static class Lib
+{
+    public static void V(Func<int, bool> f) { }
+    public static void V(string s) { }
+    public static void W(Func<int, bool> f) { }
+    public static void W(Func<int, int, bool> f) { }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        Lib.V(x => AppJson.Default.Order.Type.Name == "a");
+        Lib.W(x => AppJson.Default.Order.Type.Name == "a");
+        var rows = new[] { 1 }.Where(x => AppJson.Default.Order.Type.Name == "a").ToList();
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The lambda's body does not bind, so Roslyn classifies no conversion for it at all;
+        // its one parameter still rules out the string and the two-parameter delegate, and
+        // each call keeps exactly one candidate.
+        var v = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("V(", StringComparison.Ordinal));
+        Assert.Equal("Lib.V(System.Func<int, bool>):void", v.TargetId);
+        Assert.Equal(AnalysisEvidenceKind.SourceCandidate, v.EvidenceKind);
+        var w = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("W(", StringComparison.Ordinal));
+        Assert.Equal("Lib.W(System.Func<int, bool>):void", w.TargetId);
+        Assert.Equal(AnalysisEvidenceKind.SourceCandidate, w.EvidenceKind);
+        var where = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Where", StringComparison.Ordinal));
+        Assert.Equal(AnalysisEvidenceKind.SourceCandidate, where.EvidenceKind);
+        Assert.Contains("System.Func<TSource, bool>", where.TargetId, StringComparison.Ordinal);
     }
 
     [Fact]
