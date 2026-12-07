@@ -582,6 +582,40 @@ public static class Gateway
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "NotNull", 6).EvidenceKind);
     }
 
+    // App is an alias plan and App.Shared sits beside it with a name that starts with App's.
+    // App.Shared's build output belongs to App.Shared, not to App's plan: the family takes it
+    // without any other project referencing the file.
+    [Fact]
+    public void Methods_SiblingDirectoryThatSharesThePlansNamePrefix_StaysWithTheFamily()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        WriteProject(fixture.Path, "App", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", """
+extern alias Time;
+namespace App;
+public static class Gateway { public static long Now() => Time::Clock.Instant.Now(1); }
+""");
+        WriteProject(fixture.Path, "App.Shared", string.Empty, []);
+        var output = System.IO.Path.Combine(fixture.Path, "App.Shared", "bin", "Debug", "net11.0");
+        Directory.CreateDirectory(output);
+        global::Dosai.Tests.EmitFixture.Emit(output, "Vend", VendSource, "Vend.cs");
+        Write(System.IO.Path.Combine(fixture.Path, "App.Shared"), "Program.cs", """
+namespace AppShared;
+public static class Gateway
+{
+    public static int Vended() => Vendor.Tool.Run(4);
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App.Shared", "Vendor", 4).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "Now", 3).EvidenceKind);
+    }
+
     [Fact]
     public void Methods_CompileIncludeThroughAProperty_IsNamedOnceInADiagnostic()
     {
