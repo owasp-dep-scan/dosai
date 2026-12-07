@@ -2269,22 +2269,27 @@ public static partial class DataFlowAnalyzer
             }
 
             // `newobj SomeDelegate(this, ldftn target)`: the wrapper is a call to the target
-            // (issue #158), whose argument slots the Invoke site binds.
+            // (issue #158), whose argument slots the Invoke site binds. The bound receiver
+            // rides along: an instance target's `this` is the display class or object the
+            // delegate was built over (the first argument), whose members hold the captured
+            // state the target's reads and writes go through.
             if (functionPointerTargets is not null && argumentOrigins.Count > 0 &&
                 argumentOrigins[^1] is { } pointerOrigin && functionPointerTargets.TryGetValue(pointerOrigin, out var wrapped))
             {
-                state.DelegateTargets[instruction.Offset] = wrapped;
+                var boundReceiverTaint = wrapped.HasThis && argumentTaints.Count > 0 ? argumentTaints[0] : null;
+                var boundReceiverOrigin = wrapped.HasThis && argumentOrigins.Count > 0 ? argumentOrigins[0] : null;
+                state.DelegateTargets[instruction.Offset] = (wrapped, boundReceiverTaint, boundReceiverOrigin);
             }
         }
-        else if (member.HasThis && member.Name == "Invoke" && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var target) &&
-                 target.ParameterCount == member.ParameterCount)
+        else if (member.HasThis && member.Name == "Invoke" && receiverOrigin is { } wrapperOrigin && state.DelegateTargets.TryGetValue(wrapperOrigin, out var bound) &&
+                 bound.Target.ParameterCount == member.ParameterCount)
         {
             // Invoke on a delegate whose target this method built: the arguments are the
-            // target's arguments, and the call site reads what the target returns. The
-            // delegate object itself is not the receiver the target sees.
-            member = target;
-            receiverTaint = null;
-            receiverOrigin = null;
+            // target's arguments, and the call site reads what the target returns. The bound
+            // receiver is the target's `this`; the delegate object itself is not.
+            member = bound.Target;
+            receiverTaint = bound.ReceiverTaint;
+            receiverOrigin = bound.ReceiverOrigin;
         }
 
         // Objects passed to the callee escape: what it may read of them is their stored state.
@@ -5895,8 +5900,10 @@ public static partial class DataFlowAnalyzer
 
         // The method a delegate object wraps: keyed by the `newobj` site of the delegate, whose
         // function-pointer argument a `ldftn` loaded in this method (issue #158). Invoke on the
-        // object is a call to that method; the arguments are its arguments.
-        public Dictionary<int, AssemblyMemberInfo> DelegateTargets { get; private init; } = [];
+        // object is a call to that method; the arguments are its arguments. The bound receiver
+        // rides along: an instance target's `this` is the display class or object the delegate
+        // was built over, whose members hold the captured state.
+        public Dictionary<int, (AssemblyMemberInfo Target, AssemblyTaint? ReceiverTaint, int? ReceiverOrigin)> DelegateTargets { get; private init; } = [];
 
         public void Push(AssemblyTaint? taint) => Push(taint, null);
 
@@ -5933,7 +5940,7 @@ public static partial class DataFlowAnalyzer
                 LocalOrigins = new Dictionary<int, int>(LocalOrigins),
                 ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
                 InstanceFields = new Dictionary<(int Origin, string Field), (AssemblyTaint? Taint, string Key)>(InstanceFields),
-                DelegateTargets = new Dictionary<int, AssemblyMemberInfo>(DelegateTargets)
+                DelegateTargets = new Dictionary<int, (AssemblyMemberInfo Target, AssemblyTaint? ReceiverTaint, int? ReceiverOrigin)>(DelegateTargets)
             };
             foreach (var (key, value) in Fields) clone.Fields[key] = value;
             return clone;
