@@ -1,0 +1,22 @@
+Dosai.Tests/Issue124DataClassifierRecordTests.cs
+  s_2dcc86c95ef181::t_f505bb64a382d1 1-58,61-64,66-67,69,71-73,77,79-106,109,112,114-115
+  s_2dcc86c95ef181::t_ae7389d445f1b6 74-76,78
+  s_2dcc86c95ef181::t_cb2ae47e80b2f2 107-108,110-111,113
+  s_2dcc86c95ef181::t_428e8fe3458477 59-60,65,68,70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e86ee614d26118c3cb7f5aecfad4044f6c13dc76",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
