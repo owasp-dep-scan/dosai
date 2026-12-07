@@ -406,6 +406,11 @@ public class App
         // is not reported as dead code.
         Assert.DoesNotContain(slice.MethodCalls!, call => call.CalledMethod!.Contains("Run", StringComparison.Ordinal));
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId!.Contains("Helper.Run", StringComparison.Ordinal));
+        // The cap's diagnostic counts the candidate site with the missing ones, and does not
+        // call it unresolved.
+        var cap = Assert.Single(slice.Diagnostics!, diagnostic => diagnostic.Contains("past the per-file cap", StringComparison.Ordinal));
+        Assert.Contains("call site(s) that did not bind (a missing target, or candidates Roslyn named)", cap, StringComparison.Ordinal);
+        Assert.DoesNotContain("unresolved call site(s)", cap, StringComparison.Ordinal);
     }
 
     [Fact]

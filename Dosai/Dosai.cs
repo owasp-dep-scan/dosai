@@ -4758,12 +4758,12 @@ public static partial class Dosai
         if (filesAtUnresolvedCallCap > 0 && keptPackageSites > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
+                $"{droppedUnresolvedSites} call site(s) that did not bind (a missing target, or candidates Roslyn named) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); {keptPackageSites} call site(s) past the cap whose namespace qualification resolves to a known package were kept as rows (first purl: {firstKeptPackagePurl}), so package reachability rests on those rows."));
         }
         else if (filesAtUnresolvedCallCap > 0)
         {
             mergedDiagnostics.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{droppedUnresolvedSites} unresolved call site(s) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
+                $"{droppedUnresolvedSites} call site(s) that did not bind (a missing target, or candidates Roslyn named) past the per-file cap of {MaxUnresolvedCallsPerFileSize} were not recorded in {filesAtUnresolvedCallCap} file(s) (first: {string.Join(", ", firstFilesAtUnresolvedCallCap)}); no call site past the cap resolved to a known package, so none was kept and no package reachability rests on the padding."));
         }
 
         // The collectors and the dispatch indexes have served their purpose; dropping the
