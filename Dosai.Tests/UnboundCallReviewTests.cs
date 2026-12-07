@@ -559,18 +559,39 @@ public static class Program
         Assert.Equal("Dynamic:handlers[]", call.TargetId);
     }
 
-    [Fact]
-    public void DataFlows_CandidateSink_HonorsTheReceiverTaint()
+    [Theory]
+    [InlineData("input.Exec(\"x\")", "input.Exec(AppJson.Default.Order.Type.Name)", 0)]
+    [InlineData("input.Store(\"x\")", "input.Store(AppJson.Default.Order.Type.Name)", 1)]
+    [InlineData("new Cmd(input).Run(\"x\")", "new Cmd(input).Run(AppJson.Default.Order.Type.Name)", 1)]
+    public void DataFlows_CandidateSink_TakesTheReceiverTaintAsTheBoundCallDoes(string boundCall, string unboundCall, int slices)
+    {
+        // An instance call's receiver reaches a sink that admits it; an extension call's receiver
+        // is the method's first parameter, which a "this" sink parameter does not name and a
+        // sink parameter of its own name does.
+        Assert.Equal(slices, ReceiverSinkSlices(boundCall));
+        Assert.Equal(slices, ReceiverSinkSlices(unboundCall));
+    }
+
+    private static int ReceiverSinkSlices(string call)
     {
         using var fixture = new TempDir();
         var patternsPath = System.IO.Path.Combine(fixture.Path, "patterns.json");
-        const string program = """
+        var program = $$"""
 using System;
 
 public static class Exten
 {
     public static void Exec(this string value, string other) { }
     public static void Exec(this string value, int other) { }
+    public static void Store(this string value, string other) { }
+    public static void Store(this string value, int other) { }
+}
+
+public class Cmd
+{
+    public Cmd(string text) { }
+    public void Run(string other) { }
+    public void Run(int other) { }
 }
 
 public static class Program
@@ -578,7 +599,7 @@ public static class Program
     public static void Main()
     {
         var input = Console.ReadLine();
-        input.Exec(AppJson.Default.Order.Type.Name);
+        {{call}};
     }
 }
 """;
@@ -586,14 +607,14 @@ public static class Program
         Write(fixture.Path, "Json.cs", JsonContext);
         Write(fixture.Path, "Program.cs", program);
         File.WriteAllText(patternsPath, """
-{ "sinks": [ { "kind": "Method", "match": "Contains", "pattern": "Exten.Exec", "category": "sql", "sinkParameters": ["this"] } ] }
+{ "sinks": [
+  { "kind": "Method", "match": "Contains", "pattern": "Exten.Exec", "category": "sql", "sinkParameters": ["this"] },
+  { "kind": "Method", "match": "Contains", "pattern": "Exten.Store", "category": "sql", "sinkParameters": ["value"] },
+  { "kind": "Method", "match": "Contains", "pattern": "Cmd.Run", "category": "sql", "sinkParameters": ["this"] }
+] }
 """);
 
-        var result = DataFlowAnalyzer.Analyze(fixture.Path, patternsPath);
-
-        // The taint lives on the receiver, and the candidate call's sink takes it: the flow
-        // the bound walker's SinkReceiver arm gives, for a call that did not bind.
-        Assert.Contains(result.Slices, slice => slice.SinkCategory == "sql");
+        return DataFlowAnalyzer.Analyze(fixture.Path, patternsPath).Slices.Count(slice => slice.SinkCategory == "sql");
     }
 
     [Fact]

@@ -4066,6 +4066,10 @@ public static partial class DataFlowAnalyzer
             var parametersByCandidate = call.Narrowed.Select(candidate => UnboundCalls.ParametersFor(candidate, call.Arguments)).ToList();
             var representativeParameters = UnboundCalls.ParametersFor(representative, call.Arguments);
             var sinkCategory = matchedSinkPatterns[0].Category;
+            // An extension call is described as its static method, whose first argument is the
+            // receiver, as the invocation operation of a call that binds describes it.
+            var described = representative.GetConstructedReducedFrom() ?? representative;
+            var argumentOffset = representative.ReducedFrom is null ? 0 : 1;
             for (var index = 0; index < call.Arguments.Count; index++)
             {
                 if (argumentTaints[index] is not { } taint
@@ -4076,37 +4080,41 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var argumentSyntax = call.Arguments[index];
-                var sinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                var sinkNode = graph.AddNode("Sink", described.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
                     isSink: true,
                     matchedPatterns: matchedSinkPatterns,
                     category: sinkCategory,
-                    symbol: DescribeSymbol(representative),
-                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    symbol: DescribeSymbol(described),
+                    typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index}");
-                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index);
+                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index + argumentOffset}");
+                graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index + argumentOffset);
             }
 
-            // The receiver of an unbound instance call can be what carries the taint, as the
-            // bound walker's SinkReceiver arm is: a sink whose patterns admit the receiver and
-            // a receiver the walk already taints give the same flow.
-            if (IsSinkArgument(matchedSinkPatterns, null)
+            // The receiver can carry the taint too. An instance call's receiver reaches a sink
+            // whose patterns admit the receiver; an extension call's receiver is the first
+            // argument of its static method, and reaches a sink that admits that parameter.
+            var receiverParameter = representative.ReducedFrom is null ? null : described.Parameters.FirstOrDefault();
+            var receiverIsSinkArgument = representative.ReducedFrom is null
+                ? IsSinkArgument(matchedSinkPatterns, null)
+                : call.Narrowed.Any(candidate => (candidate.GetConstructedReducedFrom() ?? candidate).Parameters.FirstOrDefault() is { } first && IsSinkArgument(matchedSinkPatterns, first));
+            if (receiverIsSinkArgument
                 && ReceiverSyntax(operation.Syntax) is { } receiverSyntax
                 && operation.ChildOperations.FirstOrDefault(child => child.Syntax == receiverSyntax) is { } receiverOperation
                 && GetTaint(receiverOperation) is { } receiverTaint
                 && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
             {
-                var receiverSinkNode = graph.AddNode("Sink", representative.Name, operation, model, basePath, sourceFilePath, _currentMethod,
+                var receiverSinkNode = graph.AddNode("Sink", described.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
                     isSink: true,
                     matchedPatterns: matchedSinkPatterns,
                     category: sinkCategory,
-                    symbol: DescribeSymbol(representative),
-                    typeName: Normalize(representative.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                    symbol: DescribeSymbol(described),
+                    typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, receiverSinkNode.Id, "SinkReceiver", receiverSyntax, sourceFilePath, "receiver");
-                graph.AddSlice(receiverTaint, receiverSinkNode, matchedSinkPatterns[0], SyntaxText(receiverSyntax), -1);
+                graph.AddEdges(receiverTaint.NodeIds, receiverSinkNode.Id, receiverParameter is null ? "SinkReceiver" : "SinkArgument", receiverSyntax, sourceFilePath, receiverParameter?.Name ?? "receiver");
+                graph.AddSlice(receiverTaint, receiverSinkNode, matchedSinkPatterns[0], SyntaxText(receiverSyntax), receiverParameter is null ? -1 : 0);
             }
 
             return true;
