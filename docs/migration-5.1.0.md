@@ -874,6 +874,10 @@ Two id changes follow from the same report:
 - An assembly whose file name differs from its assembly name, through a rename or a case
   difference, now gives its members; it gave none. A loaded assembly that still yields no
   members adds a `Diagnostics` line naming the file.
+- The IL call graph matches inventory rows to their assembly by the file's full path, so an
+  assembly whose rows it used to miss now gets the `AssemblyIlVirtualCandidate` rows its
+  instantiated types give, like every other analyzed assembly. On the Hangfire tree,
+  `.nuget/NuGet.exe` gains 49,453 such rows, and its direct calls are unchanged.
 
 ## Dependency flows run through the bodies a stub hides (issue #158, behavioral)
 
