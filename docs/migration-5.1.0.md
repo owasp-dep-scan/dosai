@@ -1215,3 +1215,27 @@ and `crypto` reuse them), plus one to `methods`.
 - A minimal-API handler written as a local function (`app.MapPost("/x", Import)`) now has its
   handler named on the entry point: `MethodId` and `MethodName` carry the local function, where
   they were null before and the route's flows fell back to the file's line heuristic.
+
+## Conventional MVC routes are scoped to the app that registers them (issue #173, behavioral)
+
+With two ASP.NET Core MVC apps in one tree, every conventional controller was expanded under
+the route patterns of both apps, and two same-named controllers in different projects merged
+into one controller carrying both class routes. Registrations and controllers are now scoped
+by project:
+
+- A conventional pattern reaches the controllers of the project that registers it and of every
+  project that project references through `ProjectReference`, transitively, never the
+  controllers of a sibling app. A controller or a registration in a file no project owns (a
+  file-based app) keeps the historical unscoped behaviour, so a bare-directory scan is
+  unchanged.
+- Two controllers with the same full name in different projects stay two controllers: their
+  class routes come from their own declarations, and their actions from their own projects'
+  members (inherited actions still apply). They share one service id, the controller's full
+  name, so the service is emitted once and carries the routes of both.
+- One registration made twice by one app maps two endpoints, the way ASP.NET maps them, so the
+  row appears twice; two different patterns that expand to the same verb and path still
+  collapse to one row as before.
+- The assembly-only pass names the assembly behind every conventional registration it reads
+  from IL and expands a controller only under the registrations of its own assembly and of the
+  assemblies that reference it, so two apps' build outputs scanned side by side each keep
+  their own routes.

@@ -189,6 +189,7 @@ internal static class AssemblyEndpointAnalyzer
         var typesByName = new Dictionary<string, (int File, TypeDefinitionHandle Type)>(StringComparer.Ordinal);
         var metadataReaders = readers.Select(peReader => peReader.GetMetadataReader()).ToList();
         var anyArea = false;
+        var fileByAssemblyName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < metadataReaders.Count; index++)
         {
             var reader = metadataReaders[index];
@@ -197,9 +198,15 @@ internal static class AssemblyEndpointAnalyzer
                 continue;
             }
 
-            foreach (var template in ConventionalTemplatesWithDefaults(readers[index]))
+            var assemblyName = reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : Path.GetFileNameWithoutExtension(assemblyPaths[index]);
+            fileByAssemblyName.TryAdd(assemblyName, index);
+
+            // Each registration names the assembly that made it, so a controller is expanded
+            // only under the registrations of its own assembly and of the assemblies that load
+            // it (issue #173); identical registrations of two apps are two registrations.
+            foreach (var template in ConventionalTemplatesWithDefaults(readers[index]).Select(template => template with { SourceFile = index }))
             {
-                if (!templates.Any(existing => existing.SameRegistration(template)))
+                if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
                 {
                     templates.Add(template);
                 }
@@ -217,6 +224,30 @@ internal static class AssemblyEndpointAnalyzer
             }
         }
 
+        var referencedFiles = new Dictionary<int, HashSet<int>>();
+        for (var index = 0; index < metadataReaders.Count; index++)
+        {
+            var reader = metadataReaders[index];
+            if (IsFrameworkAssembly(reader, assemblyPaths[index]))
+            {
+                continue;
+            }
+
+            foreach (var handle in reader.AssemblyReferences)
+            {
+                if (fileByAssemblyName.TryGetValue(reader.GetString(reader.GetAssemblyReference(handle).Name), out var target) && target != index)
+                {
+                    if (!referencedFiles.TryGetValue(index, out var targets))
+                    {
+                        targets = [];
+                        referencedFiles.Add(index, targets);
+                    }
+
+                    targets.Add(target);
+                }
+            }
+        }
+
         return new IlScanContext
         {
             Templates = templates,
@@ -227,7 +258,8 @@ internal static class AssemblyEndpointAnalyzer
             Readers = metadataReaders,
             AssemblyPaths = assemblyPaths,
             RelativePaths = relativePaths,
-            FileNames = fileNames
+            FileNames = fileNames,
+            ReferencedFiles = referencedFiles
         };
     }
 
@@ -382,7 +414,7 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>One conventional template with the defaults its registration fixes (issue #143's M16).</summary>
-    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults)
+    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults, int SourceFile = -1)
     {
         /// <summary>Whether two registrations are one: the same template with the same defaults (two areas often share a pattern).</summary>
         public bool SameRegistration(IlConventionalTemplate other) =>
@@ -546,6 +578,45 @@ internal static class AssemblyEndpointAnalyzer
         public required IReadOnlyList<string> AssemblyPaths { get; init; }
         public required IReadOnlyList<string> RelativePaths { get; init; }
         public required IReadOnlyList<string> FileNames { get; init; }
+
+        /// <summary>Forward reference edges of the scanned set: assembly index → the assemblies it references, by simple name.</summary>
+        public required Dictionary<int, HashSet<int>> ReferencedFiles { get; init; }
+
+        private readonly Dictionary<int, HashSet<int>> reachByFile = new();
+
+        /// <summary>The assemblies one assembly of the set loads, itself included, over the reference edges.</summary>
+        public HashSet<int> ReachOf(int file)
+        {
+            if (reachByFile.TryGetValue(file, out var cached))
+            {
+                return cached;
+            }
+
+            var reach = new HashSet<int> { file };
+            var queue = new Queue<int>(reach);
+            while (queue.Count > 0)
+            {
+                foreach (var target in ReferencedFiles.GetValueOrDefault(queue.Dequeue()) ?? [])
+                {
+                    if (reach.Add(target))
+                    {
+                        queue.Enqueue(target);
+                    }
+                }
+            }
+
+            reachByFile[file] = reach;
+            return reach;
+        }
+
+        /// <summary>
+        ///     The registrations that reach one assembly's controllers: those the assembly made
+        ///     itself and those of every assembly that loads it, never a sibling app's
+        ///     (issue #173). A registration without a source (the no-host fallback) reaches
+        ///     every assembly as before.
+        /// </summary>
+        public List<IlConventionalTemplate> TemplatesFor(int file) =>
+            Templates.Where(template => template.SourceFile < 0 || ReachOf(template.SourceFile).Contains(file)).ToList();
     }
 
     private static string TypeKey(string namespaceName, string name) =>
@@ -1051,7 +1122,7 @@ internal static class AssemblyEndpointAnalyzer
             .FirstOrDefault(routes => routes.Count > 0) ?? [];
         var area = chainAttributes.FirstOrDefault(attribute => attribute.Name == "AreaAttribute")?.FirstString;
         var apiController = chainAttributes.Any(attribute => attribute.Name == "ApiControllerAttribute");
-        var templates = scan.Templates.Count > 0 ? scan.Templates : scan.HostPresent
+        var templates = scan.Templates.Count > 0 ? scan.TemplatesFor(file) : scan.HostPresent
             ? []
             : [new IlConventionalTemplate("{controller}/{action}", [])];
 
