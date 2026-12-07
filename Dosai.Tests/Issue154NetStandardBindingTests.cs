@@ -364,7 +364,7 @@ public static class Items
     [SkippableFact]
     public void Methods_NetStandard21Tree_BindsTheNetStandard21ContractSet()
     {
-        Skip.If(FrameworkReferences.ResolveNetStandard21ReferenceAssemblies([NuGetCache()], []) is null && !Directory.Exists("/usr/local/share/dotnet/packs/NETStandard.Library.Ref"), "NETStandard.Library.Ref is not available");
+        Skip.If(FrameworkReferences.ResolveNetStandard21ReferenceAssemblies([NuGetCache()], FrameworkReferences.PackDirectories()) is null, "NETStandard.Library.Ref is neither in the NuGet cache nor in the .NET packs folder");
         using var fixture = new TempDir();
         Write(fixture.Path, "Async.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup></Project>\n");
         Write(fixture.Path, "Items.cs", AsyncSource);

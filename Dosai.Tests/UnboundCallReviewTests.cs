@@ -173,9 +173,10 @@ public static class Program
     public void Methods_ArgumentFailureIntoABridgedProject_IsKeptAsCandidates()
     {
         using var fixture = new TempDir();
-        var cache = NuGetCache();
-        var standardRef = System.IO.Path.Combine(cache, "netstandard.library.ref", "2.1.0", "ref", "netstandard2.1", "netstandard.dll");
-        Skip.IfNot(File.Exists(standardRef), "the NETStandard.Library.Ref package is not in the NuGet cache");
+        // The netstandard2.1 contract set comes from the NuGet cache or the SDK's packs folder,
+        // as Dosai itself resolves it.
+        Skip.If(FrameworkReferences.ResolveNetStandard21ReferenceAssemblies([NuGetCache()], FrameworkReferences.PackDirectories()) is null,
+            "NETStandard.Library.Ref is neither in the NuGet cache nor in the .NET packs folder");
         Write(System.IO.Path.Combine(fixture.Path, "App"), "App.csproj", """
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>

@@ -233,6 +233,8 @@ public static class NuGetRestoreCache
     ///     restore output in the default place (<c>obj/project.assets.json</c> beside it): then a
     ///     restore would change nothing, and advising one is wrong. A tree without projects, or with
     ///     any project that has none (a legacy project, another output layout), answers false.
+    ///     The answer is cached per root (see <see cref="ResetCache" />): the methods walker asks
+    ///     from every file that holds a call it must classify.
     /// </summary>
     internal static bool IsEveryProjectRestored(string? root)
     {
@@ -241,9 +243,40 @@ public static class NuGetRestoreCache
             return false;
         }
 
+        string key;
         try
         {
-            var canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(Path.GetFullPath(root));
+            key = Path.GetFullPath(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+
+        lock (ResultsLock)
+        {
+            if (RestoredByRoot.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        var restored = ScanEveryProjectRestored(key);
+        lock (ResultsLock)
+        {
+            RestoredByRoot[key] = restored;
+        }
+
+        return restored;
+    }
+
+    private static readonly Dictionary<string, bool> RestoredByRoot = new(StringComparer.Ordinal);
+
+    private static bool ScanEveryProjectRestored(string root)
+    {
+        try
+        {
+            var canonicalRoot = TargetFrameworkDetection.ProjectContextRoot(root);
             var any = false;
             foreach (var pattern in new[] { "*.csproj", "*.vbproj", "*.fsproj" })
             {
@@ -351,6 +384,7 @@ public static class NuGetRestoreCache
             ResultsByRoot.Clear();
             ProjectOffersByRoot.Clear();
             AliasesByRoot.Clear();
+            RestoredByRoot.Clear();
         }
     }
 

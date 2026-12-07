@@ -5557,8 +5557,8 @@ public static partial class Dosai
         ///     and restoring is what gives the call its target.
         /// </summary>
         private bool HasErrorArgument(UnboundCall call) =>
-            NuGetRestoreCache.IsEveryProjectRestored(rootPath)
-            && call.Arguments.Any(argument => model.GetTypeInfo(argument.Expression).Type is { TypeKind: TypeKind.Error });
+            call.Arguments.Any(argument => model.GetTypeInfo(argument.Expression).Type is { TypeKind: TypeKind.Error })
+            && NuGetRestoreCache.IsEveryProjectRestored(rootPath);
 
         private bool IsOverloadFailureIntoBridgedSource(UnboundCall call) =>
             isBridgedTree is not null
