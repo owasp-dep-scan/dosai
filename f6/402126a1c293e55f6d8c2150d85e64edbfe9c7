@@ -1,0 +1,22 @@
+docs/migration-5.1.0.md
+  s_11e3bd56f51733::t_b422501144e703 912-918
+docs/commands.md
+  s_11e3bd56f51733::t_b422501144e703 187-189
+  s_11e3bd56f51733::t_def80fef5a14a9 190-206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f6402126a1c293e55f6d8c2150d85e64edbfe9c7",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
