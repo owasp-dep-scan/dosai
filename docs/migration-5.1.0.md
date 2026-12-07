@@ -1112,8 +1112,9 @@ its output does not change. The visible changes on an aliased tree:
   `packages.config` folder does, instead of reading the version folder as a composite
   name.
 - A file inside an in-tree NuGet package folder (one carrying NuGet's `.nupkg.metadata`
-  marker) is left out of the source compilation only when the project's restore output
-  offers assemblies from the same folder; the folder is found from any layout depth
+  marker) is left out of the source compilation as build output when a
+  `project.assets.json` of the tree names that package folder, as a library or as a
+  downloaded dependency such as a reference pack, and is offered as restore cache instead; the folder is found from any layout depth
   (`runtimes/linux-x64/lib/...`, `analyzers/...`) by walking to the root. An unrestored
   folder's DLL a project references by hint path still binds, and a restored folder's file
   the restore output does not offer still binds from the file.
@@ -1121,10 +1122,13 @@ its output does not change. The visible changes on an aliased tree:
   so the method leaves `DeadCode`. The referenced project is compiled as an assembly of its
   own to carry the alias. That compilation is named after the project, and a
   `InternalsVisibleTo` from another project of the tree keeps granting access to it (a
-  strong-named friend is claimed through the public key read from the build's output, with
-  a diagnostic when the key cannot be read), but every output field still renders the
+  strong-named friend is claimed through the public key the `InternalsVisibleTo` attribute
+  names, with a diagnostic when that key does not parse), but every output field still renders the
   family's shared assembly name, so no row, id or graph node changes spelling. Linked
-  files (`<Compile Include="..\Shared\X.cs">`) join the aliased project's compilation, and
+  files (`<Compile Include="..\Shared\X.cs">`, globs included) join the aliased project's
+  compilation, `Exclude` and `<Compile Remove>` take files out of it, and an item whose path
+  uses an MSBuild property is skipped with one diagnostic per project. A DLL under an aliased
+  project's directory stays with the family when another project references that same path, and
   an aliased project that another project of the family references binds there as a
   compiled assembly, so its members and its own access rules apply.
 - An unresolved row loses an extern alias qualifier (`Time::`, named by an `extern alias`
