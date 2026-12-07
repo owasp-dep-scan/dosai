@@ -2764,8 +2764,23 @@ public static partial class DataFlowAnalyzer
         var exceptionRegions = body.ExceptionRegions.ToList();
         // A delegate this method builds and invokes itself wraps the member its ldftn loaded
         // (issue #158): when the method ldftns exactly one target, Invoke is a call to it, and
-        // the summary carries the target's stores, sinks and returns for every caller.
+        // the summary carries the target's stores, sinks and returns for every caller. The
+        // rewrite binds only where the receiver is the delegate object this method constructed:
+        // each ldftn site is remembered so the newobj that took its pointer can be marked.
         var summaryDelegateTarget = SingleFunctionPointerTarget(instructions, reader);
+        HashSet<int>? pointerSites = null;
+        if (summaryDelegateTarget is not null)
+        {
+            pointerSites = [];
+            foreach (var instruction in instructions)
+            {
+                if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn)
+                {
+                    pointerSites.Add(instruction.Offset);
+                }
+            }
+        }
+
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var argumentTaints = new Dictionary<int, AssemblySummaryTaint?>();
         foreach (var parameterHandle in method.GetParameters())
@@ -2827,28 +2842,48 @@ public static partial class DataFlowAnalyzer
 
             if (TryGetLdargIndex(opCode, instruction.Operand, out var ldargIndex))
             {
-                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null);
+                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null,
+                    state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetStargIndex(opCode, instruction.Operand, out var stargIndex))
             {
-                state.Arguments[stargIndex] = state.Pop();
+                var (storedArgument, storedArgumentOrigin) = state.PopWithOrigin();
+                state.Arguments[stargIndex] = storedArgument;
+                SetOrigin(state.ArgumentOrigins, stargIndex, storedArgumentOrigin);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetLdlocIndex(opCode, instruction.Operand, out var ldlocIndex))
             {
-                state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null);
+                state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null,
+                    state.LocalOrigins.TryGetValue(ldlocIndex, out var localOrigin) ? localOrigin : null);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
 
             if (TryGetStlocIndex(opCode, instruction.Operand, out var stlocIndex))
             {
-                state.Locals[stlocIndex] = state.Pop();
+                var (storedLocal, storedLocalOrigin) = state.PopWithOrigin();
+                SetOrigin(state.LocalOrigins, stlocIndex, storedLocalOrigin);
+                state.Locals[stlocIndex] = storedLocal;
+                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                continue;
+            }
+
+            if (opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn)
+            {
+                // The pointer carries its load site as the origin, so the delegate constructor
+                // that takes it can be marked as this method's own construction.
+                if (opCode == OpCodes.Ldvirtftn)
+                {
+                    _ = state.Pop();
+                }
+
+                state.Push(null, instruction.Offset);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -2921,7 +2956,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, summaryDelegateTarget);
+                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, summaryDelegateTarget, pointerSites);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -2989,7 +3024,7 @@ public static partial class DataFlowAnalyzer
         return summary;
     }
 
-    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, AssemblyMemberInfo? summaryDelegateTarget = null)
+    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, AssemblyMemberInfo? summaryDelegateTarget = null, HashSet<int>? pointerSites = null)
     {
         if (instruction.Operand is not int token || ResolveMember(reader, token) is not { } member)
         {
@@ -2997,38 +3032,64 @@ public static partial class DataFlowAnalyzer
             return;
         }
 
-        // Invoke on the delegate this method built over its one ldftn target is a call to that
-        // target. A delegate that derives from a parameter is a caller's callback, not the
-        // target, so it keeps the plain Invoke. The delegate object is popped as the Invoke's
-        // receiver either way; the target never sees it as its own receiver.
-        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
-                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
-                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
-                                 state.Stack.Count > member.ParameterCount &&
-                                 !(state.Stack[^(member.ParameterCount + 1)]?.ParameterIndexes.Exists(index => index >= 0) ?? false);
         var argumentTaints = new List<AssemblySummaryTaint?>();
-        for (var i = 0; i < member.ParameterCount; i++) argumentTaints.Add(state.Pop());
-        argumentTaints.Reverse();
-        AssemblySummaryTaint? receiverTaint;
-        if (invokesOwnDelegate)
+        var argumentOrigins = new List<int?>();
+        for (var i = 0; i < member.ParameterCount; i++)
         {
-            _ = state.Pop();
+            var (argument, argumentOrigin) = state.PopWithOrigin();
+            argumentTaints.Add(argument);
+            argumentOrigins.Add(argumentOrigin);
+        }
+        argumentTaints.Reverse();
+        argumentOrigins.Reverse();
+        AssemblySummaryTaint? receiverTaint;
+        int? receiverOrigin;
+        if (opCode == OpCodes.Newobj)
+        {
+            // A constructed object is a new identity: its construction site is the origin.
+            receiverOrigin = instruction.Offset;
+            // A delegate construction over this method's own ldftn marks its site, so an
+            // Invoke on the object is a call to the target. The constructed type must be a
+            // delegate: the site alone would stand for any constructor whose last argument a
+            // function pointer fed.
+            if (pointerSites is not null && summaryDelegateTarget is not null && argumentOrigins.Count > 0 &&
+                argumentOrigins[^1] is { } pointerOrigin && pointerSites.Contains(pointerOrigin) && IsDelegateConstructor(reader, token))
+            {
+                state.DelegateCtorSites.Add(instruction.Offset);
+            }
+
             receiverTaint = null;
-            member = summaryDelegateTarget!;
         }
         else
         {
-            receiverTaint = member.HasThis && opCode != OpCodes.Newobj ? state.Pop() : null;
+            (receiverTaint, receiverOrigin) = member.HasThis ? state.PopWithOrigin() : (null, null);
+        }
+
+        // Invoke on the delegate this method constructed over its one ldftn target is a call
+        // to that target: the receiver must be an object a delegate construction in this
+        // method built. A delegate read from a field, or one derived from a parameter, is a
+        // caller's callback, not the target, so it keeps the plain Invoke. The delegate
+        // object is dropped as the receiver either way; the target never sees it as its own.
+        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
+                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
+                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
+                                 receiverOrigin is { } site && state.DelegateCtorSites.Contains(site);
+        if (invokesOwnDelegate)
+        {
+            member = summaryDelegateTarget!;
+            receiverTaint = null;
+            receiverOrigin = null;
         }
         AssemblySummaryTaint? TaintAt(int index) => index == ReceiverIndex ? receiverTaint : index >= 0 && index < argumentTaints.Count ? argumentTaints[index] : null;
 
         // A helper that returns a source: the caller's value is the source.
         var sourcePatterns = context.MatchSource(member).Concat(context.MatchPropertySource(reader, token, member)).Distinct().ToList();
+        var resultOrigin = opCode == OpCodes.Newobj ? receiverOrigin : null;
         if (sourcePatterns.Count > 0)
         {
             if (!member.ReturnsVoid || opCode == OpCodes.Newobj)
             {
-                state.Push(new AssemblySummaryTaint([], Sources: sourcePatterns));
+                state.Push(new AssemblySummaryTaint([], Sources: sourcePatterns), resultOrigin);
             }
 
             return;
@@ -3088,19 +3149,67 @@ public static partial class DataFlowAnalyzer
             var returnTaints = calleeSummary.ReturnParameterIndexes.Select(TaintAt).OfType<AssemblySummaryTaint>().ToList();
             if (calleeSummary.ReturnFields.Count > 0) returnTaints.Add(new AssemblySummaryTaint([], [.. calleeSummary.ReturnFields]));
             if (calleeSummary.ReturnSources.Count > 0) returnTaints.Add(new AssemblySummaryTaint([], Sources: [.. calleeSummary.ReturnSources]));
-            state.Push(CombineSummaryTaints(returnTaints));
+            state.Push(CombineSummaryTaints(returnTaints), resultOrigin);
             return;
         }
 
         if (member.ReturnType == "bool")
         {
             // A decision about the value, not the value.
-            state.Push(null);
+            state.Push(null, resultOrigin);
             return;
         }
 
         var passthroughPatterns = context.MatchPassthrough(member).ToList();
-        state.Push(passthroughPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal) ? combined : null);
+        state.Push(passthroughPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal) ? combined : null, resultOrigin);
+    }
+
+    /// <summary>
+    ///     Whether the constructed type is a delegate: every delegate type's constructor takes
+    ///     (object, native int) and the runtime refuses any other shape, so the constructor's
+    ///     own signature says delegate or not without opening the referenced assemblies.
+    /// </summary>
+    private static bool IsDelegateConstructor(MetadataReader reader, int token)
+    {
+        try
+        {
+            var handle = MetadataTokens.EntityHandle(token);
+            var signature = handle.Kind switch
+            {
+                HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)handle).Signature,
+                HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)handle).Signature,
+                _ => default
+            };
+            if (signature.IsNil)
+            {
+                return false;
+            }
+
+            var blob = reader.GetBlobReader(signature);
+            if (blob.RemainingBytes == 0)
+            {
+                return false;
+            }
+
+            var header = blob.ReadByte();
+            if ((header & 0x10) != 0 && blob.RemainingBytes > 0)
+            {
+                _ = blob.ReadCompressedInteger(); // generic parameter count
+            }
+
+            var parameterCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
+            if (parameterCount != 2 || blob.RemainingBytes < 3)
+            {
+                return false;
+            }
+
+            _ = blob.ReadCompressedInteger(); // return type: void
+            return blob.ReadByte() == 0x1c && blob.ReadByte() == 0x18; // (object, native int)
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A sanitizer that neutralizes every sink: no taint kinds removed and no sink categories named.</summary>
@@ -5745,15 +5854,51 @@ public static partial class DataFlowAnalyzer
         public List<AssemblySummaryTaint?> Stack { get; } = stack;
         public Dictionary<int, AssemblySummaryTaint?> Locals { get; } = locals;
         public Dictionary<int, AssemblySummaryTaint?> Arguments { get; } = arguments;
-        public void Push(AssemblySummaryTaint? taint) => Stack.Add(taint);
-        public AssemblySummaryTaint? Pop()
+
+        // The instruction that produced each stack value (the IL offset of its load, call or
+        // construction), and the same for locals and arguments: an Invoke is only rewritten to
+        // the method's own ldftn target when its receiver is the delegate object a newobj in
+        // this method built (review of the 2026-12 IL work).
+        public List<int?> Origins { get; private init; } = [.. stack.Select(_ => (int?)null)];
+        public Dictionary<int, int> LocalOrigins { get; private init; } = [];
+        public Dictionary<int, int> ArgumentOrigins { get; private init; } = [];
+
+        // The delegate-construction sites (newobj offsets) this path reached: each took this
+        // method's ldftn pointer as its last argument.
+        public HashSet<int> DelegateCtorSites { get; private init; } = [];
+
+        public void Push(AssemblySummaryTaint? taint) => Push(taint, null);
+
+        public void Push(AssemblySummaryTaint? taint, int? origin)
         {
-            if (Stack.Count == 0) return null;
+            Stack.Add(taint);
+            Origins.Add(origin);
+        }
+
+        public AssemblySummaryTaint? Pop() => PopWithOrigin().Taint;
+
+        public (AssemblySummaryTaint? Taint, int? Origin) PopWithOrigin()
+        {
+            if (Stack.Count == 0) return (null, null);
             var value = Stack[^1];
             Stack.RemoveAt(Stack.Count - 1);
-            return value;
+            int? origin = null;
+            if (Origins.Count > 0)
+            {
+                origin = Origins[^1];
+                Origins.RemoveAt(Origins.Count - 1);
+            }
+
+            return (value, origin);
         }
-        public AssemblySummaryState Clone() => new([.. Stack], new Dictionary<int, AssemblySummaryTaint?>(Locals), new Dictionary<int, AssemblySummaryTaint?>(Arguments));
+
+        public AssemblySummaryState Clone() => new([.. Stack], new Dictionary<int, AssemblySummaryTaint?>(Locals), new Dictionary<int, AssemblySummaryTaint?>(Arguments))
+        {
+            Origins = [.. Origins],
+            LocalOrigins = new Dictionary<int, int>(LocalOrigins),
+            ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
+            DelegateCtorSites = [.. DelegateCtorSites]
+        };
 
         /// <summary>Points every copy of <paramref name="value" /> (by reference: one array object) at <paramref name="replacement" />.</summary>
         public void Replace(AssemblySummaryTaint value, AssemblySummaryTaint replacement)
@@ -5765,7 +5910,11 @@ public static partial class DataFlowAnalyzer
             foreach (var slot in Locals.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Locals[slot] = replacement;
             foreach (var slot in Arguments.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Arguments[slot] = replacement;
         }
-        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}"));
+
+        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) +
+            // Two paths whose delegate-construction sites differ must not share a state: the
+            // Invoke rewrite reads the set, so a collapsed pair would answer by visit order.
+            (DelegateCtorSites.Count > 0 ? ";D=" + string.Join(',', DelegateCtorSites.Order()) : string.Empty);
     }
 
     /// <summary>
