@@ -12,12 +12,13 @@ using Xunit;
 namespace Dosai.Tests;
 
 /// <summary>
-///     The post-merge review of the routing, binding and IL pull request: four defects in the
-///     IL data-flow pass, each against a fixture built at test time and, where the defect needs
-///     one, a byte edit over the emitted assembly (the review's patch programs did the same to
-///     the compiled DLLs). The report must survive damaged metadata: an <c>ldftn</c> whose
-///     token resolves to no member and a TypeRef whose ResolutionScope names the row itself
-///     are both shapes the runtime itself refuses, and neither may take the scan down.
+///     The post-merge review of the routing, binding and IL pull request: the defects the
+///     review and the reporter found in the IL data-flow pass, each against a fixture built at
+///     test time and, where the defect needs one, a byte edit over the emitted assembly (the
+///     review's patch programs did the same to the compiled DLLs). The report must survive
+///     damaged metadata: an <c>ldftn</c> whose token resolves to no member and a TypeRef whose
+///     ResolutionScope names the row itself are both shapes the runtime itself refuses, and
+///     neither may take the scan down.
 /// </summary>
 public sealed class AssemblyDataFlowReviewTests
 {
