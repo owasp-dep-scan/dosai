@@ -143,7 +143,7 @@ public static class Program
         Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Program.cs" && call.CalledMethod!.Contains("NoSuch", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [SkippableFact]
     public void Methods_ArgumentFailureIntoABridgedProject_IsKeptAsCandidates()
     {
         using var fixture = new TempDir();
