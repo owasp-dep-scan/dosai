@@ -162,7 +162,7 @@ public class OrdersController
 
         var service = Assert.Single(slice.Services ?? [], candidate => candidate.Framework == "aspnetcore-mvc" && candidate.Name == "Orders");
         var operation = Assert.Single(service.Operations);
-        Assert.Equal("/Orders/Index/{id?}", operation.Path);
+        Assert.Equal("/Orders/Index/{id}", operation.Path);
         Assert.Contains($"ep:{operation.Id}", service.EntryPointIds);
         Assert.Contains(slice.EntryPoints ?? [], entryPoint => entryPoint.Id == $"ep:{operation.Id}");
     }

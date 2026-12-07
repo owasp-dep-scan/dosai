@@ -56,15 +56,26 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     }
 
                     var parts = new CandidateParts(typeDeclaration, tree.FilePath, rawUrls, confidence);
-                    if (!candidates.TryAdd(symbol, parts) &&
-                        string.CompareOrdinal(tree.FilePath, candidates[symbol].FilePath) < 0)
+                    if (!candidates.TryAdd(symbol, parts))
                     {
-                        candidates[symbol] = parts;
+                        // The parts of one partial controller share one candidate: the raw URLs
+                        // of every part merge in tree order, and the earliest part carries the
+                        // location (issue #142).
+                        var existing = candidates[symbol];
+                        foreach (var url in rawUrls)
+                        {
+                            ProviderHelpers.AddDistinct(existing.RawUrls, url);
+                        }
+
+                        if (string.CompareOrdinal(tree.FilePath, existing.FilePath) < 0)
+                        {
+                            candidates[symbol] = existing with { Syntax = typeDeclaration, FilePath = tree.FilePath, Confidence = confidence };
+                        }
                     }
                 }
             }
 
-            foreach (var invocation in ctx.InvocationsNamed(tree, static name => name is "MapControllerRoute" or "MapRoute" or "MapDefaultControllerRoute"))
+            foreach (var invocation in ctx.InvocationsNamed(tree, static name => name is "MapControllerRoute" or "MapRoute" or "MapDefaultControllerRoute" or "MapAreaControllerRoute"))
             {
                 var name = ProviderHelpers.InvocationName(invocation);
                 if (name.Equals("MapControllerRoute", StringComparison.Ordinal) || name.Equals("MapRoute", StringComparison.Ordinal))
@@ -77,6 +88,24 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                         // A literal pattern implies at least one argument, so the name argument exists.
                         var defaults = arguments.Count > 2 ? DefaultsOf(arguments[2].Expression, model) : null;
                         conventionalPatterns.Add(new ConventionalPattern(arguments[0].Expression.ToString(), patternLiteral.Token.ValueText, defaults));
+                    }
+                }
+                else if (name.Equals("MapAreaControllerRoute", StringComparison.Ordinal))
+                {
+                    // MapAreaControllerRoute(name, areaName, pattern[, defaults]): the area name
+                    // becomes a default that also constrains the match, so only the controllers
+                    // of that area expand under the pattern.
+                    var arguments = invocation.ArgumentList.Arguments;
+                    if (arguments.Count > 2 && arguments[2].Expression is LiteralExpressionSyntax areaPatternLiteral)
+                    {
+                        var defaults = arguments.Count > 3 ? DefaultsOf(arguments[3].Expression, model) : null;
+                        var withArea = defaults is null
+                            ? []
+                            : new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
+                        withArea["area"] = arguments[1].Expression is LiteralExpressionSyntax areaNameLiteral
+                            ? areaNameLiteral.Token.ValueText
+                            : arguments[1].Expression.ToString();
+                        conventionalPatterns.Add(new ConventionalPattern(arguments[0].Expression.ToString(), areaPatternLiteral.Token.ValueText, withArea));
                     }
                 }
                 else if (name.Equals("MapDefaultControllerRoute", StringComparison.Ordinal))
@@ -342,10 +371,12 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         var ownAttributes = symbol.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).ToList();
 
         // The nearest type of the chain that declares routes gives the class route, at any
-        // depth (issue #142's matrix); [controller] still names the derived controller.
+        // depth (issue #142's matrix); [controller] still names the derived controller. An
+        // empty template is a route to the root, not no route, so it is kept verbatim and
+        // only an attribute with no template argument is skipped.
         var classRoutes = chain
             .Select(type => type.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(attribute => attribute.Name.Equals("Route", StringComparison.OrdinalIgnoreCase))
-                .Select(attribute => attribute.FirstPositional).OfType<string>().ToList())
+                .Select(attribute => attribute.Positional.FirstOrDefault()).OfType<string>().ToList())
             .FirstOrDefault(routes => routes.Count > 0) ?? [];
 
         // Only [Area] (own or inherited) confers an area: a namespace shaped
@@ -408,11 +439,12 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     /// <summary>
     ///     Every action the controller exposes: the members of the type and of every base up to
     ///     ControllerBase, Controller or object, an override replacing its base and both members
-    ///     of a `new` pair staying (issue #142's M1). Routing attributes come from the nearest
-    ///     method of the override chain that declares any; [NonAction], [ActionName],
-    ///     [Authorize] and [AllowAnonymous] are inherited from the chain like ASP.NET reads
-    ///     them. The table is memoized per controller symbol for the provider run (issue #142's
-    ///     M20): a flat equivalent of a deep chain re-reads the same bases once per controller.
+    ///     of a `new` pair staying (issue #142's M1). Routing attributes come from the action
+    ///     itself or from the root of its override chain, never from a middle override;
+    ///     [NonAction], [ActionName], [Authorize] and [AllowAnonymous] are inherited from the
+    ///     chain like ASP.NET reads them. The table is memoized per controller symbol for the
+    ///     provider run (issue #142's M20): a flat equivalent of a deep chain re-reads the same
+    ///     bases once per controller.
     /// </summary>
     private List<ActionModel> ActionsOf(FrameworkContext ctx, INamedTypeSymbol controller)
     {
@@ -508,11 +540,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             return null;
         }
 
-        // The routing attributes of the nearest method in the override chain that declares any:
-        // an override's own routes replace the base's, an override without any inherits them.
-        var routingAttributes = chain
-            .Select(member => member.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList())
-            .FirstOrDefault(routes => routes.Count > 0) ?? [];
+        // ASP.NET reads route attributes from the action itself or from the root of its
+        // override chain (GetBaseDefinition), never from a middle override: an override's own
+        // routes replace the base-most declaration's, and an override without any inherits
+        // the base-most declaration's.
+        var ownRoutingAttributes = chain[0].GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList();
+        var routingAttributes = ownRoutingAttributes.Count > 0
+            ? ownRoutingAttributes
+            : chain[^1].GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(IsRoutingAttribute).ToList();
 
         var actionName = chainAttributes.Where(attribute => attribute.Name.Equals("ActionName", StringComparison.OrdinalIgnoreCase))
             .Select(attribute => attribute.FirstPositional).OfType<string>().FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
@@ -842,7 +877,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             {
                 foreach (var verb in verbs)
                 {
-                    EmitEndpoint(ctx, results, controller, action, service, verb, prefix, template, "Attribute", run: run);
+                    EmitEndpoint(ctx, results, controller, action, service, verb, prefix, template, "Attribute", run);
                 }
             }
         }
@@ -869,7 +904,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         {
             foreach (var verb in templateless)
             {
-                EmitEndpoint(ctx, results, controller, action, service, verb, prefix, string.Empty, "Attribute", run: run);
+                EmitEndpoint(ctx, results, controller, action, service, verb, prefix, string.Empty, "Attribute", run);
             }
         }
     }
@@ -904,7 +939,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             // A controller with an [Area] carries the area as a required route value, so it
             // satisfies no pattern without an {area} parameter (issue #143's M16: the fixture's
             // ground truth lists no /Reports/... endpoint from the area-less default route).
-            if (controller.Area is not null && !RouteTemplateResolver.HasParameter(pattern.Pattern, "area"))
+            // A pattern whose registration fixes the area (MapAreaControllerRoute) is that
+            // exception: it serves exactly the controllers of its own area.
+            var areaDefault = pattern.Defaults is { } patternDefaults && patternDefaults.TryGetValue("area", out var fixedArea) ? fixedArea : null;
+            if (controller.Area is not null && !RouteTemplateResolver.HasParameter(pattern.Pattern, "area") &&
+                (areaDefault is null || !controller.Area.Equals(areaDefault, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
@@ -962,7 +1001,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 }
 
                 run.ConventionalEmitted++;
-                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", resolved, pattern.Pattern, run);
+                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", run, resolved, pattern.Pattern);
             }
         }
     }
@@ -983,9 +1022,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         string? classRoute,
         string? actionTemplate,
         string routingKind,
+        RunState run,
         ResolvedRouteTemplate? conventional = null,
-        string? conventionalPattern = null,
-        RunState? run = null)
+        string? conventionalPattern = null)
     {
         var tokens = new RouteTokenValues
         {
@@ -997,7 +1036,10 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         string verbatim;
         if (conventional is not null)
         {
-            resolved = conventional;
+            // One path form for both routing kinds: the expansion's template re-resolves
+            // through the shared parser, so a conventional path carries bare parameter names
+            // like an attribute path does while RouteParameters keeps the constraints.
+            resolved = RouteTemplateResolver.Resolve(conventional.NormalizedTemplate);
             verbatim = conventionalPattern ?? string.Empty;
         }
         else
@@ -1032,6 +1074,15 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         {
             var declaredVersion = apiVersion ?? (apiVersions.Count == 1 ? apiVersions[0] : null);
             var operationId = FrameworkIds.Operation(service.Id, httpMethod, expanded.Path, action.ActionName);
+            // Overloaded conventional actions expand to one path and one id, and one row per
+            // id: the first emission wins (the 5.0 emittedIds rule, which applied to the
+            // conventional pass). Attribute emissions keep every selector row, the way ASP.NET
+            // keeps one endpoint per selector.
+            if (conventional is not null && !run.ConventionalOperationIds.Add(operationId))
+            {
+                continue;
+            }
+
             var endpointConfidence = expanded.Path is null ? "low" : conventional is not null ? ConfidenceTiers.Syntactic : controller.Confidence;
             var file = action.Location.FilePath is { Length: > 0 } path ? path : controller.FilePath;
 
@@ -1141,7 +1192,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             foreach (var policy in endpoint.AuthorizationPolicies) ProviderHelpers.AddDistinct(service.AuthorizationPolicies, policy);
             foreach (var role in endpoint.Roles) ProviderHelpers.AddDistinct(service.Roles, role);
 
-            var state = (run ?? throw new InvalidOperationException("EmitEndpoint needs its run state")).Services[service.Id];
+            var state = run.Services[service.Id];
             state.MethodIds.Add(methodId);
             service.MethodIds.Add(methodId);
             state.Count++;
@@ -1419,6 +1470,10 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     private sealed class RunState
     {
         public Dictionary<string, ServiceEmissionState> Services { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Every conventional operation id emitted this run: the set that keeps overloaded conventional actions on one row.</summary>
+        public HashSet<string> ConventionalOperationIds { get; } = new(StringComparer.Ordinal);
+
         public int ConventionalEmitted { get; set; }
         public bool ConventionalCapReported { get; set; }
     }

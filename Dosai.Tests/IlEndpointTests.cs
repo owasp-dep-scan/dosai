@@ -224,8 +224,8 @@ namespace Microsoft.AspNetCore.Builder
         ApiEndpoint Endpoint(string path, string verb) => Assert.Single(endpoints, endpoint => endpoint.Path == path && endpoint.HttpMethod == verb);
 
         // The registered conventional template, expanded per controller and action.
-        Assert.Equal("Index", Endpoint("/Home/Index/{id?}", "ANY").MethodName);
-        Assert.Equal("Conventional", Endpoint("/Home/Save/{id?}", "POST").RoutingKind);
+        Assert.Equal("Index", Endpoint("/Home/Index/{id}", "ANY").MethodName);
+        Assert.Equal("Conventional", Endpoint("/Home/Save/{id}", "POST").RoutingKind);
         Assert.Equal("Save", Endpoint("/legacy/Home/Save", "POST").MethodName);
         Assert.DoesNotContain(endpoints, endpoint => endpoint.Path == "/");
 

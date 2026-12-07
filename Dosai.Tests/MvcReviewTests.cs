@@ -217,7 +217,7 @@ public static class Program
         Assert.Equal("/", endpoint.Path);
         Assert.Equal("ANY", endpoint.HttpMethod);
         Assert.Equal("Attribute", endpoint.RoutingKind);
-        Assert.Equal("op:svc:aspnetcore-mvc:<global namespace>/Home#ANY:/", endpoint.OperationId);
+        Assert.Equal("op:svc:aspnetcore-mvc:<global namespace>/Home#Index:/", endpoint.OperationId);
     }
 
     // C2: overloaded conventional actions expand to one path, so one id; every id in the
@@ -409,13 +409,12 @@ namespace Microsoft.AspNetCore.Mvc
     public void PartialController_MergesRawUrlsOfAllParts()
     {
         using var tempDirectory = new TempDir();
-        File.WriteAllText(System.IO.Path.Combine(tempDirectory.Path, "Parts1.cs"), """
-// Reported by the rewrite review: the raw URLs of the second part were dropped.
+        File.WriteAllText(System.IO.Path.Combine(tempDirectory.Path, "Controllers.cs"), Stubs + """
 // webhook target: https://hooks.example.com/alpha
-[Microsoft.AspNetCore.Mvc.Route("parts")]
-public partial class PartsController : Microsoft.AspNetCore.Mvc.ControllerBase
+[Route("parts")]
+public partial class PartsController : ControllerBase
 {
-    [Microsoft.AspNetCore.Mvc.HttpGet]
+    [HttpGet]
     public string A() => "a";
 }
 """);
@@ -449,18 +448,21 @@ public static class Program
 {
     public static void Map(dynamic app)
     {
-        app.MapControllerRoute("optional", "p1/{controller=Products}/{action=Paged}/{page:int?}");
-        app.MapControllerRoute("required", "p2/{controller=Products}/{action=Detail}/{id:int}");
+        app.MapControllerRoute("main", "{controller}/{action}/{id:int?}");
+        app.MapControllerRoute("detail", "detail/{controller}/{id:int}", new { action = "Detail" });
     }
 }
 """);
 
         var endpoints = MvcEndpoints(slice);
-        Assert.Equal("/p1/Products/Paged/{page}", Assert.Single(endpoints, endpoint => endpoint.MethodName == "Paged").Path);
-        Assert.Equal("/p2/Products/Detail/{id}", Assert.Single(endpoints, endpoint => endpoint.MethodName == "Detail").Path);
-        // The parameter metadata keeps the constraint; only the path drops the marker.
-        var page = Assert.Single(endpoints, endpoint => endpoint.MethodName == "Paged").RouteParameters;
-        Assert.Contains(page, parameter => parameter.Name == "page" && parameter.Constraints.Contains("int"));
+        var paged = Assert.Single(endpoints, endpoint => endpoint.MethodName == "Paged");
+        Assert.Equal("/Products/Paged/{id}", paged.Path);
+        // The parameter metadata keeps the constraint; only the path drops the markers.
+        Assert.Contains(paged.RouteParameters, parameter => parameter.Name == "id" && parameter.Constraints.Contains("int") && parameter.Optional);
+        var detail = endpoints.Where(endpoint => endpoint.MethodName == "Detail").ToList();
+        Assert.Equal(2, detail.Count);
+        Assert.Equal(["/Products/Detail/{id}", "/detail/Products/{id}"], detail.Select(endpoint => endpoint.Path).Order(StringComparer.Ordinal).ToList());
+        Assert.All(detail, endpoint => Assert.Contains(endpoint.RouteParameters, parameter => parameter.Name == "id" && parameter.Constraints.Contains("int")));
     }
 
     [Fact]
