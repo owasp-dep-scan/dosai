@@ -530,6 +530,53 @@ public sealed class AssemblyDataFlowReviewTests
         }
     }
 
+    /// <summary>
+    ///     A lookup with no declaring assembly falls back to the bare symbol. When two assemblies
+    ///     hold a summary of the same symbol, the bare key cannot tell them apart and answers
+    ///     nothing, in either insertion order; the scoped lookup still finds each one.
+    /// </summary>
+    [Fact]
+    public void SummaryLookup_SymbolInTwoAssemblies_IsAmbiguousWithoutScope()
+    {
+        const string symbol = "<>c.<Run>b__0_0(string):string";
+        foreach (var order in new[] { new[] { "A", "B" }, new[] { "B", "A" } })
+        {
+            var lookup = SummaryLookupProbe.Create();
+            foreach (var assembly in order)
+            {
+                lookup.Set($"{assembly}\u001f{symbol}", SummaryLookupProbe.Summary(symbol));
+            }
+
+            Assert.False(lookup.TryGetScoped(null, symbol));
+            Assert.True(lookup.TryGetScoped("A", symbol));
+            Assert.True(lookup.TryGetScoped("B", symbol));
+        }
+
+        var single = SummaryLookupProbe.Create();
+        single.Set($"A\u001f{symbol}", SummaryLookupProbe.Summary(symbol));
+        Assert.True(single.TryGetScoped(null, symbol));
+    }
+
+    /// <summary>Reaches the IL pass's private summary lookup, which no public entry point lets a test fill directly.</summary>
+    private sealed class SummaryLookupProbe(object lookup)
+    {
+        private static readonly Type LookupType = typeof(DataFlowAnalyzer).GetNestedType("AssemblySummaryLookup", System.Reflection.BindingFlags.NonPublic)!;
+        private static readonly Type SummaryType = typeof(DataFlowAnalyzer).GetNestedType("AssemblyMethodSummary", System.Reflection.BindingFlags.NonPublic)!;
+
+        public static SummaryLookupProbe Create()
+        {
+            var dictionary = Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(typeof(string), SummaryType), StringComparer.Ordinal)!;
+            return new SummaryLookupProbe(Activator.CreateInstance(LookupType, dictionary)!);
+        }
+
+        public static object Summary(string method) => Activator.CreateInstance(SummaryType, method)!;
+
+        public void Set(string key, object summary) => LookupType.GetMethod("Set")!.Invoke(lookup, [key, summary]);
+
+        public bool TryGetScoped(string? assembly, string symbol) =>
+            (bool)LookupType.GetMethod("TryGetScoped")!.Invoke(lookup, [assembly, symbol, false, null])!;
+    }
+
     /// <summary>The sink call sites a report reaches through a callee summary: (call symbol, summarized callee).</summary>
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices

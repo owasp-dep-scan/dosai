@@ -5696,9 +5696,10 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
 
-        // Keys a second distinct symbol claimed: they answer nothing. First-entry-wins made
-        // the answer depend on which assembly settled first, and two claims of one open key
-        // say the key cannot tell the candidates apart.
+        // Keys a second summary claimed: they answer nothing. Two claims of one key, whether
+        // two symbols opening to one key or one symbol in two assemblies, say the key cannot
+        // tell the candidates apart, and answering with either would depend on which assembly
+        // settled first.
         private readonly HashSet<string> _ambiguous = new(StringComparer.Ordinal);
 
         // The type forwarders of the analyzed assemblies: forwarding assembly, then the
@@ -5733,9 +5734,10 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>
-        ///     Claims one key for a summary. A second distinct symbol claiming the same key makes
-        ///     it ambiguous and it answers nothing: first-entry-wins made the answer depend on
-        ///     which assembly settled first.
+        ///     Claims one key for a summary. A second summary claiming the same key (another
+        ///     symbol, or the same symbol under another assembly) makes it ambiguous, and it
+        ///     answers nothing. A summary is indexed once, when its assembly-scoped key is first
+        ///     stored, so the same object never claims a key twice.
         /// </summary>
         private void AddIndex(Dictionary<string, AssemblyMethodSummary> index, string key, AssemblyMethodSummary summary)
         {
@@ -5746,7 +5748,7 @@ public static partial class DataFlowAnalyzer
 
             if (index.TryGetValue(key, out var existing))
             {
-                if (!string.Equals(existing.Method, summary.Method, StringComparison.Ordinal))
+                if (!ReferenceEquals(existing, summary))
                 {
                     _ambiguous.Add(key);
                     index.Remove(key);
