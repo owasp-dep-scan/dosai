@@ -1,0 +1,19 @@
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_11e3bd56f51733::t_90ca918c96e286 537-544
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "632631d06a223649dcc0f271426c67abb489b06b",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
