@@ -1,0 +1,21 @@
+Dosai.Tests/Issue140MinimalApiRouteAttributionTests.cs
+  s_2dcc86c95ef181::t_ae2db4a9e6ddd0 1-77,79-91,94-105,107-143,145-167,169-188,190-242,244-245,249-251,258,261-302,305-310,312-367,378,380-431
+  s_2dcc86c95ef181::t_1164900b4c7156 78,92-93,106,144,168,189,243,246-248,252-257,259-260,303-304,311
+  s_2dcc86c95ef181::t_7acdfefa2175d0 368-377,379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8a140956bce60f8ceb6f7faaa859b8afb77a68c",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
