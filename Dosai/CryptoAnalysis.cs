@@ -2052,6 +2052,8 @@ public static partial class CryptoAnalyzer
             base.VisitDynamicObjectCreation(operation);
         }
 
+        private readonly UnboundCallMemo unboundCallMemo = new();
+
         /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type (<c>Pbkdf2(AppJson.Default..., salt, 1000,
@@ -2085,7 +2087,7 @@ public static partial class CryptoAnalyzer
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, InCallerProject);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, InCallerProject);
             if (call.Kind != UnboundCallKind.Candidates || !call.IsOneApi)
             {
                 return;

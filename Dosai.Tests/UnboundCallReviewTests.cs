@@ -110,6 +110,29 @@ public static class Program
     }
 
     [Fact]
+    public void Classify_LongChainPastAFailedCall_WalksEachCallOnce()
+    {
+        const int links = 3000;
+        var source = "using System.Linq;\npublic static class P { public static object M() => new[] { 1 }.Where(x => Missing.Value == \"a\")"
+            + string.Concat(Enumerable.Repeat("\n.Select(x => x)", links)) + ".ToList(); }\n";
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source);
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("Chain", [tree], FrameworkReferences.Current.References.Select(entry => (Microsoft.CodeAnalysis.MetadataReference)entry.Reference));
+        var model = compilation.GetSemanticModel(tree);
+        var memo = new UnboundCallMemo();
+
+        // Every Select and the ToList sit on the failed Where. Classifying them outermost first,
+        // as the walkers visit them, must walk each call of the chain about once, not once per
+        // call above it.
+        var kinds = DedicatedStack.Run("chain-test", () => tree.GetRoot().DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
+            .Select(invocation => UnboundCalls.Classify(model, invocation, method => method.ToDisplayString(), lateBound: false, memo).Kind)
+            .ToList());
+
+        Assert.Equal(links + 1, kinds.Count(kind => kind == UnboundCallKind.OnFailedInnerCall));
+        Assert.InRange(memo.WalkSteps, links, links + 2);
+    }
+
+    [Fact]
     public void Methods_ChainThroughWrappers_GivesNoExtraRows()
     {
         using var fixture = new TempDir();

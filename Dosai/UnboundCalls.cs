@@ -66,6 +66,20 @@ internal sealed class UnboundCall
 }
 
 /// <summary>
+///     What the classification of one file's call sites remembers between sites: whether a
+///     call carries the failure of the chain it heads. One instance per walker; the walkers
+///     of a file run on one thread, so the table needs no lock.
+/// </summary>
+internal sealed class UnboundCallMemo
+{
+    /// <summary>Whether a call, by its syntax node, carries a failure (see <c>UnboundCalls.IsFailedCall</c>).</summary>
+    internal Dictionary<SyntaxNode, bool> FailedCalls { get; } = new();
+
+    /// <summary>The calls the receiver walks bound in all, memoized ones not counted again.</summary>
+    internal int WalkSteps { get; set; }
+}
+
+/// <summary>
 ///     Call sites whose target Roslyn knows but which do not bind cleanly (issue #144): an
 ///     argument the compilation cannot type (a member a source generator adds, a package that
 ///     was not restored), a late-bound <c>dynamic</c> call, an ambiguous or inaccessible target.
@@ -108,9 +122,10 @@ internal static class UnboundCalls
     ///     Classifies a call site that bound to an invalid or late-bound operation.
     ///     <paramref name="render" /> gives the sort key (the signature the caller renders ids
     ///     with); <paramref name="preferred" />, when given, picks among candidates that are all
-    ///     declared in source (the ones in the caller's own project).
+    ///     declared in source (the ones in the caller's own project). <paramref name="memo" />
+    ///     belongs to one walker of one file and is never shared across files.
     /// </summary>
-    public static UnboundCall Classify(SemanticModel model, SyntaxNode syntax, Func<IMethodSymbol, string> render, bool lateBound, Func<IMethodSymbol, bool>? preferred = null)
+    public static UnboundCall Classify(SemanticModel model, SyntaxNode syntax, Func<IMethodSymbol, string> render, bool lateBound, UnboundCallMemo memo, Func<IMethodSymbol, bool>? preferred = null)
     {
         var arguments = ArgumentsOf(syntax);
         var info = model.GetSymbolInfo(syntax);
@@ -133,7 +148,7 @@ internal static class UnboundCalls
         {
             var kind = lateBound
                 ? UnboundCallKind.DynamicReceiver
-                : IsOnFailedInnerCall(model, syntax) ? UnboundCallKind.OnFailedInnerCall : UnboundCallKind.Missing;
+                : IsOnFailedInnerCall(model, syntax, memo) ? UnboundCallKind.OnFailedInnerCall : UnboundCallKind.Missing;
             return new UnboundCall { Kind = kind, Reason = reason, MemberName = SpelledName(syntax, null), Arguments = arguments };
         }
 
@@ -434,11 +449,78 @@ internal static class UnboundCalls
     ///     wrappers it may wear (<c>!</c>, <c>await</c>, element access, member access,
     ///     conditional access, casts, parentheses) down to the nearest invocation or creation.
     /// </summary>
-    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax)
+    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax, UnboundCallMemo memo) =>
+        ReceiverCall(syntax) is { } receiverCall && IsFailedCall(model, receiverCall, memo);
+
+    /// <summary>
+    ///     Whether <paramref name="call" /> carries the failure: it did not bind and either Roslyn
+    ///     named its candidates, or it sits on a failed inner call of its own. The chain is walked
+    ///     iteratively, call by call, to the first call that has a symbol or candidates, and the
+    ///     answer is memoized for every call the walk passed, so the calls of one chain cost one
+    ///     walk together instead of one walk each. A walk longer than
+    ///     <see cref="MaxReceiverWalk" /> calls answers true: a call that deep in a chain gives no
+    ///     row rather than a guess.
+    /// </summary>
+    private static bool IsFailedCall(SemanticModel model, ExpressionSyntax call, UnboundCallMemo memo)
+    {
+        var passed = new List<ExpressionSyntax>();
+        ExpressionSyntax? current = call;
+        bool failed;
+        while (true)
+        {
+            if (current is null)
+            {
+                failed = false;
+                break;
+            }
+
+            if (memo.FailedCalls.TryGetValue(current, out var known))
+            {
+                failed = known;
+                break;
+            }
+
+            if (passed.Count >= MaxReceiverWalk)
+            {
+                failed = true;
+                break;
+            }
+
+            memo.WalkSteps++;
+            passed.Add(current);
+            var info = model.GetSymbolInfo(current);
+            if (info.Symbol is not null)
+            {
+                failed = false;
+                break;
+            }
+
+            if (info.CandidateSymbols.Length > 0)
+            {
+                failed = true;
+                break;
+            }
+
+            current = ReceiverCall(current);
+        }
+
+        foreach (var walked in passed)
+        {
+            memo.FailedCalls[walked] = failed;
+        }
+
+        return failed;
+    }
+
+    /// <summary>The most calls one receiver walk passes before it stops.</summary>
+    private const int MaxReceiverWalk = 1024;
+
+    /// <summary>The call an invocation is made on, stripped to its nearest invocation or creation; null for any other call shape.</summary>
+    private static ExpressionSyntax? ReceiverCall(SyntaxNode syntax)
     {
         if (syntax is not InvocationExpressionSyntax invocation)
         {
-            return false;
+            return null;
         }
 
         var receiver = invocation.Expression switch
@@ -447,28 +529,7 @@ internal static class UnboundCalls
             MemberBindingExpressionSyntax => invocation.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression,
             _ => null
         };
-        return receiver is not null && IsFailedCall(model, receiver);
-    }
-
-    /// <summary>
-    ///     Whether <paramref name="receiver" />, stripped to its nearest invocation or creation,
-    ///     is the call that carries the failure: it did not bind and either Roslyn named its
-    ///     candidates, or it sits on a failed inner call of its own.
-    /// </summary>
-    private static bool IsFailedCall(SemanticModel model, ExpressionSyntax receiver)
-    {
-        if (StripToCall(receiver) is not { } call)
-        {
-            return false;
-        }
-
-        var inner = model.GetSymbolInfo(call);
-        if (inner.Symbol is not null)
-        {
-            return false;
-        }
-
-        return inner.CandidateSymbols.Length > 0 || IsOnFailedInnerCall(model, call);
+        return receiver is null ? null : StripToCall(receiver);
     }
 
     /// <summary>

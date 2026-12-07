@@ -3970,6 +3970,8 @@ public static partial class DataFlowAnalyzer
             base.VisitDynamicObjectCreation(operation);
         }
 
+        private readonly UnboundCallMemo unboundCallMemo = new();
+
         /// <summary>
         ///     Among candidates that are all declared in source, the ones in the caller's own
         ///     project: the same rule the methods walker applies, so all three commands name the
@@ -4004,7 +4006,7 @@ public static partial class DataFlowAnalyzer
                 return false;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, InCallerProject);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, InCallerProject);
             if (call.Candidates.Count == 0)
             {
                 return false;

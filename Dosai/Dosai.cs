@@ -5412,6 +5412,7 @@ public static partial class Dosai
         private readonly HashSet<(string SiteKey, string CallerId, string TargetId)> recordedCandidateRows = [];
         private string? callerProjectDirectory;
         private bool callerProjectResolved;
+        private readonly UnboundCallMemo unboundCallMemo = new();
 
         /// <summary>Call sites of this file kept as <c>SourceCandidate</c> rows, by candidate reason.</summary>
         public IReadOnlyDictionary<string, int> KeptCandidateSites => keptCandidateSites;
@@ -5510,7 +5511,7 @@ public static partial class Dosai
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, InCallerProject);
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, unboundCallMemo, InCallerProject);
             foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
             {
                 if (candidate.Locations.Any(location => location.IsInSource))
@@ -5610,7 +5611,7 @@ public static partial class Dosai
 
             // Past the cap the site gives no rows, but its in-source candidates still keep
             // their DeadCode protection: a member the call may reach is not unreachable.
-            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false);
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound: false, unboundCallMemo);
             foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
             {
                 if (candidate.Locations.Any(location => location.IsInSource))
