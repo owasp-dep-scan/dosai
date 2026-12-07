@@ -78,6 +78,14 @@ public static partial class DataFlowAnalyzer
                 context.RegisterHandler(handler.AssemblyPath, handler);
             }
 
+            // The forwarders of every analyzed assembly, before any summary or body: a call
+            // whose parent type was forwarded meets the implementing assembly's summaries and
+            // stored field taints (a facade swap put a forwarding copy beside the app).
+            foreach (var assembly in assemblies)
+            {
+                summaryLookup.RegisterTypeForwarders(assembly.Reader);
+            }
+
             PruneUnreachableDependencyMethods(assemblies, context, result, DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts));
             CollectMethodSummaries(assemblies, context, summaries, summaryLookup);
             var readsByMethod = new Dictionary<(int Assembly, MethodDefinitionHandle Method), Dictionary<string, int>>();
@@ -3393,8 +3401,10 @@ public static partial class DataFlowAnalyzer
     ///     the field, then its symbol. A symbol alone (<c>&lt;&gt;c.&lt;&gt;9__0_0</c>, the cached
     ///     lambda field every C# assembly declares) named one field in every assembly of the tree,
     ///     so a taint stored in one package's lambda cache flowed into an unrelated package's. A
-    ///     field of another assembly is keyed by the assembly its type reference resolves to, so
-    ///     the writer's and the reader's keys still meet (<c>Lib.Settings.Template</c>).
+    ///     field of another assembly is keyed by the assembly its type reference resolves to,
+    ///     following the inspected assembly's type forwarders, so the writer's and the reader's
+    ///     keys still meet (<c>Lib.Settings.Template</c>), also when a facade swap put a
+    ///     forwarding copy of the referenced assembly beside the app.
     /// </summary>
     private static string FieldTaintKey(MetadataReader reader, int fieldToken, string symbol)
     {
@@ -3402,7 +3412,7 @@ public static partial class DataFlowAnalyzer
         var scope = handle.Kind switch
         {
             HandleKind.FieldDefinition => OwnAssemblyName(reader),
-            HandleKind.MemberReference => DeclaringAssemblyName(reader, reader.GetMemberReference((MemberReferenceHandle)handle).Parent),
+            HandleKind.MemberReference => ForwardedDeclaringAssemblyName(reader, reader.GetMemberReference((MemberReferenceHandle)handle).Parent),
             _ => null
         };
         return $"{scope}\u001f{symbol}";
@@ -3410,6 +3420,122 @@ public static partial class DataFlowAnalyzer
 
     private static string OwnAssemblyName(MetadataReader reader) =>
         reader.IsAssembly ? reader.GetString(reader.GetAssemblyDefinition().Name) : reader.GetString(reader.GetModuleDefinition().Name);
+
+    /// <summary>
+    ///     The assembly a field reference's declaring type lives in: the scope its outermost
+    ///     type reference names, then that assembly's forwarders. A nested forwarded type has
+    ///     its own row whose implementation names the enclosing row, so the walk composes rows
+    ///     until it reaches an assembly reference; bounded at four hops with a seen-set over
+    ///     the rows, the way the summary lookups follow the same chain.
+    /// </summary>
+    private static string? ForwardedDeclaringAssemblyName(MetadataReader reader, EntityHandle parent)
+    {
+        string? scope = null;
+        var ns = string.Empty;
+        var name = string.Empty;
+        var seen = new HashSet<EntityHandle>();
+        for (var depth = 0; depth < 64; depth++)
+        {
+            if (!seen.Add(parent))
+            {
+                return null;
+            }
+
+            switch (parent.Kind)
+            {
+                case HandleKind.TypeDefinition:
+                    return OwnAssemblyName(reader);
+                case HandleKind.TypeSpecification:
+                    // A generic instance: the scope of the generic type it instantiates.
+                    var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                    if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                    {
+                        return null;
+                    }
+
+                    blob.ReadSignatureTypeCode();
+                    parent = blob.ReadTypeHandle();
+                    continue;
+                case HandleKind.TypeReference:
+                    var reference = reader.GetTypeReference((TypeReferenceHandle)parent);
+                    var innerScope = reference.ResolutionScope;
+                    ns = reader.GetString(reference.Namespace);
+                    name = reader.GetString(reference.Name);
+                    switch (innerScope.Kind)
+                    {
+                        case HandleKind.AssemblyReference:
+                            scope = reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)innerScope).Name);
+                            return FollowTypeForwarders(reader, scope, ns, name);
+                        case HandleKind.TypeReference:
+                            // A nested type: its enclosing type's scope.
+                            parent = innerScope;
+                            continue;
+                        case HandleKind.ModuleDefinition:
+                        case HandleKind.ModuleReference:
+                            return OwnAssemblyName(reader);
+                        default:
+                            return null;
+                    }
+                default:
+                    return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Where the inspected assembly's forwarders send a type, or the scope it names when none does.</summary>
+    private static string? FollowTypeForwarders(MetadataReader reader, string assemblyName, string ns, string name)
+    {
+        var currentNs = ns;
+        var currentName = name;
+        var seen = new HashSet<ExportedTypeHandle>();
+        for (var hop = 0; hop < 4; hop++)
+        {
+            EntityHandle implementation = default;
+            var forwarded = false;
+            foreach (var handle in reader.ExportedTypes)
+            {
+                try
+                {
+                    var exported = reader.GetExportedType(handle);
+                    if (!exported.IsForwarder || !reader.StringComparer.Equals(exported.Namespace, currentNs) || !reader.StringComparer.Equals(exported.Name, currentName))
+                    {
+                        continue;
+                    }
+
+                    implementation = exported.Implementation;
+                    forwarded = true;
+                    break;
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+                {
+                    // One damaged row forwards nothing.
+                }
+            }
+
+            if (!forwarded)
+            {
+                return assemblyName;
+            }
+
+            if (implementation.Kind == HandleKind.AssemblyReference)
+            {
+                return reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)implementation).Name);
+            }
+
+            if (implementation.Kind != HandleKind.ExportedType || !seen.Add((ExportedTypeHandle)implementation))
+            {
+                return assemblyName;
+            }
+
+            var outer = reader.GetExportedType((ExportedTypeHandle)implementation);
+            currentNs = reader.GetString(outer.Namespace);
+            currentName = reader.GetString(outer.Name);
+        }
+
+        return assemblyName;
+    }
 
     /// <summary>The assembly a member reference's parent type lives in; the analyzed assembly for its own types.</summary>
     private static string? DeclaringAssemblyName(MetadataReader reader, EntityHandle parent)
@@ -5393,6 +5519,11 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
 
+        // The type forwarders of the analyzed assemblies, keyed by the assembly the call's
+        // parent type names: a facade swap leaves the call naming the facade while the summary
+        // lives under the assembly that declares the type.
+        private readonly Dictionary<string, List<(string Namespace, string Name, string Target)>> _forwarders = new(StringComparer.Ordinal);
+
         public int Count => summaries.Count;
         public IEnumerable<string> Keys => summaries.Keys;
         public IEnumerable<AssemblyMethodSummary> Values => summaries.Values;
@@ -5418,6 +5549,45 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        /// <summary>Indexes one analyzed assembly's exported type forwarders, ahead of any lookup.</summary>
+        internal void RegisterTypeForwarders(MetadataReader reader)
+        {
+            string ownName;
+            try
+            {
+                ownName = OwnAssemblyName(reader);
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+            {
+                return;
+            }
+
+            foreach (var handle in reader.ExportedTypes)
+            {
+                try
+                {
+                    var exported = reader.GetExportedType(handle);
+                    if (!exported.IsForwarder || exported.Implementation.Kind != HandleKind.AssemblyReference)
+                    {
+                        continue;
+                    }
+
+                    var entry = (reader.GetString(exported.Namespace), reader.GetString(exported.Name),
+                        reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation).Name));
+                    if (!_forwarders.TryGetValue(ownName, out var rows))
+                    {
+                        _forwarders[ownName] = rows = [];
+                    }
+
+                    rows.Add(entry);
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+                {
+                    // One damaged row forwards nothing; the rest of the table still reads.
+                }
+            }
+        }
+
         /// <summary>The whole-set lookup by bare symbol, exact then open.</summary>
         public bool TryGetValue(string key, out AssemblyMethodSummary summary) =>
             summaries.TryGetValue(key, out summary!) ||
@@ -5427,8 +5597,10 @@ public static partial class DataFlowAnalyzer
         /// <summary>
         ///     The summary of the call's own shape: resolved inside the assembly the call's parent
         ///     type names (issue #128), so another assembly's same-symboled method never answers a
-        ///     call. A parent that resolves to no assembly keeps the whole-set lookup, which is
-        ///     what those shapes always had.
+        ///     call, then along that assembly's type forwarders to the assembly that really
+        ///     declares the type (a facade swap put a forwarding copy beside the app and the flow
+        ///     into the forwarded callee's own sink was lost). A parent that resolves to no
+        ///     assembly keeps the whole-set lookup, which is what those shapes always had.
         /// </summary>
         public bool TryGetScoped(string? declaringAssembly, string symbol, out AssemblyMethodSummary summary)
         {
@@ -5437,8 +5609,66 @@ public static partial class DataFlowAnalyzer
                 return TryGetValue(symbol, out summary);
             }
 
-            return summaries.TryGetValue($"{declaringAssembly}{Separator}{symbol}", out summary!) ||
-                   _byAssemblyOpen.TryGetValue($"{declaringAssembly}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary!);
+            return FindAlongForwarders(declaringAssembly, symbol, out summary) ||
+                   FindAlongForwarders(declaringAssembly, DependencyReachIndex.OpenMethodSymbol(symbol), out summary);
+        }
+
+        /// <summary>
+        ///     One key tried in the named assembly, then along its forwarders: five hops with a
+        ///     seen-set, the same bound the parameter-name lookup follows the same chain with.
+        /// </summary>
+        private bool FindAlongForwarders(string declaringAssembly, string symbol, out AssemblyMethodSummary summary)
+        {
+            var current = declaringAssembly;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var hop = 0; hop < 5 && seen.Add(current); hop++)
+            {
+                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!) ||
+                    _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary!))
+                {
+                    return true;
+                }
+
+                current = ForwarderTarget(current, symbol);
+                if (current is null)
+                {
+                    break;
+                }
+            }
+
+            summary = null;
+            return false;
+        }
+
+        /// <summary>
+        ///     The assembly a forwarder of <paramref name="assemblyName" /> sends
+        ///     <paramref name="symbol" />'s containing type to; null when none does. A row
+        ///     matches when the symbol starts with the forwarded type's name and the next
+        ///     character begins a member or an argument list (so <c>Lib.Shell.Echo</c> matches
+        ///     the <c>Shell</c> row and <c>Lib.ShellX.Echo</c> does not).
+        /// </summary>
+        private string? ForwarderTarget(string assemblyName, string symbol)
+        {
+            if (!_forwarders.TryGetValue(assemblyName, out var rows))
+            {
+                return null;
+            }
+
+            foreach (var (ns, name, target) in rows)
+            {
+                var prefix = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                if (prefix.Length >= symbol.Length || !symbol.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (symbol[prefix.Length] is '.' or '<' or '`' or '+' or '/')
+                {
+                    return target;
+                }
+            }
+
+            return null;
         }
 
         public AssemblyMethodSummary this[string key] => TryGetValue(key, out var summary) ? summary : throw new KeyNotFoundException(key);
