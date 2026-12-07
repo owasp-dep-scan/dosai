@@ -1188,3 +1188,30 @@ from IL. One keeps the commands running where they exited with no report.
   body's sink. The `Invoke` site now binds the target's receiver facts against the state
   the caller stored in the delegate object, so a lambda that sinks a captured
   `Console.ReadLine` result reports that flow; a static target is unchanged.
+
+## Minimal-API flows name their own route, and package reachability lists entry points (issue #140, behavioral)
+
+Two changes to the derived facts of `dataflows` (and the same facts wherever `agent-context`
+and `crypto` reuse them), plus one to `methods`.
+
+- A flow whose source sits inside a minimal-API route handler used to resolve its exploit chain
+  to the program's Cli entry point: the data-flow nodes of a lambda body carried the enclosing
+  top-level method's id, which is the Cli entry point's own `MethodId`, so the reverse-walk
+  resolution landed there and overwrote the line heuristic that had named the route. Nodes
+  created inside an anonymous or local function now carry the function's own id in a
+  `functionId` property beside the enclosing method's `methodId`, and the chain prefers it when
+  the function is itself an entry point. The plain reproducer of the issue now reports the chain
+  and both weaknesses (the source pass's and the IL pass's) on
+  `ep:op:svc:minimal-api:_/Program.cs#POST:/import` with exposure `anonymous-http`, or
+  `authenticated-http` when the route requires authorization; `GET /health` keeps nothing and
+  the Cli entry point owns no flow out of a route lambda. A lambda that is no entry point (a
+  query projection, a `Task.Run` body) keeps the enclosing method's chain as before.
+- `PackageReachability[].EntryPointIds`, empty since the field was introduced, is now filled.
+  In `dataflows` it lists the entry points whose exploit chains reach the purl (the slice's
+  purls joined to their resolved chains). In `methods`, which has no chains, it lists the entry
+  points the purl's call-graph nodes are reachable from; that list is bounded to the 16 entry
+  points `Reachability[].ReachableEntryPoints` records per node, while `Reachable` stays the
+  exact flag.
+- A minimal-API handler written as a local function (`app.MapPost("/x", Import)`) now has its
+  handler named on the entry point: `MethodId` and `MethodName` carry the local function, where
+  they were null before and the route's flows fell back to the file's line heuristic.

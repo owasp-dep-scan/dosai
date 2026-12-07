@@ -718,6 +718,10 @@ public static partial class Dosai
             (reachability, recursionClusters, budgetExhausted) = ReachabilityAnalyzer.Compute(callGraph, entryPoints, reachabilityDiagnostics);
             deadCode = ReachabilityAnalyzer.BuildDeadCode(callGraph, reachability, sourceMode, budgetExhausted, reachabilityDiagnostics);
         }
+
+        // The package facts were built before the walk; the entry points each purl's nodes are
+        // reachable from join them now (issue #140).
+        TransparencyBuilder.FillPackageReachabilityEntryPoints(packageReachability, callGraph, reachability);
         // Reachability node/component counts come from ReachabilityAnalyzer.Compute itself,
         // next to the bucketing-path decision; only the derived reports are counted here.
         DebugLog.Count("recursion clusters", recursionClusters.Count);

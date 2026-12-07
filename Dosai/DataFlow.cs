@@ -3286,34 +3286,51 @@ public static partial class DataFlowAnalyzer
         ///     parameter's own (file, name, line), so query lambdas and LINQ projections stay
         ///     untouched: pattern matching stays off lambda parameters entirely, keeping the
         ///     phantom-source behavior documented there.
+        ///     While the lambda's body runs it is the innermost function of every node the walk
+        ///     creates: the graph records it beside the enclosing method's id (a minimal-API route
+        ///     handler is a lambda, and its flow belongs to the route's entry point, not to the
+        ///     program's top-level method, issue #140).
         /// </summary>
         public override void VisitAnonymousFunction(IAnonymousFunctionOperation operation)
         {
             var lambda = operation.Symbol;
-            if (lambda is not null && _frameworkSeeds is not null)
+            var previousFunction = graph.CurrentFunction;
+            if (lambda is not null)
             {
-                foreach (var parameter in lambda.Parameters)
-                {
-                    var parameterLine = parameter.Locations.FirstOrDefault()?.GetLineSpan().StartLinePosition.Line + 1;
-                    if (parameterLine is not { } line || _frameworkSeeds.FindAtLine(Path.GetFileName(sourceFilePath), parameter.Name, line) is not { } seed)
-                    {
-                        continue;
-                    }
-
-                    var parameterSyntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-                    var seedNode = graph.AddNode("Source", parameter.Name, parameterSyntax ?? operation.Syntax, model, basePath, sourceFilePath, lambda,
-                        isSource: true,
-                        isSink: false,
-                        matchedPatterns: [],
-                        category: seed.TaintKind,
-                        symbol: parameter.ToDisplayString(),
-                        typeName: Normalize(parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
-                        code: parameter.Name);
-                    _taintedSymbols[SymbolKey(parameter)] = new TaintTrace([seedNode.Id], [seed.TaintKind, seed.BindingSource], []);
-                }
+                graph.CurrentFunction = lambda;
             }
 
-            base.VisitAnonymousFunction(operation);
+            try
+            {
+                if (lambda is not null && _frameworkSeeds is not null)
+                {
+                    foreach (var parameter in lambda.Parameters)
+                    {
+                        var parameterLine = parameter.Locations.FirstOrDefault()?.GetLineSpan().StartLinePosition.Line + 1;
+                        if (parameterLine is not { } line || _frameworkSeeds.FindAtLine(Path.GetFileName(sourceFilePath), parameter.Name, line) is not { } seed)
+                        {
+                            continue;
+                        }
+
+                        var parameterSyntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+                        var seedNode = graph.AddNode("Source", parameter.Name, parameterSyntax ?? operation.Syntax, model, basePath, sourceFilePath, lambda,
+                            isSource: true,
+                            isSink: false,
+                            matchedPatterns: [],
+                            category: seed.TaintKind,
+                            symbol: parameter.ToDisplayString(),
+                            typeName: Normalize(parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                            code: parameter.Name);
+                        _taintedSymbols[SymbolKey(parameter)] = new TaintTrace([seedNode.Id], [seed.TaintKind, seed.BindingSource], []);
+                    }
+                }
+
+                base.VisitAnonymousFunction(operation);
+            }
+            finally
+            {
+                graph.CurrentFunction = previousFunction;
+            }
         }
 
         public override void VisitBlock(IBlockOperation operation)
@@ -6068,6 +6085,16 @@ public static partial class DataFlowAnalyzer
         /// <summary>"file|methodName" → method id, for resolving entry points without a MethodId.</summary>
         public IReadOnlyDictionary<string, string> MethodIdsByFileMethod => _methodIdsByFileMethod;
 
+        /// <summary>
+        ///     The innermost anonymous or local function whose body the current walk is inside,
+        ///     set by the operation walker around lambda bodies. The graph walk is sequential, so
+        ///     one slot serves every node it creates; nodes inside the function record its id
+        ///     beside the enclosing method's, so a flow can name the function's own entry point
+        ///     (a minimal-API route handler, issue #140) while its summary context stays the
+        ///     enclosing member's.
+        /// </summary>
+        public IMethodSymbol? CurrentFunction { get; set; }
+
         public void RecordDiagnostic(string message)
         {
             if (!result.Diagnostics.Contains(message, StringComparer.Ordinal))
@@ -6365,6 +6392,13 @@ public static partial class DataFlowAnalyzer
                 // The GenerateMethodSignature-form id matches entry-point MethodIds so exploit
                 // chains can link taint nodes to concrete graph paths.
                 node.Properties["methodId"] = Dosai.FormatMethodSignature(method);
+                // Inside an anonymous or local function the node keeps the enclosing method's
+                // id and carries the function's own id beside it, so a chain can name the
+                // function's entry point directly when it is one (issue #140).
+                if (CurrentFunction is { } function && !SymbolEqualityComparer.Default.Equals(function, method))
+                {
+                    node.Properties["functionId"] = Dosai.FormatMethodSignature(function);
+                }
             }
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
