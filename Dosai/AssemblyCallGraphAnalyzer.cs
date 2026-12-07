@@ -555,30 +555,30 @@ internal static partial class AssemblyCallGraphAnalyzer
                 continue;
             }
 
-                if (!TryResolveStateMachineType(typeByName, stateMachineTypeName, out var stateMachineTypeHandle))
-                {
-                    continue;
-                }
+            if (!TryResolveStateMachineType(typeByName, stateMachineTypeName, out var stateMachineTypeHandle))
+            {
+                continue;
+            }
 
-                var ownerSymbol = BuildMethodSymbol(reader, methodHandle, method, scan.AssemblyPath);
-                var ownerLocation = sourceMap.ResolvePlacement(MetadataTokens.GetToken(methodHandle), 1, scan.AssemblyPath);
-                // The owner's id goes through the same resolution as a call target: the
-                // inventory's assembly signature when the inventory read the owner, else the IL
-                // symbol. The IL symbol renders parameter types differently from the inventory
-                // (string against System.String, and no leading dot for the global namespace),
-                // so a node built from it alone was a second node beside the inventory's, and
-                // every call inside the async or iterator body lost its path from the entry
-                // point (issue #155's assembly inventory report).
-                var ownerId = ResolveInternalTargetId(scan.AssemblyFullPath, MetadataTokens.GetToken(methodHandle), ownerSymbol.Symbol, scan.Context.MethodLookup);
-                var owner = new AssemblyStateMachineOwner(ownerId, ownerSymbol.Name, ownerSymbol.ClassName, ownerSymbol.Namespace, ownerSymbol.AssemblyName, ownerSymbol.ReturnType, ownerLocation.LineNumber, ownerLocation.ColumnNumber);
-                foreach (var generatedMethodHandle in reader.GetTypeDefinition(stateMachineTypeHandle).GetMethods())
+            var ownerSymbol = BuildMethodSymbol(reader, methodHandle, method, scan.AssemblyPath);
+            var ownerLocation = sourceMap.ResolvePlacement(MetadataTokens.GetToken(methodHandle), 1, scan.AssemblyPath);
+            // The owner's id goes through the same resolution as a call target: the
+            // inventory's assembly signature when the inventory read the owner, else the IL
+            // symbol. The IL symbol renders parameter types differently from the inventory
+            // (string against System.String, and no leading dot for the global namespace),
+            // so a node built from it alone was a second node beside the inventory's, and
+            // every call inside the async or iterator body lost its path from the entry
+            // point (issue #155's assembly inventory report).
+            var ownerId = ResolveInternalTargetId(scan.AssemblyFullPath, MetadataTokens.GetToken(methodHandle), ownerSymbol.Symbol, scan.Context.MethodLookup);
+            var owner = new AssemblyStateMachineOwner(ownerId, ownerSymbol.Name, ownerSymbol.ClassName, ownerSymbol.Namespace, ownerSymbol.AssemblyName, ownerSymbol.ReturnType, ownerLocation.LineNumber, ownerLocation.ColumnNumber);
+            foreach (var generatedMethodHandle in reader.GetTypeDefinition(stateMachineTypeHandle).GetMethods())
+            {
+                var generatedMethod = reader.GetMethodDefinition(generatedMethodHandle);
+                if (reader.GetString(generatedMethod.Name) == "MoveNext")
                 {
-                    var generatedMethod = reader.GetMethodDefinition(generatedMethodHandle);
-                    if (reader.GetString(generatedMethod.Name) == "MoveNext")
-                    {
-                        result[MetadataTokens.GetToken(generatedMethodHandle)] = owner;
-                    }
+                    result[MetadataTokens.GetToken(generatedMethodHandle)] = owner;
                 }
+            }
         }
     }
 
