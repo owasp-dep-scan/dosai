@@ -179,6 +179,59 @@ public sealed class AssemblyDataFlowReviewTests
     }
 
     /// <summary>
+    ///     The same facade swap for a field: the app stores into <c>Lib.Settings.Template</c>
+    ///     through the facade it was built against, and <c>Fire</c> in the implementing assembly
+    ///     reads it into <c>Process.Start</c>. The store's key follows the forwarder in the facade
+    ///     beside the app (not the app's own metadata, which holds none), so the writer's and the
+    ///     reader's keys meet and the sink in <c>Fire</c> is reached.
+    /// </summary>
+    [Fact]
+    public void DataFlows_FieldThroughTypeForwarder_MeetsTheImplementingAssemblysKey()
+    {
+        const string library = """
+            using System.Diagnostics;
+            namespace Lib;
+            public static class Settings
+            {
+                public static string Template = "";
+                public static void Fire() => Process.Start(Template);
+            }
+            """;
+        using var fixture = new IlFixture();
+        var impl = fixture.Emit("Impl", library, OptimizationLevel.Release);
+        var facade1 = fixture.Emit("Facade", library, OptimizationLevel.Release);
+        var facade1Impl = System.IO.Path.Combine(fixture.Path, "facade1-impl.dll");
+        File.Copy(facade1, facade1Impl, overwrite: true);
+        fixture.Emit("Facade", """
+            [assembly: System.Runtime.CompilerServices.TypeForwardedTo(typeof(Lib.Settings))]
+            """, OptimizationLevel.Release, impl);
+        fixture.Emit("App", """
+            using System;
+            public static class Program
+            {
+                public static void Main()
+                {
+                    var input = Console.ReadLine() ?? "";
+                    Lib.Settings.Template = input;
+                    Lib.Settings.Fire();
+                }
+            }
+            """, OptimizationLevel.Release, facade1Impl);
+        fixture.AddDepsJson(["Facade", "Impl"]);
+
+        DataFlowResult result;
+        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
+        {
+            result = DataFlowAnalyzer.Analyze(fixture.Output);
+        }
+
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Assert.Contains(result.Slices, slice => slice.SinkCategory == "command" &&
+                                                nodes[slice.SinkId].MethodName == "Fire" &&
+                                                nodes[slice.SinkId].Properties.TryGetValue("assembly", out var assembly) && assembly == "Impl.dll");
+    }
+
+    /// <summary>
     ///     A delegate read from a static field (<c>Hook</c>) and one this method built over its
     ///     own <c>ldftn</c> (<c>own</c>) sit in the same body. The summary pass rewrote the
     ///     field delegate's Invoke into a call to <c>Exec</c>, so the field delegate's argument
