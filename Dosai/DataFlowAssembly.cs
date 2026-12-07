@@ -3146,7 +3146,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var calleeSummary))
+        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var calleeSummary) && calleeSummary is not null)
         {
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
@@ -5804,7 +5804,7 @@ public static partial class DataFlowAnalyzer
         ///     not at all. A parent that resolves to no assembly keeps the whole-set lookup,
         ///     which is what those shapes always had.
         /// </summary>
-        public bool TryGetScoped(string? declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary summary)
+        public bool TryGetScoped(string? declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary? summary)
         {
             if (declaringAssembly is null)
             {
@@ -5819,18 +5819,14 @@ public static partial class DataFlowAnalyzer
         ///     One key tried in the named assembly, then along its forwarders: five hops with a
         ///     seen-set, the same bound the parameter-name lookup follows the same chain with.
         /// </summary>
-        private bool FindAlongForwarders(string declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary summary)
+        private bool FindAlongForwarders(string declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary? summary)
         {
             var current = declaringAssembly;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (var hop = 0; hop < 5 && seen.Add(current); hop++)
             {
-                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!))
-                {
-                    return true;
-                }
-
-                if (openFallback && _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenCallSymbol(symbol)}", out summary!))
+                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!) ||
+                    openFallback && _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenCallSymbol(symbol)}", out summary!))
                 {
                     return true;
                 }
