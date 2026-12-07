@@ -1,0 +1,46 @@
+Dosai/Dosai.cs
+  s_3bb5d7570fcca5::t_96e9005794d730 5574-5579,5581-5583
+  s_3bb5d7570fcca5::t_8b0e44cbba9972 5514,5536,5573,5580,5584,5611-5627,5638,5780-5784
+  s_3bb5d7570fcca5::t_fc3927e43379b7 5813,5853,5858
+  s_3bb5d7570fcca5::t_1d7c1d8b77d8fa 5815
+  s_3bb5d7570fcca5::t_6bf51d5df8e1a8 5810-5812
+Dosai/UnboundCalls.cs
+  s_3bb5d7570fcca5::t_c1c792c55e3f8a 268,354
+  s_3bb5d7570fcca5::t_bbf72ecc9e9406 521,531
+  s_3bb5d7570fcca5::t_222aef5d3e7f1f 267,282,430-435,444,450-460,462,465-466,471-515,518
+  s_3bb5d7570fcca5::t_ffb8e3c96464f4 281,299,302,305-308
+  s_3bb5d7570fcca5::t_c7da01d37eec35 559-566
+  s_3bb5d7570fcca5::t_658eedce68ce29 270,273-274,277,279-280,283-298,300,313,319,338-344
+  s_3bb5d7570fcca5::t_1d7c1d8b77d8fa 271-272,275-276,278
+  s_3bb5d7570fcca5::t_27256c16fe922a 516-517
+  s_3bb5d7570fcca5::t_4f20044770316e 242-247,262-266,301,303-304,345-353
+Dosai/CryptoAnalysis.cs
+  s_3bb5d7570fcca5::t_82f854ce1da82c 2063-2080,2088
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_3bb5d7570fcca5::t_9709af239edcda 194-195
+  s_3bb5d7570fcca5::t_96e9005794d730 199-200
+Dosai/DataFlow.cs
+  s_3bb5d7570fcca5::t_7373426afe1463 3973,4124
+  s_3bb5d7570fcca5::t_32416228b2e64e 3974-3990,4007,4089-4109,4113-4115,4117,4120-4123
+  s_3bb5d7570fcca5::t_b979dcf0b1b629 4116,4118-4119
+Dosai.Tests/Issue144CandidateCallTests.cs
+  s_3bb5d7570fcca5::t_96e9005794d730 82
+Dosai.Tests/ReferenceSetSideFindingTests.cs
+  s_3bb5d7570fcca5::t_a8200e07f9bcef 58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c514dee009124d941b55ae3c9d0eeffdbf98ebe1",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": null
+    }
+  }
+}
