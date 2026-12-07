@@ -397,6 +397,45 @@ public sealed class AssemblyDataFlowReviewTests
         Assert.DoesNotContain(result.WeaknessCandidates, weakness => weakness.SinkCategory == "log");
     }
 
+    /// <summary>
+    ///     <c>Box&lt;T&gt;.Open</c> and <c>Box&lt;T1, T2&gt;.Open</c> share a name and a parameter list
+    ///     and differ only in their type's arity. The open key keeps the arity marker, so the
+    ///     two definitions do not claim one key (which answers nothing), and the closed call
+    ///     <c>Box&lt;int&gt;.Open(input)</c> keeps the sink of the one-parameter type.
+    /// </summary>
+    [Theory]
+    [InlineData(OptimizationLevel.Debug)]
+    [InlineData(OptimizationLevel.Release)]
+    public void DataFlows_OpenKey_KeepsGenericArity(OptimizationLevel optimization)
+    {
+        using var fixture = new IlFixture();
+        fixture.Emit("V", """
+            using System;
+            using System.Diagnostics;
+            public class Box<T> { public static string Open(string s) { Process.Start(s); return s; } }
+            public class Box<T1, T2> { public static string Open(string s) => s; }
+            public static class Program
+            {
+                public static void Main(string[] args) { var input = Console.ReadLine(); A(input); A2(input); }
+                static void A(string s) => Console.Write(Box<int>.Open(s));
+                static void A2(string s) => Console.Write(Box<int, int>.Open(s));
+            }
+            """, optimization);
+
+        DataFlowResult result;
+        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
+        {
+            result = DataFlowAnalyzer.Analyze(fixture.Output);
+        }
+
+        // A reaches Process.Start through Box`1.Open; A2's callee only returns its argument.
+        var categories = result.MethodSummaries.ToDictionary(summary => summary.Method, summary => summary.SinkCategories, StringComparer.Ordinal);
+        Assert.Contains("command", categories["Program.A(string)"]);
+        Assert.DoesNotContain("command", categories["Program.A2(string)"]);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Assert.Contains(result.Slices, slice => slice.SinkCategory == "command" && nodes[slice.SinkId].Symbol == "Program.A(string)");
+    }
+
     /// <summary>The sink call sites a report reaches through a callee summary: (call symbol, summarized callee).</summary>
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices

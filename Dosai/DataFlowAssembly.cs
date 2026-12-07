@@ -694,23 +694,51 @@ public static partial class DataFlowAnalyzer
         internal static string OpenMethodSymbol(string symbol) => OpenName(symbol);
 
         /// <summary>
-        ///     A call-site symbol's open key for the summary lookup: the arity markers and the
-        ///     argument lists of the containing types and the method come off; the parameter list
-        ///     and return type stay closed. <c>Cache`1&lt;int&gt;.Get&lt;string&gt;(List`1&lt;int&gt;)</c> opens to
-        ///     <c>Cache.Get(List`1&lt;int&gt;)</c>, which an open definition meets when its own parameter
-        ///     types are closed. Opening the parameter types too made one overload's summary
-        ///     answer another's call: <c>Over2(Tuple`1&lt;object&gt;)</c> met <c>Over2(Tuple`1&lt;string&gt;)</c>
-        ///     through <c>Over2(Tuple)</c> (review of the 2026-12 IL work).
+        ///     A call-site symbol's open key for the summary lookup: the generic argument lists of
+        ///     the containing types and the method come off; the arity markers, the parameter list
+        ///     and the return type stay. <c>Cache`1&lt;int&gt;.Get&lt;string&gt;(List`1&lt;int&gt;)</c> opens
+        ///     to <c>Cache`1.Get(List`1&lt;int&gt;)</c>, which an open definition meets when its own
+        ///     parameter types are closed. The arity marker keeps <c>Box`1.Open(string)</c> and
+        ///     <c>Box`2.Open(string)</c> apart (they would claim one key, which answers nothing),
+        ///     and the closed parameter types keep <c>Over2(Tuple`1&lt;object&gt;)</c> from meeting
+        ///     <c>Over2(Tuple`1&lt;string&gt;)</c>.
         /// </summary>
         internal static string OpenCallSymbol(string symbol)
         {
             var parameterStart = symbol.IndexOf('(', StringComparison.Ordinal);
-            if (parameterStart < 0)
+            return parameterStart < 0
+                ? WithoutArgumentLists(symbol)
+                : WithoutArgumentLists(symbol[..parameterStart]) + symbol[parameterStart..];
+        }
+
+        /// <summary>A name without its generic argument lists; arity markers and compiler-generated names stay.</summary>
+        private static string WithoutArgumentLists(string name)
+        {
+            if (name.IndexOf('<', StringComparison.Ordinal) < 0)
             {
-                return OpenName(symbol);
+                return name;
             }
 
-            return OpenName(symbol[..parameterStart]) + symbol[parameterStart..];
+            var builder = new System.Text.StringBuilder(name.Length);
+            var depth = 0;
+            for (var position = 0; position < name.Length; position++)
+            {
+                var character = name[position];
+                if (character == '<' && (depth > 0 || !IsCompilerGeneratedNameStart(name, position)))
+                {
+                    depth++;
+                }
+                else if (character == '>' && depth > 0)
+                {
+                    depth--;
+                }
+                else if (depth == 0)
+                {
+                    builder.Append(character);
+                }
+            }
+
+            return builder.ToString();
         }
 
         public static ReachKind? KindOf(OpCode opCode)
