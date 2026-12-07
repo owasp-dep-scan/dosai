@@ -5781,7 +5781,7 @@ public static partial class Dosai
             // A guess between the candidates that remain scores 1 (a virtual candidate): the
             // first in ordinal order is a choice of convenience, and reachability must not
             // rank it as a bound call.
-            var isGuess = call.Kind != UnboundCallKind.DynamicReceiver && !call.IsLateBound && call.Narrowed.Count > 1 && targets[0] is not null;
+            var isGuess = call.IsGuess;
             var evidenceKind = isGuess ? AnalysisEvidenceKind.SourceRoslynVirtualCandidate : AnalysisEvidenceKind.SourceCandidate;
             var confidence = targets[0] is null || (!call.IsLateBound && call.Narrowed.Count > 1) ? "Low" : "Medium";
             var description = call.Kind == UnboundCallKind.DynamicReceiver

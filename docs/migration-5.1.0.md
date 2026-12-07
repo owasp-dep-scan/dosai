@@ -994,17 +994,20 @@ and primary-constructor base call with such an argument, and every call with a `
 argument or receiver. Those calls now give rows. A row whose target is the one candidate the
 call's arguments admit carries the new evidence kind `SourceCandidate` (score 3, source
 `roslyn-source-candidate`); a row whose target is a guess between several admitted candidates
-carries `SourceRoslynVirtualCandidate` (score 1), so reachability does not rank the guess as a
-bound call.
+carries `SourceRoslynVirtualCandidate` (score 1, the score of a virtual-dispatch candidate). In
+`dataflows` such a guess gives no method edge, so no exploit chain runs through it.
 
 `TargetId` is the candidate the call's known arguments admit when every candidate lies in one
 assembly, so the row credits that assembly's package purl as a bound call does. The admission
 test reads the arguments Roslyn can still reason about on a call that did not bind: an explicit
-`ref`, `out` or `in` keyword must match the parameter's, an `out var` declaration narrows the
-candidates by its spelled type (`out long v` admits only parameters a `long` binds), a `null`
-literal is admitted only by parameters that can hold null, and a typeless argument (a lambda, a
-method group, `default`, a collection expression) rules out the candidates Roslyn classifies no
-conversion for. When the candidates span several assemblies the target is `Candidates:<name>`
+`ref`, `out` or `in` keyword must match the parameter's, and an argument passed that way must
+have exactly the parameter's type (an `int` variable or `out int v` admits neither `ref double`
+nor `out double`; `out var` and a discard admit any type). A `null` literal is admitted only by
+parameters that can hold null, and a method group, `default` or a collection expression rules
+out the candidates Roslyn classifies no conversion for. A lambda that binds is treated the same
+way; a lambda whose body does not bind converts to nothing, so it is admitted by a delegate (or
+an expression tree of one) that takes as many parameters as the lambda declares, and by nothing
+else. When the candidates span several assemblies the target is `Candidates:<name>`
 and the row has no purl; a call on a `dynamic` receiver is `Dynamic:<name>`, and a dynamic
 element access appends the brackets (`Dynamic:handlers[]`). A call with a `dynamic` argument
 gives one row per admitted candidate (up to 64), because the runtime may choose any of them,
@@ -1013,9 +1016,11 @@ so an event projector that calls `When((dynamic)@event)` now reaches every `When
 several candidates or is not a member. When every candidate is declared in source, a
 candidate in the caller's own project is preferred, so two projects that declare the same
 type no longer point each other's calls at one copy; `methods`, `dataflows` and `crypto`
-apply the same preference. A row with a member target renders `Arguments` as the target's
-parameter types, exactly as the bound row of the same call does, while `ArgumentExpressions`
-keeps the call's source text; a row without a target renders the argument expressions.
+apply the same preference. A row with a member target renders `CalledMethod` and `Arguments`
+the way the bound row of the same call does: an extension call names its static method with
+the type arguments the receiver gave it, and `Arguments` lists that method's parameter types,
+receiver first. `ArgumentExpressions` keeps the call's source text, and a row without a target
+renders the argument expressions.
 
 A call whose receiver resolved but whose member the compilation cannot see (an extension
 method from a package that was not restored, `connection.Query<T>(...)`) is now a
@@ -1025,16 +1030,18 @@ method from a package that was not restored, `connection.Query<T>(...)`) is now 
 slice diagnostic counts the kept and dropped call sites by reason. Past the per-file cap a
 site gives no row, but the source methods its candidates name still stay out of `DeadCode`.
 A call on the result of an inner call that failed gives no row of its own, however the
-receiver is spelled: parentheses, `await`, `!`, a cast, a chain of member reads and a
-conditional access are walked through to the call that carries the failure. On a
+receiver is spelled: parentheses, `await`, a logical not, a null-forgiving `!`, a cast, an
+element access, a chain of member reads and a conditional access are walked through to the call
+that carries the failure. On a
 mixed-target tree, a call whose argument has an error type (a source-generated type the
 compilation has not seen) keeps its candidate rows when every project of the tree is
 restored, because restoring cannot type that argument and the mixed-tree unresolved shape
 would misdescribe it.
 In `dataflows`, a sink reached through such a call keeps its slice (sinks are matched against
-the candidates' qualified names, where the call's text was matched before), and a sink
-pattern that matches the call's receiver takes its taint from the receiver, as on a bound
-call. In `crypto`, a call whose candidates are all the same API, such as
+the candidates' qualified names, where the call's text was matched before), and the receiver
+carries its taint as on a bound call: an instance call's receiver reaches a sink pattern that
+admits the receiver, and an extension call's receiver is the first argument of its static
+method. In `crypto`, a call whose candidates are all the same API, such as
 `Rfc2898DeriveBytes.Pbkdf2` with a source-generated argument, is recorded and its argument
 findings (iteration count, hash algorithm) are reported; the chosen overload can differ from
 the one the build binds when an argument's type is unknown. `crypto` now skips `obj/`, `bin/`

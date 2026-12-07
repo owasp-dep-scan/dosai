@@ -534,6 +534,43 @@ public static class Program
         Assert.Contains(slice.Diagnostics!, diagnostic => diagnostic.Contains("SourceCandidate", StringComparison.Ordinal) && diagnostic.Contains("OverloadResolutionFailure", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("public static void Run(string s) { }", 0)]
+    [InlineData("", 1)]
+    public void DataFlows_AGuessBetweenCandidates_GivesNoExploitChain(string otherOverload, int chains)
+    {
+        using var fixture = new TempDir();
+        var program = $$"""
+using System;
+using System.Diagnostics;
+
+public static class Helper
+{
+    {{otherOverload}}
+    public static void Run(object o) { Process.Start(Console.ReadLine()); }
+}
+
+public static class Program
+{
+    public static void Main(string[] args)
+    {
+        Helper.Run(AppJson.Default.Order.Type.Name);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Path, null);
+
+        // With two overloads the call's argument admits both, and the first in ordinal order
+        // (the object one, which holds the sink) is a guess: no exploit chain may run through
+        // it. With one overload the call names its target, and the chain stands.
+        Assert.Single(result.Slices);
+        Assert.Equal(chains, result.ExploitChains.Count(chain => chain.CallPath.Contains("Helper.Run(object):void")));
+    }
+
     [Fact]
     public void Methods_DynamicElementInvocation_IsNamedAfterTheReceiver()
     {

@@ -4024,8 +4024,11 @@ public static partial class DataFlowAnalyzer
                     RecordMethodEdge(candidate);
                 }
             }
-            else
+            else if (!call.IsGuess)
             {
+                // Exploit chains follow method edges, so a guess between several candidates
+                // gives none: only a call with one admitted target, or every target of a
+                // late-bound call, is an edge.
                 RecordMethodEdge(call.Target);
             }
 

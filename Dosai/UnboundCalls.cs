@@ -55,6 +55,14 @@ internal sealed class UnboundCall
     public IMethodSymbol? Target => SpansAssemblies || Narrowed.Count == 0 ? null : Narrowed[0];
 
     /// <summary>
+    ///     Whether <see cref="Target" /> is a guess: a call that is not late-bound kept more than
+    ///     one candidate, and the first in ordinal order was taken for convenience. A guess is
+    ///     never a method edge or a step of an exploit chain, and its methods row scores as a
+    ///     virtual candidate.
+    /// </summary>
+    public bool IsGuess => Kind == UnboundCallKind.Candidates && !IsLateBound && Target is not null && Narrowed.Count > 1;
+
+    /// <summary>
     ///     Whether every narrowed candidate is the same API: one containing type and one member
     ///     name, so a check that depends only on the API (a sink pattern, a crypto rule) holds
     ///     whichever overload the build would choose.
