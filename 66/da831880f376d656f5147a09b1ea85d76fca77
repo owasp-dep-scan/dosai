@@ -1,0 +1,19 @@
+Dosai.Tests/Issue138TrustedPackageFolderTests.cs
+  s_2dcc86c95ef181::t_87dada0baba7d7 1-174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66da831880f376d656f5147a09b1ea85d76fca77",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
