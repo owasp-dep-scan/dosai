@@ -1,0 +1,25 @@
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_3bb5d7570fcca5::t_f712c6b8283298 1-118,120-127,131-139,144-150,152,154-165,167-176,179-180,182-185,187-199,201,203-240,242-278,281,284-290,292-294,299-300,302,305,308-500,502-513,515-525,527-532,535-542,544-564
+  s_3bb5d7570fcca5::t_c386617744753e 140-143,181
+  s_3bb5d7570fcca5::t_30199a4956e343 153,166,177-178,186,501,514,526,533-534,543
+  s_3bb5d7570fcca5::t_d8ce7e78368be4 119,128-130,151
+  s_3bb5d7570fcca5::t_b98e5978ecce80 200,202
+  s_3bb5d7570fcca5::t_6bf51d5df8e1a8 241,279-280,282-283
+  s_3bb5d7570fcca5::t_59a42f302c9350 291,295-298,301,303-304,306-307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b466799a195f7fea23e36dbb536ef99937fc6c70",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
