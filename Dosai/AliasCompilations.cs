@@ -296,66 +296,70 @@ internal static class AliasCompilations
     /// <summary>
     ///     Whether an analyzed file outside every project is compiled by a
     ///     <c>&lt;Compile Include&gt;</c> pattern: a literal path, or one where <c>**</c>
-    ///     matches whole directories and <c>*</c> with <c>?</c> match within one segment.
+    ///     matches any number of whole directories and <c>*</c> with <c>?</c> match within one
+    ///     segment. Segments compare as the platform's file system does
+    ///     (<see cref="SafeFileRead.PathComparison" />).
     /// </summary>
-    private static bool MatchesLink(string pattern, string candidate)
+    /// <remarks>
+    ///     Consecutive <c>**</c> segments are one, and the match runs over (pattern segment,
+    ///     path segment) states, keeping which path prefixes the pattern so far can match, so the
+    ///     work is the product of the two segment counts whatever the pattern repeats.
+    /// </remarks>
+    internal static bool MatchesLink(string pattern, string candidate)
     {
-        var patternSegments = pattern.Replace('\\', '/').Split('/');
+        var patternSegments = CollapseGlobstars(pattern.Replace('\\', '/').Split('/'));
         var candidateSegments = candidate.Replace('\\', '/').Split('/');
-        var index = 0;
-        for (var i = 0; i < patternSegments.Length; i++)
+        var reachable = new bool[candidateSegments.Length + 1];
+        var next = new bool[candidateSegments.Length + 1];
+        reachable[0] = true;
+        foreach (var segment in patternSegments)
         {
-            if (patternSegments[i] == "**")
+            var any = false;
+            if (segment == "**")
             {
-                for (var skip = index; skip <= candidateSegments.Length; skip++)
+                var running = false;
+                for (var j = 0; j <= candidateSegments.Length; j++)
                 {
-                    if (MatchesSegments(patternSegments, candidateSegments, i + 1, skip))
-                    {
-                        return true;
-                    }
+                    running |= reachable[j];
+                    next[j] = running;
+                    any |= running;
                 }
-
-                return false;
+            }
+            else
+            {
+                next[0] = false;
+                for (var j = 1; j <= candidateSegments.Length; j++)
+                {
+                    next[j] = reachable[j - 1] && MatchesSegment(segment, candidateSegments[j - 1]);
+                    any |= next[j];
+                }
             }
 
-            if (index >= candidateSegments.Length || !MatchesSegment(patternSegments[i], candidateSegments[index]))
+            if (!any)
             {
                 return false;
             }
 
-            index++;
+            (reachable, next) = (next, reachable);
         }
 
-        return index == candidateSegments.Length;
+        return reachable[candidateSegments.Length];
     }
 
-    private static bool MatchesSegments(string[] pattern, string[] candidate, int i, int j)
+    private static List<string> CollapseGlobstars(string[] segments)
     {
-        while (i < pattern.Length)
+        var collapsed = new List<string>(segments.Length);
+        foreach (var segment in segments)
         {
-            if (pattern[i] == "**")
+            if (segment == "**" && collapsed.Count > 0 && collapsed[^1] == "**")
             {
-                for (var skip = j; skip <= candidate.Length; skip++)
-                {
-                    if (MatchesSegments(pattern, candidate, i + 1, skip))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
+                continue;
             }
 
-            if (j >= candidate.Length || !MatchesSegment(pattern[i], candidate[j]))
-            {
-                return false;
-            }
-
-            i++;
-            j++;
+            collapsed.Add(segment);
         }
 
-        return j == candidate.Length;
+        return collapsed;
     }
 
     private static bool MatchesSegment(string pattern, string value)
@@ -365,13 +369,14 @@ internal static class AliasCompilations
             return string.Equals(pattern, value, SafeFileRead.PathComparison);
         }
 
+        var ignoreCase = SafeFileRead.PathComparison == StringComparison.OrdinalIgnoreCase;
         var p = 0;
         var n = 0;
         var star = -1;
         var mark = 0;
         while (n < value.Length)
         {
-            if (p < pattern.Length && (pattern[p] == '?' || pattern[p] == value[n]))
+            if (p < pattern.Length && (pattern[p] == '?' || SameChar(pattern[p], value[n], ignoreCase)))
             {
                 p++;
                 n++;
@@ -398,6 +403,9 @@ internal static class AliasCompilations
         }
 
         return p == pattern.Length;
+
+        static bool SameChar(char left, char right, bool ignoreCase) =>
+            left == right || (ignoreCase && char.ToUpperInvariant(left) == char.ToUpperInvariant(right));
     }
 
     /// <summary>

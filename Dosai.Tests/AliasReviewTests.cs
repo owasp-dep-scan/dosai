@@ -330,4 +330,31 @@ public static class Gateway
         // The third project's method keeps its signature complete, so the call through it binds.
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "Go", 7).EvidenceKind);
     }
+
+    [Fact]
+    public void Methods_CompileIncludeWithRepeatedGlobstars_FinishesQuickly()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        var deep = System.IO.Path.Combine([fixture.Path, "Shared", .. Enumerable.Range(0, 12).Select(index => "d" + index)]);
+        Write(deep, "Guard.cs", "namespace SharedNs; internal static class Guard { public static int NotNull(object value) => 1; }");
+        WriteProject(fixture.Path, "A", $"""
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+    <Compile Include="../{string.Concat(Enumerable.Repeat("**/", 30))}nomatch.cs" />
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "Program.cs", """
+extern alias Time;
+namespace A;
+public static class Gateway
+{
+    public static long Now() => Time::Clock.Instant.Now(1);
+}
+""");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"analysis took {watch.Elapsed}");
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "Now", 5).EvidenceKind);
+    }
 }
