@@ -990,15 +990,13 @@ internal static partial class AssemblyCallGraphAnalyzer
 
     /// <summary>
     ///     The assembly a TypeReference chain resolves to, or the empty string for shapes with
-    ///     no assembly scope. The chain is walked without recursion and no row feeds the walk
-    ///     twice: the metadata of an inspected assembly is untrusted, and a row whose scope is
-    ///     the row itself recursed here until the stack overflowed and took the run down (the
-    ///     state-machine member lists of dataflows, crypto and agent-context reach it; review
-    ///     of the 2026-12 IL work).
+    ///     no assembly scope. The metadata of an inspected assembly is untrusted, and a row may
+    ///     name itself or an earlier row as its scope: the walk is iterative and stops after
+    ///     <see cref="MaxNestingDepth" /> rows, which also ends such a cycle without a set of
+    ///     visited rows to allocate per type name.
     /// </summary>
     private static string ResolveTypeReferenceAssemblyName(MetadataReader reader, EntityHandle scope)
     {
-        var seen = new HashSet<EntityHandle>();
         for (var depth = 0; depth < MaxNestingDepth; depth++)
         {
             switch (scope.Kind)
@@ -1006,11 +1004,6 @@ internal static partial class AssemblyCallGraphAnalyzer
                 case HandleKind.AssemblyReference:
                     return reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name);
                 case HandleKind.TypeReference:
-                    if (!seen.Add(scope))
-                    {
-                        return string.Empty;
-                    }
-
                     scope = reader.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope;
                     continue;
                 default:
