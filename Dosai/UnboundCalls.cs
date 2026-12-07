@@ -75,8 +75,8 @@ internal sealed class UnboundCall
 
 /// <summary>
 ///     What the classification of one file's call sites remembers between sites: whether a
-///     call carries the failure of the chain it heads, and whether a lambda argument binds. One instance per walker; the walkers
-///     of a file run on one thread, so the table needs no lock.
+///     call carries the failure of the chain it heads, and whether a lambda argument binds.
+///     Each walker owns one, so no table is shared across files or threads.
 /// </summary>
 internal sealed class UnboundCallMemo
 {
@@ -86,7 +86,7 @@ internal sealed class UnboundCallMemo
     /// <summary>Whether a lambda argument's body has a binding error, by its syntax node.</summary>
     internal Dictionary<SyntaxNode, bool> FailingLambdas { get; } = new();
 
-    /// <summary>The calls the receiver walks bound in all, memoized ones not counted again.</summary>
+    /// <summary>How many calls the receiver walks looked up; a memoized answer is not counted again.</summary>
     internal int WalkSteps { get; set; }
 }
 

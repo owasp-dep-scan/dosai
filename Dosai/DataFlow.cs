@@ -3977,8 +3977,8 @@ public static partial class DataFlowAnalyzer
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
         ///     patterns are matched against the candidates' qualified names through the pattern
-        ///     index, as for a bound call, where the call's text (<c>Process.Start(...)</c>) never
-        ///     matched the qualified pattern. An argument is a sink argument when the parameter it
+        ///     index, as for a bound call: the call's text (<c>Process.Start(...)</c>) does not
+        ///     match a qualified pattern. An argument is a sink argument when the parameter it
         ///     passes to is one in any admitted candidate. Returns whether the call named
         ///     candidates, which retires the text fallback.
         /// </summary>

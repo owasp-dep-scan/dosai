@@ -5470,9 +5470,7 @@ public static partial class Dosai
             }
             // The site id is per call, not per chain: the statement's start and where the
             // callee's own spelling ends (its name token's position in the full span), which
-            // two calls of one chain never share. The two starts used here before collapsed
-            // every call of a chain into the chain's first site, and the cap stopped counting
-            // past it.
+            // two calls of one chain never share, so the cap counts every call of a chain.
             var siteId = (syntax.FullSpan.Start, (calleeSyntax ?? syntax).FullSpan.End);
             var siteIsKnown = recordedSites.Contains(siteId);
             if (!siteIsKnown && capCountedSites >= MaxUnresolvedCallsPerFileSize)
