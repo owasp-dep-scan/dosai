@@ -920,7 +920,9 @@ Actions are inherited. A controller exposes the public instance members of itsel
 every base up to `ControllerBase`, `Controller` or `object`: an override replaces its base,
 both members of a `new` pair stay, and routing attributes come from the nearest method of
 the override chain that declares any, so an override with its own `[HttpPost]` replaces the
-base's `[HttpGet]` and an override without attributes inherits the base's. `[NonAction]`,
+base's `[HttpGet]` and an override without attributes inherits the base's. An override
+replaces its base even when it is no action itself, so a `[NonAction]` override hides the
+base action. `[NonAction]`,
 `[ActionName]`, `[Authorize]`, `[AllowAnonymous]`, `[Area]` and `[ApiController]` are
 inherited the same way, and a `[NonController]` or `[Controller]` on any base decides the
 derived type. A base's `[Route]` (nearest declaring type wins, at any depth) prefixes every
@@ -939,16 +941,19 @@ Static, generic, and `object`-override members are not actions; only the impleme
 `IDisposable.Dispose` is skipped, so a `new Dispose()` is an action.
 
 Conventional expansion follows the registered patterns, `MapControllerRoute` and
-`MapAreaControllerRoute` alike: an area registration records its area name as a default that
-also constrains the match, so only the controllers of that area expand under its pattern,
-with the area prefix on the path. `{controller}`, `{action}` and
-`{area}` substitute their concrete values (the area from an inherited `[Area]`), every
-other parameter segment stays verbatim (`{id?}`), and a pattern is not applied to an action
-whose route values it cannot take: `{area:exists}` matches only controllers with an area, a
-controller with an `[Area]` matches only patterns that carry an `{area}` parameter, and a
-`defaults:` entry for a key the pattern has no parameter for constrains the pattern to the
-named controller (`blog/...` with `defaults: new { controller = "Blog" }` maps the blog
-controller's actions only). When no conventional pattern is registered anywhere in the
+`MapAreaControllerRoute` alike, with named arguments and constant patterns and area names
+(`AreaNames.Admin`) read like literals. `{controller}`, `{action}` and `{area}` substitute
+their concrete values (the area from an inherited `[Area]`), and every other parameter
+segment keeps its name (`{id}`). Both passes decide whether a pattern serves an action by
+one rule, the test ASP.NET makes for the action's required route values (area, controller
+and action): a value the pattern has a parameter for is accepted, and any other value must
+equal the registration's default for that key. So an area registration, which records its
+area name as a default, serves the controllers of that area only, with the area prefix on
+the path; `{area:exists}` serves only controllers with an area; a controller with an
+`[Area]` is served only by patterns that carry an `{area}` parameter or fix its area; and
+`defaults: new { controller = "Blog" }` on `blog/...` maps the blog controller's actions
+only. A default for any other key (`new { foo = "bar" }`) does not constrain the match, as
+in ASP.NET; such a default used to drop the whole pattern. When no conventional pattern is registered anywhere in the
 scanned set and the set contains the host's startup code, no conventional endpoints are
 invented; a scan that cannot see the host keeps the `{controller}/{action}` fallback.
 
@@ -958,14 +963,24 @@ a base of a referenced library keeps its templates, attributes and declaring typ
 anonymous object a `defaults:` argument builds is decoded from the constructor call. A
 property or event accessor is not an action there, the way reflection's `GetMethods()` never
 returns one, and a `new` slot that hides a base member keeps none of the hidden member's
-attributes, where the slot inheritance of overrides still applies. A controller chain that
-carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the source pass does.
+attributes, where the slot inheritance of overrides still applies. An override is matched to
+its base member by name and parameter types, with a generic base's type parameters replaced
+by the arguments the controller closes it with (`Find(T)` of `GenOne<T>` under
+`Gen1Controller : GenOne<int>`), nested parameter types told apart by their declaring type
+(`Put(A.Dto)` and `Put(B.Dto)`), and a base that does not override the member skipped
+rather than ending the chain. `MapAreaControllerRoute` records its area like the source
+pass does, and two registrations of one pattern with different defaults stay apart. A
+controller chain that carries both `[Authorize]` and `[AllowAnonymous]` reports both, as the
+source pass does.
 
 Attribute-route paths and conventional paths now agree on the bare-parameter form: the
 constraint markers are dropped on both sides (`{userid:int}` and `{id:int?}` both reach
 the path as `{userid}` and `{id}`), while `RouteParameters` keeps the constraints. 5.0
 dropped them on the conventional side too, but dropped a whole optional segment instead
-of its marker: a conventional `{id?}` now keeps the segment as `{id}`.
+of its marker: a conventional `{id?}` now keeps the segment as `{id}`. The optional marker
+is kept in `RouteParameters[].Optional`, which is true for `{id?}` and `{id:int?}` in both
+passes and both routing kinds, so a consumer can still tell an optional segment from a
+required one.
 
 Two id and linking changes follow:
 
