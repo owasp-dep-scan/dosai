@@ -3971,24 +3971,7 @@ public static partial class DataFlowAnalyzer
         }
 
         private readonly UnboundCallMemo unboundCallMemo = new();
-
-        /// <summary>
-        ///     Among candidates that are all declared in source, the ones in the caller's own
-        ///     project: the same rule the methods walker applies, so all three commands name the
-        ///     same target.
-        /// </summary>
-        private bool InCallerProject(IMethodSymbol candidate)
-        {
-            var callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(basePath, sourceFilePath, ".csproj");
-            if (callerProjectDirectory is null)
-            {
-                return false;
-            }
-
-            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
-            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(basePath, file, ".csproj") is { } candidateProject
-                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
-        }
+        private Func<IMethodSymbol, bool>? inCallerProject;
 
         /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
@@ -4006,7 +3989,8 @@ public static partial class DataFlowAnalyzer
                 return false;
             }
 
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, InCallerProject);
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, sourceFilePath);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, inCallerProject);
             if (call.Candidates.Count == 0)
             {
                 return false;

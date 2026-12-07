@@ -208,6 +208,42 @@ internal static class UnboundCalls
     }
 
     /// <summary>
+    ///     The <c>preferred</c> filter of <see cref="Classify" /> for the calls of one file: among
+    ///     candidates that are all declared in source (two projects of one family that both
+    ///     declare <c>Tools.Helpers</c>), the ones whose nearest <c>.csproj</c> directory is the
+    ///     calling file's. The caller's project and each candidate file's project are looked up
+    ///     once; the filter belongs to one walker of one file and is never shared across files.
+    /// </summary>
+    public static Func<IMethodSymbol, bool> CallerProjectFilter(string root, string file)
+    {
+        string? callerProject = null;
+        var callerResolved = false;
+        var projectByFile = new Dictionary<string, string?>(StringComparer.Ordinal);
+        return candidate =>
+        {
+            if (!callerResolved)
+            {
+                callerProject = TargetFrameworkDetection.ProjectDirectoryOf(root, file, ".csproj");
+                callerResolved = true;
+            }
+
+            if (callerProject is null
+                || candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath is not { } candidateFile)
+            {
+                return false;
+            }
+
+            if (!projectByFile.TryGetValue(candidateFile, out var candidateProject))
+            {
+                candidateProject = TargetFrameworkDetection.ProjectDirectoryOf(root, candidateFile, ".csproj");
+                projectByFile[candidateFile] = candidateProject;
+            }
+
+            return candidateProject is not null && string.Equals(candidateProject, callerProject, SafeFileRead.PathComparison);
+        };
+    }
+
+    /// <summary>
     ///     The parameter each argument of the call passes to <paramref name="method" />, by
     ///     position or by name (a trailing <c>params</c> parameter takes the rest); null for an
     ///     argument the method has no parameter for.

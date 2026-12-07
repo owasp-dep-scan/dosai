@@ -5410,9 +5410,8 @@ public static partial class Dosai
         private readonly Dictionary<string, int> droppedUnboundSites = new(StringComparer.Ordinal);
         private readonly HashSet<string> candidateMethodIds = new(StringComparer.Ordinal);
         private readonly HashSet<(string SiteKey, string CallerId, string TargetId)> recordedCandidateRows = [];
-        private string? callerProjectDirectory;
-        private bool callerProjectResolved;
         private readonly UnboundCallMemo unboundCallMemo = new();
+        private Func<IMethodSymbol, bool>? inCallerProject;
 
         /// <summary>Call sites of this file kept as <c>SourceCandidate</c> rows, by candidate reason.</summary>
         public IReadOnlyDictionary<string, int> KeptCandidateSites => keptCandidateSites;
@@ -5433,29 +5432,6 @@ public static partial class Dosai
             {
                 counts[reason] = counts.GetValueOrDefault(reason) + 1;
             }
-        }
-
-        /// <summary>
-        ///     Among candidates that are all declared in source (two projects of one family that
-        ///     both declare <c>Tools.Helpers</c>), the ones in the caller's own project: the
-        ///     nearest project directory of each file, which is a pure function of the tree.
-        /// </summary>
-        private bool InCallerProject(IMethodSymbol candidate)
-        {
-            if (!callerProjectResolved)
-            {
-                callerProjectDirectory = TargetFrameworkDetection.ProjectDirectoryOf(rootPath, sourceFilePath, ".csproj");
-                callerProjectResolved = true;
-            }
-
-            if (callerProjectDirectory is null)
-            {
-                return false;
-            }
-
-            var file = candidate.Locations.FirstOrDefault(location => location.IsInSource)?.SourceTree?.FilePath;
-            return file is not null && TargetFrameworkDetection.ProjectDirectoryOf(rootPath, file, ".csproj") is { } candidateProject
-                && string.Equals(candidateProject, callerProjectDirectory, SafeFileRead.PathComparison);
         }
 
         /// <summary>
@@ -5511,7 +5487,8 @@ public static partial class Dosai
                 return;
             }
 
-            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, unboundCallMemo, InCallerProject);
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(rootPath, sourceFilePath);
+            var call = UnboundCalls.Classify(model, syntax, renderCache.Signature, lateBound, unboundCallMemo, inCallerProject);
             foreach (var candidate in call.Narrowed.Count > 0 ? call.Narrowed : call.Candidates)
             {
                 if (candidate.Locations.Any(location => location.IsInSource))

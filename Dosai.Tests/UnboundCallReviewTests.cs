@@ -711,10 +711,82 @@ public static class Helpers
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // Two projects declare Tools.Helpers.Run; the caller's own project wins, the same way
-        // the data-flow and crypto walkers now narrow.
+        // Two projects declare Tools.Helpers.Run; the copy in the caller's own project is the
+        // target.
         var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Run", StringComparison.Ordinal));
         Assert.Equal("Tools.Helpers.Run(string):string", call.TargetId);
+    }
+
+    [Fact]
+    public void AllCommands_NameTheCallerProjectsCopy_WhenTheCopiesRenderDifferently()
+    {
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Caller.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Tools/Tools.csproj" />
+  </ItemGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Program.cs", """
+using System;
+
+namespace CallerNs;
+public static class Program
+{
+    public static void Main()
+    {
+        Console.WriteLine(MD5.Run(Console.ReadLine(), AppJson.Default.Order.Type.Name));
+    }
+}
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Tools.cs", """
+public static class MD5
+{
+    public static string Run(string value, string other) => value;
+}
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Json.cs", JsonContext);
+        Write(System.IO.Path.Combine(fixture.Path, "Tools"), "Tools.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Tools"), "Tools.cs", """
+public static class MD5
+{
+    public static string Run(string value, object other) => value + "!";
+}
+""");
+        var patternsPath = System.IO.Path.Combine(fixture.Path, "patterns.json");
+        File.WriteAllText(patternsPath, """
+{ "sinks": [ { "kind": "Method", "match": "Contains", "pattern": "MD5.Run", "category": "sql", "sinkParameters": ["value"] } ] }
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var flows = DataFlowAnalyzer.Analyze(fixture.Path, patternsPath);
+        var crypto = CryptoAnalyzer.Analyze(fixture.Path);
+
+        // Both projects declare MD5.Run; the two copies render different ids, and the object
+        // one sorts first. Each command names the caller's own copy: methods as the target,
+        // dataflows as the sink, crypto as the operation's symbol.
+        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Run", StringComparison.Ordinal));
+        Assert.Equal("MD5.Run(string,string):string", call.TargetId);
+        var sinkIds = flows.Slices.Select(flow => flow.SinkId).ToHashSet();
+        var sink = Assert.Single(flows.Nodes, node => sinkIds.Contains(node.Id) && node.Symbol!.StartsWith("MD5.Run(", StringComparison.Ordinal));
+        Assert.Equal("MD5.Run(string,string)", sink.Symbol);
+        Assert.Contains(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,string)");
+        Assert.DoesNotContain(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,object)");
     }
 
     private static string NuGetCache() =>
