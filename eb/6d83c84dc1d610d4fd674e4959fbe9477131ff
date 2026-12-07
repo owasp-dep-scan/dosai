@@ -1,0 +1,19 @@
+Dosai.Tests/AssemblyDataFlowReviewTests.cs
+  s_3bb5d7570fcca5::t_12bec1d827434a 302-342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb6d83c84dc1d610d4fd674e4959fbe9477131ff",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
