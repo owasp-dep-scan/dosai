@@ -489,6 +489,47 @@ public sealed class AssemblyDataFlowReviewTests
         Assert.Contains(result.Slices, slice => slice.SinkCategory == "command" && nodes[slice.SinkId].Symbol == "Program.A(string)");
     }
 
+    /// <summary>
+    ///     The delegate a method built over its own <c>ldftn</c> reaches the Invoke through a
+    ///     <c>dup</c>, a cast, or a branch that joins a path holding a field delegate. The
+    ///     summary interpreter carries the construction site through each of them and keeps the
+    ///     two paths of a join apart, so every shape summarizes the sink in <c>Exec</c>,
+    ///     whichever path the worklist visits first.
+    /// </summary>
+    [Theory]
+    [InlineData(OptimizationLevel.Debug)]
+    [InlineData(OptimizationLevel.Release)]
+    public void DataFlows_OwnDelegateThroughDupCastAndJoin_KeepsTheTargetsSink(OptimizationLevel optimization)
+    {
+        using var fixture = new IlFixture();
+        fixture.Emit("Shapes", """
+            using System;
+            using System.Diagnostics;
+            public static class Runner
+            {
+                public static Func<string, string> Hook = v => v.ToUpperInvariant();
+                public static string ExecFirst(string text, bool c) { Func<string, string> d = Exec; if (c) d = Hook; return d(text); }
+                public static string HookFirst(string text, bool c) { Func<string, string> d = Hook; if (c) d = Exec; return d(text); }
+                public static string Ternary(string text, bool c) { Func<string, string> d = c ? Hook : Exec; return d(text); }
+                public static string Cast(string text) { object o = (Func<string, string>)Exec; return ((Func<string, string>)o)(text); }
+                public static string Chained(string text) { Func<string, string> a, b; a = b = Exec; return b(text); }
+                private static string Exec(string value) => Process.Start(value).ProcessName;
+            }
+            """, optimization);
+
+        DataFlowResult result;
+        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
+        {
+            result = DataFlowAnalyzer.Analyze(fixture.Output);
+        }
+
+        var sinks = result.MethodSummaries.ToDictionary(summary => summary.Method, summary => summary.SinkParameterIndexes, StringComparer.Ordinal);
+        foreach (var method in new[] { "Runner.ExecFirst(string,bool):string", "Runner.HookFirst(string,bool):string", "Runner.Ternary(string,bool):string", "Runner.Cast(string):string", "Runner.Chained(string):string" })
+        {
+            Assert.True(sinks.TryGetValue(method, out var indexes) && indexes.Contains(0), $"{method} does not sink its text parameter");
+        }
+    }
+
     /// <summary>The sink call sites a report reaches through a callee summary: (call symbol, summarized callee).</summary>
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices

@@ -3020,7 +3020,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Dup)
             {
-                state.Push(state.Stack.Count > 0 ? state.Stack[^1] : null);
+                state.Push(state.Stack.Count > 0 ? state.Stack[^1] : null, state.TopOrigin);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -3060,7 +3060,9 @@ public static partial class DataFlowAnalyzer
 
             if (IsTaintPreservingConversion(opCode))
             {
-                state.Push(state.Pop());
+                // The same object: a cast keeps the delegate this method built.
+                var (converted, convertedOrigin) = state.PopWithOrigin();
+                state.Push(converted, convertedOrigin);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -5963,10 +5965,10 @@ public static partial class DataFlowAnalyzer
         public Dictionary<int, AssemblySummaryTaint?> Locals { get; } = locals;
         public Dictionary<int, AssemblySummaryTaint?> Arguments { get; } = arguments;
 
-        // The instruction that produced each stack value (the IL offset of its load, call or
-        // construction), and the same for locals and arguments: an Invoke is only rewritten to
-        // the method's own ldftn target when its receiver is the delegate object a newobj in
-        // this method built (review of the 2026-12 IL work).
+        // The construction that produced each stack value (the IL offset of its newobj or
+        // ldftn), and the same for locals and arguments: an Invoke is only rewritten to the
+        // method's own ldftn target when its receiver is the delegate object a newobj in this
+        // method built.
         public List<int?> Origins { get; private init; } = [.. stack.Select(_ => (int?)null)];
         public Dictionary<int, int> LocalOrigins { get; private init; } = [];
         public Dictionary<int, int> ArgumentOrigins { get; private init; } = [];
@@ -5984,6 +5986,8 @@ public static partial class DataFlowAnalyzer
         }
 
         public AssemblySummaryTaint? Pop() => PopWithOrigin().Taint;
+
+        public int? TopOrigin => Origins.Count > 0 ? Origins[^1] : null;
 
         public (AssemblySummaryTaint? Taint, int? Origin) PopWithOrigin()
         {
@@ -6020,9 +6024,24 @@ public static partial class DataFlowAnalyzer
         }
 
         public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) +
-            // Two paths whose delegate-construction sites differ must not share a state: the
-            // Invoke rewrite reads the set, so a collapsed pair would answer by visit order.
-            (DelegateCtorSites.Count > 0 ? ";D=" + string.Join(',', DelegateCtorSites.Order()) : string.Empty);
+            // Two paths whose delegate-construction sites differ, or that hold such a delegate
+            // in different places, must not share a state: the Invoke rewrite reads both, so a
+            // collapsed pair would answer by visit order. Other origins decide nothing in a
+            // summary and stay out, so they add no states to the budget.
+            (DelegateCtorSites.Count > 0 ? ";D=" + string.Join(',', DelegateCtorSites.Order()) + DelegateOriginSignature() : string.Empty);
+
+        private string DelegateOriginSignature()
+        {
+            var builder = new System.Text.StringBuilder(";O=");
+            for (var index = 0; index < Origins.Count; index++)
+            {
+                if (Origins[index] is { } origin && DelegateCtorSites.Contains(origin)) builder.Append(CultureInfo.InvariantCulture, $"s{index}:{origin},");
+            }
+
+            foreach (var (slot, origin) in LocalOrigins.Where(pair => DelegateCtorSites.Contains(pair.Value)).OrderBy(pair => pair.Key)) builder.Append(CultureInfo.InvariantCulture, $"l{slot}:{origin},");
+            foreach (var (slot, origin) in ArgumentOrigins.Where(pair => DelegateCtorSites.Contains(pair.Value)).OrderBy(pair => pair.Key)) builder.Append(CultureInfo.InvariantCulture, $"a{slot}:{origin},");
+            return builder.ToString();
+        }
     }
 
     /// <summary>
