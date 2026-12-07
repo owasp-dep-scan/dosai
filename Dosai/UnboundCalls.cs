@@ -729,11 +729,65 @@ internal static class UnboundCalls
         };
     }
 
-    /// <summary>The receiver an element access reads from: its member name, else its spelling, bounded.</summary>
-    private static string SpelledReceiver(ExpressionSyntax expression) => expression switch
+    /// <summary>
+    ///     The receiver an element access reads from: its member name, else a name built from
+    ///     its syntax (identifiers, member names, <c>()</c> for a call and <c>[]</c> for an element
+    ///     access, so whitespace, comments and arguments never reach it). A receiver whose span
+    ///     is longer than <see cref="MaxSpelledReceiverLength" /> or that holds any other kind
+    ///     of expression names nothing; the span is checked before anything is rendered.
+    /// </summary>
+    private static string SpelledReceiver(ExpressionSyntax expression)
     {
-        MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
-        IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-        _ => expression.ToString().Length <= 64 ? expression.ToString() : string.Empty
-    };
+        switch (expression)
+        {
+            case MemberAccessExpressionSyntax memberAccess:
+                return memberAccess.Name.Identifier.ValueText;
+            case IdentifierNameSyntax identifier:
+                return identifier.Identifier.ValueText;
+        }
+
+        if (expression.Span.Length > MaxSpelledReceiverLength)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        for (ExpressionSyntax? current = expression; current is not null;)
+        {
+            switch (current)
+            {
+                case IdentifierNameSyntax identifier:
+                    parts.Add(identifier.Identifier.ValueText);
+                    current = null;
+                    break;
+                case ThisExpressionSyntax:
+                    parts.Add("this");
+                    current = null;
+                    break;
+                case MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression } memberAccess:
+                    parts.Add("." + memberAccess.Name.Identifier.ValueText);
+                    current = memberAccess.Expression;
+                    break;
+                case InvocationExpressionSyntax invocation:
+                    parts.Add("()");
+                    current = invocation.Expression;
+                    break;
+                case ElementAccessExpressionSyntax elementAccess:
+                    parts.Add("[]");
+                    current = elementAccess.Expression;
+                    break;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
+                    break;
+                default:
+                    return string.Empty;
+            }
+        }
+
+        parts.Reverse();
+        return string.Concat(parts);
+    }
+
+    /// <summary>The longest receiver span, in characters, a dynamic element invocation is named after.</summary>
+    private const int MaxSpelledReceiverLength = 64;
 }

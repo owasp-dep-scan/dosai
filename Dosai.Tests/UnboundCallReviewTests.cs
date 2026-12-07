@@ -584,6 +584,9 @@ public static class Program
     {
         dynamic handlers = new Action<string>[2];
         handlers[0](Console.ReadLine());
+        handlers /* the getter */ . Get (
+            ) [1](Console.ReadLine());
+        handlers.Get(Console.ReadLine(), Console.ReadLine(), Console.ReadLine(), Console.ReadLine())[2](Console.ReadLine());
     }
 }
 """;
@@ -592,8 +595,12 @@ public static class Program
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.EvidenceKind == AnalysisEvidenceKind.SourceCandidate);
-        Assert.Equal("Dynamic:handlers[]", call.TargetId);
+        // The name keeps member names, calls and element accesses, never the spelling's
+        // whitespace, comments or arguments, and a receiver longer than the bound names
+        // nothing.
+        var targets = slice.MethodCalls!.Where(candidate => candidate.EvidenceKind == AnalysisEvidenceKind.SourceCandidate)
+            .Select(candidate => candidate.TargetId).Where(target => target!.EndsWith("[]", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["Dynamic:[]", "Dynamic:handlers.Get()[]", "Dynamic:handlers[]"], targets);
     }
 
     [Theory]
