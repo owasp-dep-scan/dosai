@@ -1,0 +1,20 @@
+Dosai.Tests/ReferenceSetReviewTests.cs
+  s_3bb5d7570fcca5::t_fba429ff98a556 1-68,70-165
+  s_3bb5d7570fcca5::t_0ea15ecc86e8db 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a55f17aa87d4ca3dba2911fdb4ba7fa81567fcf4",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
