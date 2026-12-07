@@ -626,20 +626,26 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>One type of the chain that leads to a controller: its own metadata reader and place in the scan.</summary>
-    private sealed record IlChainType(int File, TypeDefinitionHandle Handle, string MetadataName, string Name, string Namespace, List<DecodedAttribute> Attributes, MetadataReader Reader);
+    /// <param name="GenericArguments">
+    ///     The type arguments that close this link as the controller derives from it
+    ///     (<c>Int32</c> for <c>GenOne&lt;T&gt;</c> under <c>Gen1Controller : GenOne&lt;int&gt;</c>),
+    ///     empty for the controller itself and for a non-generic base.
+    /// </param>
+    private sealed record IlChainType(int File, TypeDefinitionHandle Handle, string MetadataName, string Name, string Namespace, List<DecodedAttribute> Attributes, MetadataReader Reader, ImmutableArray<string> GenericArguments);
 
     private static List<IlChainType> ControllerChain(IlScanContext scan, int file, TypeDefinitionHandle handle)
     {
         var chain = new List<IlChainType>();
         var currentFile = file;
         var currentHandle = handle;
+        var arguments = ImmutableArray<string>.Empty;
         for (var depth = 0; depth < MaxChainDepth; depth++)
         {
             var reader = scan.Readers[currentFile];
             var type = reader.GetTypeDefinition(currentHandle);
             var name = reader.GetString(type.Name);
             var metadataName = name;
-            chain.Add(new IlChainType(currentFile, currentHandle, metadataName, name, reader.GetString(type.Namespace), Attributes(reader, type.GetCustomAttributes()).ToList(), reader));
+            chain.Add(new IlChainType(currentFile, currentHandle, metadataName, name, reader.GetString(type.Namespace), Attributes(reader, type.GetCustomAttributes()).ToList(), reader, arguments));
             if (name is "ControllerBase" or "Controller" && chain[^1].Namespace == "Microsoft.AspNetCore.Mvc" || chain[^1].Namespace == "System" && name == "Object")
             {
                 break;
@@ -651,11 +657,59 @@ internal static class AssemblyEndpointAnalyzer
                 break;
             }
 
+            arguments = BaseTypeArguments(reader, type.BaseType, arguments);
             currentFile = next.File;
             currentHandle = next.Type;
         }
 
         return chain;
+    }
+
+    /// <summary>Most type arguments a base type instance is read with; inspected metadata is untrusted.</summary>
+    private const int MaxGenericArguments = 64;
+
+    /// <summary>
+    ///     The type arguments of a generic base type instance, rendered as overload keys render
+    ///     types, with the deriving link's own type parameters replaced by
+    ///     <paramref name="context" />, so every link's arguments are those the controller
+    ///     closes it with.
+    /// </summary>
+    private static ImmutableArray<string> BaseTypeArguments(MetadataReader reader, EntityHandle baseType, ImmutableArray<string> context)
+    {
+        if (baseType.Kind != HandleKind.TypeSpecification)
+        {
+            return ImmutableArray<string>.Empty;
+        }
+
+        try
+        {
+            var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)baseType).Signature);
+            if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            blob.ReadSignatureTypeCode();
+            blob.ReadTypeHandle();
+            var count = blob.ReadCompressedInteger();
+            if (count > MaxGenericArguments)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            var decoder = new SignatureDecoder<string, IReadOnlyList<string>?>(TypeNameProvider.Qualified, reader, context);
+            var builder = ImmutableArray.CreateBuilder<string>(count);
+            for (var index = 0; index < count; index++)
+            {
+                builder.Add(decoder.DecodeType(ref blob));
+            }
+
+            return builder.MoveToImmutable();
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+        {
+            return ImmutableArray<string>.Empty;
+        }
     }
 
     /// <summary>Whether a type, or any base of it that the scan can see, carries the attribute.</summary>
@@ -715,117 +769,83 @@ internal static class AssemblyEndpointAnalyzer
     /// <summary>One action of an IL controller: the most-derived method of its slot, with the chain's attributes.</summary>
     private sealed record IlAction(IlChainType Declaring, MethodDefinitionHandle Handle, string MethodName, List<DecodedAttribute> ChainAttributes, List<DecodedAttribute> RoutingAttributes, string ActionName, List<(string Verb, string? Template)> Templates, List<string> ConventionalVerbs);
 
+    /// <summary>One method of an action's override chain: the chain link that declares it and its handle.</summary>
+    private readonly record struct IlChainMethod(IlChainType Link, MethodDefinitionHandle Handle)
+    {
+        public MethodDefinition Definition => Link.Reader.GetMethodDefinition(Handle);
+    }
+
     /// <summary>
     ///     An overload identity a derived type's override can be matched by: the method name
-    ///     plus its parameter types' full names. Definitions and references render alike, so
-    ///     same-name same-arity overloads and their overrides compare across assemblies, where
-    ///     a name and parameter count alone cannot tell <c>Get(int)</c> from <c>Get(string)</c>.
+    ///     plus its parameter types' full names, nested types through their declaring chain
+    ///     (<c>Rv.A/Dto</c>), and the link's type parameters replaced by the arguments the
+    ///     controller closes it with, so <c>Find(T)</c> of <c>GenOne&lt;T&gt;</c> reads
+    ///     <c>Find(Int32)</c> under <c>Gen1Controller : GenOne&lt;int&gt;</c>. Definitions and
+    ///     references render alike, so overloads and their overrides compare across assemblies.
     /// </summary>
-    private static string OverloadKey(MetadataReader reader, MethodDefinition method)
+    private static string OverloadKey(IlChainType link, MethodDefinition method)
     {
-        var parameterTypes = method.DecodeSignature(OverloadSignatureProvider.Instance, null).ParameterTypes;
-        return reader.GetString(method.Name) + "(" + string.Join(",", parameterTypes) + ")";
+        var parameterTypes = method.DecodeSignature(TypeNameProvider.Qualified, link.GenericArguments).ParameterTypes;
+        return link.Reader.GetString(method.Name) + "(" + string.Join(",", parameterTypes) + ")";
     }
 
-    /// <summary>Type names for overload keys: full names for definitions and references alike, generic arguments kept.</summary>
-    private sealed class OverloadSignatureProvider : ISignatureTypeProvider<string, object?>
+    /// <summary>Whether a method is virtual and overrides its base slot (not a `new` slot).</summary>
+    private static bool OverridesBase(MethodDefinition method) =>
+        (method.Attributes & MethodAttributes.Virtual) != 0 && (method.Attributes & MethodAttributes.NewSlot) == 0;
+
+    /// <summary>
+    ///     The override chain of a method declared by <c>chain[index]</c>, most derived first:
+    ///     each step is the virtual member of the nearest deeper link with the same name and
+    ///     overload key. A link that declares no such member is skipped, not the end of the
+    ///     chain (<c>SkipController : MidBase : RootBase</c>, where only the root declares
+    ///     <c>Run</c>), and the chain ends at a `new` slot, which overrides nothing (issue
+    ///     #142's M10).
+    /// </summary>
+    private static List<IlChainMethod> OverrideChain(List<IlChainType> chain, int index, MethodDefinitionHandle handle, string methodName, string key)
     {
-        public static readonly OverloadSignatureProvider Instance = new();
-        public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
-        public string GetByReferenceType(string elementType) => elementType + "&";
-        public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
-        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) => genericType + "<" + string.Join(",", typeArguments) + ">";
-        public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
-        public string GetPinnedType(string elementType) => elementType;
-        public string GetPointerType(string elementType) => elementType + "*";
-        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
-        public string GetSZArrayType(string elementType) => elementType + "[]";
-        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind)
+        var steps = new List<IlChainMethod> { new(chain[index], handle) };
+        for (var deeper = index + 1; deeper < chain.Count && OverridesBase(steps[^1].Definition); deeper++)
         {
-            var definition = reader.GetTypeDefinition(handle);
-            return QualifiedName(reader, definition.Namespace, definition.Name);
-        }
-        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
-        {
-            var reference = reader.GetTypeReference(handle);
-            return QualifiedName(reader, reference.Namespace, reference.Name);
+            var link = chain[deeper];
+            foreach (var candidateHandle in link.Reader.GetTypeDefinition(link.Handle).GetMethods())
+            {
+                var candidate = link.Reader.GetMethodDefinition(candidateHandle);
+                if ((candidate.Attributes & MethodAttributes.Virtual) != 0 && !candidate.Name.IsNil &&
+                    link.Reader.GetString(candidate.Name) == methodName && OverloadKey(link, candidate).Equals(key, StringComparison.Ordinal))
+                {
+                    steps.Add(new IlChainMethod(link, candidateHandle));
+                    break;
+                }
+            }
         }
 
-        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
-            reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
-
-        private static string QualifiedName(MetadataReader reader, StringHandle space, StringHandle name) =>
-            space.IsNil ? reader.GetString(name) : $"{reader.GetString(space)}.{reader.GetString(name)}";
+        return steps;
     }
 
     /// <summary>
-    ///     The method of a chain link that <paramref name="methodName" /> with
-    ///     <paramref name="overloadKey" /> overrides: the same-name same-signature member, or
-    ///     the link's only same-name member when the key cannot be matched.
+    ///     Every action an IL controller exposes, the way reflection's <c>GetMethods()</c> lists
+    ///     them: the public instance non-generic methods of the controller and every base,
+    ///     where an override replaces each member of its chain, even when the override is no
+    ///     action itself (a <c>[NonAction]</c> override hides the base action too).
     /// </summary>
-    private static (MetadataReader Reader, MethodDefinitionHandle Handle)? OverriddenIn(IlChainType link, string methodName, string overloadKey)
-    {
-        var reader = link.Reader;
-        MethodDefinitionHandle? byKey = null;
-        var keyCount = 0;
-        MethodDefinitionHandle? byName = null;
-        var nameCount = 0;
-        foreach (var methodHandle in reader.GetTypeDefinition(link.Handle).GetMethods())
-        {
-            var candidate = reader.GetMethodDefinition(methodHandle);
-            if (candidate.Name.IsNil || reader.GetString(candidate.Name) != methodName)
-            {
-                continue;
-            }
-
-            nameCount++;
-            byName = methodHandle;
-            if (OverloadKey(reader, candidate).Equals(overloadKey, StringComparison.Ordinal))
-            {
-                keyCount++;
-                byKey = methodHandle;
-            }
-        }
-
-        var chosen = keyCount == 1 ? byKey : nameCount == 1 ? byName : null;
-        return chosen is { } handle ? (reader, handle) : null;
-    }
-
-    private static List<IlAction> IlActionsOf(IlScanContext scan, List<IlChainType> chain)
+    private static List<IlAction> IlActionsOf(List<IlChainType> chain)
     {
         var actions = new List<IlAction>();
-        var replaced = new HashSet<string>(StringComparer.Ordinal);
+        var replaced = new HashSet<(int File, MethodDefinitionHandle Handle)>();
         for (var index = 0; index < chain.Count; index++)
         {
             var link = chain[index];
-            var typeDefinition = link.Reader.GetTypeDefinition(link.Handle);
-            var accessors = new HashSet<MethodDefinitionHandle>(EqualityComparer<MethodDefinitionHandle>.Default);
-            foreach (var propertyHandle in typeDefinition.GetProperties())
+            var accessors = AccessorsOf(link);
+            foreach (var methodHandle in link.Reader.GetTypeDefinition(link.Handle).GetMethods())
             {
-                var access = link.Reader.GetPropertyDefinition(propertyHandle).GetAccessors();
-                if (!access.Getter.IsNil) accessors.Add(access.Getter);
-                if (!access.Setter.IsNil) accessors.Add(access.Setter);
-            }
-
-            foreach (var eventHandle in typeDefinition.GetEvents())
-            {
-                var access = link.Reader.GetEventDefinition(eventHandle).GetAccessors();
-                if (!access.Adder.IsNil) accessors.Add(access.Adder);
-                if (!access.Remover.IsNil) accessors.Add(access.Remover);
-            }
-
-            foreach (var methodHandle in typeDefinition.GetMethods())
-            {
-                if (accessors.Contains(methodHandle))
+                var method = link.Reader.GetMethodDefinition(methodHandle);
+                if (accessors.Contains(methodHandle) || replaced.Contains((link.File, methodHandle)) || method.Name.IsNil)
                 {
                     continue;
                 }
 
-                var method = link.Reader.GetMethodDefinition(methodHandle);
                 var methodName = link.Reader.GetString(method.Name);
-                if (method.Name.IsNil || methodName is ".ctor" or ".cctor" ||
+                if (methodName is ".ctor" or ".cctor" ||
                     (method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public ||
                     (method.Attributes & MethodAttributes.Static) != 0 ||
                     method.GetGenericParameters().Count > 0)
@@ -833,79 +853,90 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
 
-                var slot = OverloadKey(link.Reader, method);
-                if (replaced.Contains(slot))
+                var actionChain = OverrideChain(chain, index, methodHandle, methodName, OverloadKey(link, method));
+                foreach (var step in actionChain.Skip(1))
                 {
-                    continue;
+                    replaced.Add((step.Link.File, step.Handle));
                 }
 
-                // The slot's chain follows overrides only (issue #142's M10): a genuine override
-                // walks up, a `new` slot (NewSlot, or hiding a non-virtual member) stands alone
-                // and never inherits the hidden method's attributes. Same-name same-arity
-                // overloads are distinct slots, so an override follows its own base member.
-                var actionChain = new List<(MetadataReader Reader, MethodDefinitionHandle Handle)> { (link.Reader, methodHandle) };
-                var current = method;
-                var currentKey = slot;
-                for (var deeper = index + 1; deeper < chain.Count && (current.Attributes & MethodAttributes.Virtual) != 0 && (current.Attributes & MethodAttributes.NewSlot) == 0; deeper++)
+                if (IlActionOf(chain, actionChain, methodName) is { } action)
                 {
-                    if (OverriddenIn(chain[deeper], methodName, currentKey) is not { } overridden)
-                    {
-                        break;
-                    }
-
-                    actionChain.Add(overridden);
-                    current = overridden.Reader.GetMethodDefinition(overridden.Handle);
-                    currentKey = OverloadKey(overridden.Reader, current);
-                }
-
-                var chainAttributes = actionChain.SelectMany(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes())).ToList();
-                if (chainAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
-                {
-                    continue;
-                }
-
-                // An override of a System.Object member is never an action (issue #143's M15):
-                // the controller chain declares none of ToString, Equals or GetHashCode.
-                if (methodName is "ToString" or "Equals" or "GetHashCode" && (method.Attributes & MethodAttributes.Virtual) != 0)
-                {
-                    continue;
-                }
-
-                // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
-                if (methodName == "Dispose" && !method.GetParameters().Any(handle => link.Reader.GetParameter(handle).SequenceNumber > 0) &&
-                    (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
-                {
-                    continue;
-                }
-
-                // ASP.NET reads route attributes from the action itself or from the root of its
-                // override chain (GetBaseDefinition), never from a middle override: an override
-                // with its own attribute replaces the base-most declaration's, and one without
-                // inherits the base-most declaration's.
-                var routing = RoutingAttributesOf(actionChain[0]);
-                if (routing.Count == 0)
-                {
-                    routing = RoutingAttributesOf(actionChain[^1]);
-                }
-                var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
-                var templates = GroupRoutingAttributes(routing);
-                actions.Add(new IlAction(
-                    link,
-                    methodHandle,
-                    methodName,
-                    chainAttributes,
-                    routing,
-                    actionName,
-                    templates,
-                    templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList()));
-                if ((method.Attributes & MethodAttributes.Virtual) != 0)
-                {
-                    replaced.Add(slot);
+                    actions.Add(action);
                 }
             }
         }
 
         return actions;
+    }
+
+    /// <summary>A type's property and event accessors, which are never actions.</summary>
+    private static HashSet<MethodDefinitionHandle> AccessorsOf(IlChainType link)
+    {
+        var typeDefinition = link.Reader.GetTypeDefinition(link.Handle);
+        var accessors = new HashSet<MethodDefinitionHandle>();
+        foreach (var propertyHandle in typeDefinition.GetProperties())
+        {
+            var access = link.Reader.GetPropertyDefinition(propertyHandle).GetAccessors();
+            if (!access.Getter.IsNil) accessors.Add(access.Getter);
+            if (!access.Setter.IsNil) accessors.Add(access.Setter);
+        }
+
+        foreach (var eventHandle in typeDefinition.GetEvents())
+        {
+            var access = link.Reader.GetEventDefinition(eventHandle).GetAccessors();
+            if (!access.Adder.IsNil) accessors.Add(access.Adder);
+            if (!access.Remover.IsNil) accessors.Add(access.Remover);
+        }
+
+        return accessors;
+    }
+
+    /// <summary>The action a public instance method is, or null when [NonAction], an object override or the IDisposable.Dispose implementation rules it out.</summary>
+    private static IlAction? IlActionOf(List<IlChainType> chain, List<IlChainMethod> actionChain, string methodName)
+    {
+        var method = actionChain[0].Definition;
+        var chainAttributes = actionChain.SelectMany(step => Attributes(step.Link.Reader, step.Definition.GetCustomAttributes())).ToList();
+        if (chainAttributes.Any(attribute => attribute.Name == "NonActionAttribute"))
+        {
+            return null;
+        }
+
+        // An override of a System.Object member is never an action (issue #143's M15):
+        // the controller chain declares none of ToString, Equals or GetHashCode.
+        if (methodName is "ToString" or "Equals" or "GetHashCode" && (method.Attributes & MethodAttributes.Virtual) != 0)
+        {
+            return null;
+        }
+
+        // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
+        var reader = actionChain[0].Link.Reader;
+        if (methodName == "Dispose" && !method.GetParameters().Any(handle => reader.GetParameter(handle).SequenceNumber > 0) &&
+            (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
+        {
+            return null;
+        }
+
+        // ASP.NET reads route attributes from the action itself or from the root of its
+        // override chain (GetBaseDefinition), never from a middle override: an override with
+        // its own attribute replaces the base-most declaration's, and one without inherits
+        // the base-most declaration's.
+        var routing = RoutingAttributesOf(actionChain[0]);
+        if (routing.Count == 0)
+        {
+            routing = RoutingAttributesOf(actionChain[^1]);
+        }
+
+        var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
+        var templates = GroupRoutingAttributes(routing);
+        return new IlAction(
+            actionChain[0].Link,
+            actionChain[0].Handle,
+            methodName,
+            chainAttributes,
+            routing,
+            actionName,
+            templates,
+            templates.Where(template => template.Template is null).Select(template => template.Verb).Distinct(StringComparer.Ordinal).ToList());
     }
 
     /// <summary>Whether any interface the type implements (through its own chain) is IDisposable.</summary>
@@ -927,8 +958,8 @@ internal static class AssemblyEndpointAnalyzer
         attribute.Name == "RouteAttribute" || HttpAttributes.ContainsKey(attribute.Name) || attribute.Name == "AcceptVerbsAttribute";
 
     /// <summary>The routing attributes of one method of an action's chain.</summary>
-    private static List<DecodedAttribute> RoutingAttributesOf((MetadataReader Reader, MethodDefinitionHandle Handle) step) =>
-        Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes()).Where(IsRoutingAttribute).ToList();
+    private static List<DecodedAttribute> RoutingAttributesOf(IlChainMethod step) =>
+        Attributes(step.Link.Reader, step.Definition.GetCustomAttributes()).Where(IsRoutingAttribute).ToList();
 
     /// <summary>Strips the Async suffix the way the source pass names actions.</summary>
     private static string ActionNameOf(string methodName) =>
@@ -1024,7 +1055,7 @@ internal static class AssemblyEndpointAnalyzer
             ? []
             : [new IlConventionalTemplate("{controller}/{action}", [])];
 
-        foreach (var action in IlActionsOf(scan, chain))
+        foreach (var action in IlActionsOf(chain))
         {
             var hasTemplate = action.Templates.Any(template => template.Template is not null);
             if (classRoutes.Count > 0 || hasTemplate)
@@ -1380,7 +1411,7 @@ internal static class AssemblyEndpointAnalyzer
         var sensitive = new List<string>();
         string? massAssignment = null;
         var method = reader.GetMethodDefinition(handle);
-        var signature = method.DecodeSignature(TypeNameProvider.Instance, null);
+        var signature = method.DecodeSignature(TypeNameProvider.RowTokens, null);
         foreach (var parameterHandle in method.GetParameters())
         {
             var parameter = reader.GetParameter(parameterHandle);
@@ -1431,7 +1462,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             try
             {
-                if (reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row)).DecodeSignature(TypeNameProvider.Instance, null).Contains(Filter))
+                if (reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row)).DecodeSignature(TypeNameProvider.RowTokens, null).Contains(Filter))
                 {
                     return true;
                 }
@@ -1454,7 +1485,7 @@ internal static class AssemblyEndpointAnalyzer
             {
                 if (opCode == OpCodes.Newobj && operand is int token && MetadataTokens.EntityHandle(token) is { Kind: HandleKind.MemberReference } reference &&
                     reader.GetMemberReference((MemberReferenceHandle)reference).Parent is { Kind: HandleKind.TypeReference } parent &&
-                    TypeNameProvider.Instance.GetTypeFromReference(reader, (TypeReferenceHandle)parent, 0) == Filter)
+                    TypeNameProvider.RowTokens.GetTypeFromReference(reader, (TypeReferenceHandle)parent, 0) == Filter)
                 {
                     return true;
                 }
@@ -1464,30 +1495,52 @@ internal static class AssemblyEndpointAnalyzer
         return false;
     }
 
-    /// <summary>Type names for signatures: full names for references, <c>#row</c> for this assembly's definitions.</summary>
-    private sealed class TypeNameProvider : ISignatureTypeProvider<string, object?>
+    /// <summary>
+    ///     Type names for signatures, in one of two modes. <see cref="RowTokens" /> names this
+    ///     assembly's definitions <c>#row</c> and references by namespace and name, and drops a
+    ///     generic instance's arguments: the input classification and the global filter check
+    ///     read it. <see cref="Qualified" /> names definitions and references alike through
+    ///     their declaring chain (<c>Rv.A/Dto</c>, bounded like every chain walk here), keeps
+    ///     generic arguments, and replaces a type parameter with the argument the generic
+    ///     context supplies: overload keys read it.
+    /// </summary>
+    private sealed class TypeNameProvider : ISignatureTypeProvider<string, IReadOnlyList<string>?>
     {
-        public static readonly TypeNameProvider Instance = new();
+        public static readonly TypeNameProvider RowTokens = new(qualified: false);
+        public static readonly TypeNameProvider Qualified = new(qualified: true);
+
+        private readonly bool _qualified;
+
+        private TypeNameProvider(bool qualified) => _qualified = qualified;
+
         public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
         public string GetByReferenceType(string elementType) => elementType + "&";
         public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
-        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) => genericType;
-        public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) =>
+            _qualified ? genericType + "<" + string.Join(",", typeArguments) + ">" : genericType;
+        public string GetGenericMethodParameter(IReadOnlyList<string>? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetGenericTypeParameter(IReadOnlyList<string>? genericContext, int index) =>
+            _qualified && genericContext is not null && index < genericContext.Count ? genericContext[index] : "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
         public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
         public string GetPinnedType(string elementType) => elementType;
         public string GetPointerType(string elementType) => elementType + "*";
         public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
         public string GetSZArrayType(string elementType) => elementType + "[]";
-        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => "#" + MetadataTokens.GetRowNumber(handle).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
+            _qualified ? FullTypeName(reader, handle) : "#" + MetadataTokens.GetRowNumber(handle).ToString(System.Globalization.CultureInfo.InvariantCulture);
         public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
         {
+            if (_qualified)
+            {
+                return TypeReferenceName(reader, handle);
+            }
+
             var reference = reader.GetTypeReference(handle);
             var space = reader.GetString(reference.Namespace);
             return space.Length == 0 ? reader.GetString(reference.Name) : $"{space}.{reader.GetString(reference.Name)}";
         }
 
-        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+        public string GetTypeFromSpecification(MetadataReader reader, IReadOnlyList<string>? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
             reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
     }
 
