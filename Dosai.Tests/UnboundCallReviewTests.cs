@@ -148,9 +148,11 @@ public static class Program
 
     public static void Main()
     {
-        var not = !G(AppJson.Default.Order.Type.Name).NoSuchOne();
+        var not = (!G(AppJson.Default.Order.Type.Name).NoSuchFlag()).NoSuchOne();
         var element = G(AppJson.Default.Order.Type.Name)[0].NoSuchTwo();
-        Console.WriteLine(not + (element ? 1 : 0));
+        var forgiven = G(AppJson.Default.Order.Type.Name)!.NoSuchThree();
+        var first = new[] { 1 }.Where(x => AppJson.Default.Order.Type.Name == "a").FirstOrDefault()!.NoSuchFour();
+        Console.WriteLine(not + (element ? 1 : 0) + forgiven + first);
     }
 }
 """;
@@ -160,9 +162,10 @@ public static class Program
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // Each G call names its candidates; the member after `!` and the one after an element
-        // access on the failed call name no candidates of their own, and neither gives a row.
-        Assert.Equal(2, slice.MethodCalls!.Count(call => call.FileName == "Program.cs" && IsCandidate(call) && call.CalledMethod!.Contains("G", StringComparison.Ordinal)));
+        // Each G call names its candidates; the members after a logical not, an element access
+        // or a null-forgiving `!` on the failed call name no candidates of their own, and none
+        // of them gives a row.
+        Assert.Equal(3, slice.MethodCalls!.Count(call => call.FileName == "Program.cs" && IsCandidate(call) && call.CalledMethod!.Contains("G(", StringComparison.Ordinal)));
         Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Program.cs" && call.CalledMethod!.Contains("NoSuch", StringComparison.Ordinal));
     }
 

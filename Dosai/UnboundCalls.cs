@@ -446,8 +446,8 @@ internal static class UnboundCalls
     ///     (<c>ToList</c> in <c>xs.Where(x =&gt; poisoned).Select(x =&gt; x).ToList()</c>, where
     ///     <c>Select</c> named no candidates because its own receiver failed): the receiver's
     ///     type is an error only because of that inner call. The receiver is walked through the
-    ///     wrappers it may wear (<c>!</c>, <c>await</c>, element access, member access,
-    ///     conditional access, casts, parentheses) down to the nearest invocation or creation.
+    ///     wrappers it may wear (a logical not, a null-forgiving <c>!</c>, <c>await</c>, element
+    ///     access, member access, conditional access, casts, parentheses) down to the nearest invocation or creation.
     /// </summary>
     private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax, UnboundCallMemo memo) =>
         ReceiverCall(syntax) is { } receiverCall && IsFailedCall(model, receiverCall, memo);
@@ -550,6 +550,9 @@ internal static class UnboundCalls
                     break;
                 case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } logicalNot:
                     current = logicalNot.Operand;
+                    break;
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven:
+                    current = forgiven.Operand;
                     break;
                 case AwaitExpressionSyntax awaited:
                     current = awaited.Expression;
