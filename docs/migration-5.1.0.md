@@ -1250,3 +1250,15 @@ Implicitly declared members are skipped now (`ISymbol.IsImplicitlyDeclared`), an
 does not enter framework types (System.* and Microsoft.* namespaces and the assemblies that
 carry them), whose members are runtime surface rather than request data. Nested user types
 are still walked, so a record holding another record keeps that record's classifications.
+
+## Analyst-named trusted package folders (issue #138, additive option)
+
+A `packageFolders` entry outside the scan root was followed only when the machine configures
+it through NuGet itself, and the only way to widen that was to change NuGet's configuration.
+The repeatable `--trust-package-folder <dir>` option (`methods`, `dataflows`, `crypto`,
+`agent-context`) and the `DOSAI_TRUSTED_PACKAGE_FOLDERS` environment variable (path-list
+separated, for hosts such as the MCP server) name further trusted package folders for one
+run. A named folder goes through the same checks as the configured ones (absolute, local,
+never UNC, resolved before comparison) and must exist; a refused value is named in the
+report's `Diagnostics`, and the skip diagnostic for an untrusted `packageFolders` entry now
+names the option.

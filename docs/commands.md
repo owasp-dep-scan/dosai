@@ -83,6 +83,18 @@ Build-preparation options (also accepted by `dataflows`, `crypto`, and `agent-co
 
 Both flags are opt-in because they execute MSBuild from the target repository (props/targets imports, source generators); see `docs/THREAT_MODEL.md`. Analysis continues as-is when the invocation fails or times out. Trees that carry `obj/project.assets.json` but no build output do not need either flag: the analysis resolves package assemblies from the NuGet packages cache named by the assets file.
 
+Trust option (also accepted by `dataflows`, `crypto`, and `agent-context`):
+
+| Flag                        | Effect                                                                                                                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--trust-package-folder <dir>` | An extra package folder to trust for reading restored package assemblies (repeatable). Absolute, local, never UNC, and it must exist; a refused value is named in `Diagnostics` |
+
+The restore reader follows a `packageFolders` entry from `project.assets.json` only when it sits under the scan root or matches a packages folder the machine configures through NuGet itself (`NUGET_PACKAGES`, `NUGET_FALLBACK_PACKAGES`, the default global packages folder, the user-level `NuGet.Config`, the Visual Studio shared offline folder on Windows). This option names further folders for the one run: a cache another account or environment restored (a CI service under `SYSTEM` on Windows, a read-only cache mounted from a build container). Hosts that cannot pass options, such as the MCP server, name the same folders with `DOSAI_TRUSTED_PACKAGE_FOLDERS` (separated by the platform path separator). The named folders go through the same checks as the configured ones and are resolved before comparison. Naming a folder is an explicit trust decision by the analyst and re-opens the dependency load confusion the default rule closes; see `docs/THREAT_MODEL.md`.
+
+```shell
+dosai methods --path <repo> --trust-package-folder 'C:\WINDOWS\system32\config\systemprofile\.nuget\packages' --o methods.json
+```
+
 Exclusion option (also accepted by `dataflows`, `crypto`, and `agent-context`):
 
 | Flag               | Effect                                                                                             |
