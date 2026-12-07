@@ -1687,6 +1687,13 @@ public static partial class DataFlowAnalyzer
         {
             context.RecordDiagnostic($"Could not analyze IL body {DescribeMethod(assembly.Reader, methodHandle, method)} in {assembly.Path}: {ex.Message}");
         }
+        catch (NullReferenceException)
+        {
+            // The interpreter read a value the metadata does not resolve (review of the 2026-12
+            // IL work: the report must survive a damaged or crafted assembly, which the runtime
+            // itself refuses to run). One diagnostic names the method; the run continues.
+            context.RecordDiagnostic($"Could not analyze IL body {DescribeMethod(assembly.Reader, methodHandle, method)} in {assembly.Path}: the IL interpreter read a value the assembly's metadata does not resolve, so this method's flows are not reported.");
+        }
         finally
         {
             if (context.EndMethodReads() is { } reads)
@@ -1779,13 +1786,16 @@ public static partial class DataFlowAnalyzer
         var exceptionRegions = body.ExceptionRegions.ToList();
         // A delegate built in this body wraps the member its ldftn loaded (issue #158): the
         // pointer is the argument a delegate constructor stores, and Invoke on the delegate is
-        // a call to the member. Kept to this method; a delegate passed on is not followed.
+        // a call to the member. Kept to this method; a delegate passed on is not followed. A
+        // token that resolves to no member (a damaged or crafted assembly) loads no target: a
+        // null entry here came back out of the map at the Invoke and crashed the interpreter.
         var functionPointerTargets = new Dictionary<int, AssemblyMemberInfo>();
         foreach (var instruction in instructions)
         {
-            if ((instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) && instruction.Operand is int targetToken)
+            if ((instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn) && instruction.Operand is int targetToken &&
+                ResolveMember(reader, targetToken) is { } pointerTarget)
             {
-                functionPointerTargets[instruction.Offset] = ResolveMember(reader, targetToken);
+                functionPointerTargets[instruction.Offset] = pointerTarget;
             }
         }
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
