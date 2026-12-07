@@ -1,0 +1,29 @@
+Dosai/DataFlowAssembly.cs
+  s_11e3bd56f51733::t_3c86b8847c4792 5602-5605
+  s_11e3bd56f51733::t_78ff033b1c2c7e 3849-3851,3853-3858,3860,3862,3864-3865
+  s_11e3bd56f51733::t_66c45d1bc397d5 549-600,2867,3044,3114,3138,3147-3149,3151
+Dosai.Tests/AssemblyDataFlowReviewTests.cs
+  s_11e3bd56f51733::t_3c86b8847c4792 15-17,359,602
+Dosai/IlSignatureTypes.cs
+  s_11e3bd56f51733::t_2f9fd131a1a63a 1-142
+Dosai/AssemblyCallGraphAnalyzer.cs
+  s_11e3bd56f51733::t_6c4a1943f71a89 974-981,1055-1058,1060-1065,1067,1069-1070
+Dosai/Dosai.csproj
+  s_11e3bd56f51733::t_3c86b8847c4792 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b366c34131ab5d489d28cb33f6bd9384230ad983",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
