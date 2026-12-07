@@ -534,10 +534,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 if (BuildAction(ctx, controller, method) is { } action)
                 {
                     actions.Add(action);
-                    for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
-                    {
-                        replaced.Add(overridden);
-                    }
+                }
+
+                // Reflection lists only the most derived member of an override chain, so an
+                // override replaces its bases whether or not it is an action itself: a
+                // [NonAction] override hides the base action too.
+                for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
+                {
+                    replaced.Add(overridden);
                 }
             }
         }
