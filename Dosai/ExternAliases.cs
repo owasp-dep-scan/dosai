@@ -66,11 +66,11 @@ internal static partial class ExternAliases
     /// <summary>An alias a custom target sets on <c>ReferencePath</c>: the project file (relative to the root), the alias, and the file the target's condition names, if any.</summary>
     internal sealed record TargetAlias(string Project, string Alias, string? File);
 
-    /// <summary>The tree's aliases: the projects that give any (path order), the aliases only a target sets, and the assemblies every project references by file.</summary>
+    /// <summary>The tree's aliases: the projects that give any (path order), the aliases only a target sets, and the assembly files every project references.</summary>
     internal sealed record TreeAliases(
         IReadOnlyList<ProjectAliases> Projects,
         IReadOnlyList<TargetAlias> TargetAliases,
-        IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedNamesByProject)
+        IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedPathsByProject)
     {
         public static readonly TreeAliases Empty = new([], [], new Dictionary<string, IReadOnlySet<string>>(SafeFileRead.PathComparer));
     }
@@ -106,13 +106,14 @@ internal static partial class ExternAliases
     }
 
     /// <summary>
-    ///     The assembly simple names every project of the tree references by file (a
-    ///     <c>&lt;Reference&gt;</c> whose <c>Include</c> or <c>HintPath</c> names a DLL), by
-    ///     referencing project directory. A file-referenced assembly belongs to no package
-    ///     closure, so a project outside the aliased one that references the same file binds
-    ///     against the family's copy of it.
+    ///     The full paths of the assembly files every project of the tree references (a
+    ///     <c>&lt;Reference&gt;</c> whose <c>HintPath</c> or <c>Include</c> names a DLL, relative to
+    ///     the project's directory as MSBuild resolves it), by referencing project directory. A
+    ///     path that uses an MSBuild property is not evaluated and is left out. A file-referenced
+    ///     assembly belongs to no package closure, so a project outside the aliased one that
+    ///     references the same file binds against the family's copy of it.
     /// </summary>
-    internal static IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedNamesByProject(string? root) => ForTree(root).FileReferencedNamesByProject;
+    internal static IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedPathsByProject(string? root) => ForTree(root).FileReferencedPathsByProject;
 
     /// <summary>The aliases of one <c>Aliases</c> value: comma-separated, trimmed, duplicates and unevaluated properties left out.</summary>
     internal static ImmutableArray<string> Parse(string? value)
@@ -164,7 +165,7 @@ internal static partial class ExternAliases
 
         var projects = new List<ProjectAliases>();
         var targetAliases = new List<TargetAlias>();
-        var fileReferencedNamesByProject = new Dictionary<string, IReadOnlySet<string>>(SafeFileRead.PathComparer);
+        var fileReferencedPathsByProject = new Dictionary<string, IReadOnlySet<string>>(SafeFileRead.PathComparer);
         List<string> projectFiles;
         try
         {
@@ -184,7 +185,7 @@ internal static partial class ExternAliases
             var projectDirectory = Path.GetDirectoryName(projectFile)!;
             var byName = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
             var projectReferences = new List<ProjectReferenceAlias>();
-            var fileReferences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var fileReferences = new HashSet<string>(SafeFileRead.PathComparer);
             if (SafeFileRead.TryReadAllText(projectFile, out var content))
             {
                 var segments = MsBuildImports.ExpandProject(root, projectDirectory, projectFile, content);
@@ -195,11 +196,11 @@ internal static partial class ExternAliases
 
                 if (segments.Any(segment => segment.Content.Contains("Reference", StringComparison.OrdinalIgnoreCase)))
                 {
-                    CollectFileReferences(segments, fileReferences);
+                    CollectFileReferences(projectDirectory, segments, fileReferences);
                 }
             }
 
-            fileReferencedNamesByProject[projectDirectory] = fileReferences;
+            fileReferencedPathsByProject[projectDirectory] = fileReferences;
 
             // The restore output names the assemblies a package reference brings, which the item
             // alone cannot: it wins for every assembly it names.
@@ -221,30 +222,40 @@ internal static partial class ExternAliases
             }
         }
 
-        return new TreeAliases(projects, targetAliases, fileReferencedNamesByProject);
+        return new TreeAliases(projects, targetAliases, fileReferencedPathsByProject);
     }
 
-    /// <summary>The assembly simple names a project references by file, through its <c>&lt;Reference&gt;</c> items.</summary>
-    private static void CollectFileReferences(IReadOnlyList<MsBuildImports.MsBuildFileSegment> segments, HashSet<string> fileReferences)
+    /// <summary>The full paths of the assembly files a project references, through its <c>&lt;Reference&gt;</c> items.</summary>
+    private static void CollectFileReferences(string projectDirectory, IReadOnlyList<MsBuildImports.MsBuildFileSegment> segments, HashSet<string> fileReferences)
     {
         foreach (var (_, match, _) in MsBuildImports.Items(segments, "Reference"))
         {
             var attributes = MsBuildImports.Attributes(match);
-            var hintPath = attributes.GetValueOrDefault("HintPath") ?? ChildValue(match, "HintPath");
-            var include = attributes.GetValueOrDefault("Include")?.Trim();
-            if (!string.IsNullOrWhiteSpace(hintPath))
+            foreach (var value in new[] { attributes.GetValueOrDefault("HintPath") ?? ChildValue(match, "HintPath"), attributes.GetValueOrDefault("Include") })
             {
-                var name = FileSimpleName(hintPath);
-                if (name is not null)
+                if (ReferencedFilePath(projectDirectory, value) is { } path)
                 {
-                    fileReferences.Add(name);
+                    fileReferences.Add(path);
                 }
             }
+        }
+    }
 
-            if (!string.IsNullOrWhiteSpace(include) && IsAssemblyFile(include))
-            {
-                fileReferences.Add(FileSimpleName(include)!);
-            }
+    /// <summary>The full path of a referenced assembly file, relative to the project directory, or null when the value names no DLL or uses an MSBuild property.</summary>
+    private static string? ReferencedFilePath(string projectDirectory, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !IsAssemblyFile(value.Trim()) || value.Contains("$(", StringComparison.Ordinal) || value.Contains("%(", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(Path.Combine(projectDirectory, value.Trim().Replace('\\', '/')));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
         }
     }
 

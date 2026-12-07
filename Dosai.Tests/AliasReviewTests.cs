@@ -435,6 +435,40 @@ public static class Gateway
         }
     }
 
+    // App2 references App1/lib/Vend.dll by path. A different Vend.dll under App1 (here one that
+    // sorts first, so it would win the family's one slot per name) is not the file App2
+    // references and stays with App1.
+    [Fact]
+    public void Methods_FileReferenceAdmitsOnlyTheReferencedPathToTheFamily()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        WriteProject(fixture.Path, "App1", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+""", ("Clock", "Time"));
+        Directory.CreateDirectory(System.IO.Path.Combine(fixture.Path, "App1", "a"));
+        Directory.CreateDirectory(System.IO.Path.Combine(fixture.Path, "App1", "lib"));
+        global::Dosai.Tests.EmitFixture.Emit(System.IO.Path.Combine(fixture.Path, "App1", "a"), "Vend", "namespace OtherVendor { public static class Tool { public static int Run(int x) => x; } }", "Other.cs");
+        global::Dosai.Tests.EmitFixture.Emit(System.IO.Path.Combine(fixture.Path, "App1", "lib"), "Vend", VendSource, "Vend.cs");
+        Write(System.IO.Path.Combine(fixture.Path, "App1"), "Program.cs", """
+extern alias Time;
+namespace App1;
+public static class Gateway { public static long Now() => Time::Clock.Instant.Now(1); }
+""");
+        WriteProject(fixture.Path, "App2", """    <Reference Include="Vend"><HintPath>../App1/lib/Vend.dll</HintPath></Reference>""", []);
+        Write(System.IO.Path.Combine(fixture.Path, "App2"), "Program.cs", """
+namespace App2;
+public static class Gateway
+{
+    public static int Vended() => Vendor.Tool.Run(4);
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App2", "Vendor", 4).EvidenceKind);
+    }
+
     // S and S2 are alias plans the family references, and S references S2. S's binding must
     // reference S2's binding: S's signatures name S2's types, and a project that calls through
     // them binds only when those types resolve.

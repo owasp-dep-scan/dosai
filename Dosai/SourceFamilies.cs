@@ -180,19 +180,20 @@ internal static class SourceFamilies
         /// </summary>
         internal IReadOnlySet<string> AliasDirectoriesReferencedByFamily { get; init; } = ImmutableHashSet<string>.Empty;
 
-        /// <summary>The assembly simple names each project references by file, by project directory.</summary>
-        internal IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedNamesByProject { get; init; } = new Dictionary<string, IReadOnlySet<string>>();
+        /// <summary>The full paths of the assembly files each project references, by project directory.</summary>
+        internal IReadOnlyDictionary<string, IReadOnlySet<string>> FileReferencedPathsByProject { get; init; } = new Dictionary<string, IReadOnlySet<string>>();
 
         private IReadOnlyDictionary<string, AliasPlan>? _aliasPlanByDirectory;
 
         /// <summary>
-        ///     Whether the family's shared compilation takes the assembly at <paramref name="path" />:
-        ///     not when it sits under the directory of a project with an alias plan and either
-        ///     the project gives its simple name an alias other than <c>global</c> (that DLL
-        ///     binds the project's compilation alone), or no other project references the file.
-        ///     A file another project references by path joins the family, the way the build's
-        ///     reference to that file does; anything else under the directory stays private, as
-        ///     it did before the alias plans existed.
+        ///     Whether the family's shared compilation takes the assembly at <paramref name="path" />.
+        ///     A file outside every alias plan's project directory always joins it. A file under
+        ///     such a directory belongs to that project's compilation, and joins the family too
+        ///     only when the project gives its simple name no alias other than <c>global</c> and
+        ///     another project of the tree references that very file (its <c>HintPath</c> or
+        ///     <c>Include</c> resolves to <paramref name="path" />), the way the build's reference
+        ///     to that file does. Another file of the same name, such as the project's own build
+        ///     output copy, stays with the project.
         /// </summary>
         internal bool OffersShared(string path)
         {
@@ -207,7 +208,17 @@ internal static class SourceFamilies
                 return false;
             }
 
-            return FileReferencedNamesByProject.Any(entry => !SafeFileRead.PathComparer.Equals(entry.Key, owner.Project.ProjectDirectory) && entry.Value.Contains(name));
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return false;
+            }
+
+            return FileReferencedPathsByProject.Any(entry => !SafeFileRead.PathComparer.Equals(entry.Key, owner.Project.ProjectDirectory) && entry.Value.Contains(fullPath));
         }
 
         /// <summary>Whether the compilation of <paramref name="plan" /> takes the assembly at <paramref name="path" />: not when it sits under another alias project's directory.</summary>
@@ -554,7 +565,7 @@ internal static class SourceFamilies
             AliasReferencedFiles = aliasReferencedFiles,
             LooseCSharpFiles = looseCSharpFiles,
             AliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily,
-            FileReferencedNamesByProject = ExternAliases.FileReferencedNamesByProject(root)
+            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root)
         };
     }
 
