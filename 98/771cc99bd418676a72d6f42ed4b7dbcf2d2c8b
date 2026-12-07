@@ -1,0 +1,33 @@
+docs/commands.md
+  s_2dcc86c95ef181::t_f6067db542bd2b 86-97
+Dosai/CommandLine.cs
+  s_2dcc86c95ef181::t_d416846730c86b 464,513,677-684
+  s_2dcc86c95ef181::t_bcb516fbba70cd 120-126
+  s_2dcc86c95ef181::t_a59a3b22f61638 248,267,285,300,362,413
+docs/migration-5.1.0.md
+  s_2dcc86c95ef181::t_9717bbbf9266df 1253-1264
+Dosai/NuGetRestoreCache.cs
+  s_2dcc86c95ef181::t_f3bae565198468 991
+  s_2dcc86c95ef181::t_c365a3aa7b645d 552-562
+  s_2dcc86c95ef181::t_ba9b59a88a98b7 41,45-49
+  s_2dcc86c95ef181::t_d11b756546ce55 1047-1053,1085,1099-1158
+  s_2dcc86c95ef181::t_ad784b9e967be2 1159-1160
+docs/THREAT_MODEL.md
+  s_2dcc86c95ef181::t_84436df93b2f23 139-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98771cc99bd418676a72d6f42ed4b7dbcf2d2c8b",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
