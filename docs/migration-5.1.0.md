@@ -1197,7 +1197,9 @@ and `crypto` reuse them), plus one to `methods`.
 - A flow whose source sits inside a minimal-API route handler used to resolve its exploit chain
   to the program's Cli entry point: the data-flow nodes of a lambda body carried the enclosing
   top-level method's id, which is the Cli entry point's own `MethodId`, so the reverse-walk
-  resolution landed there and overwrote the line heuristic that had named the route. Nodes
+  resolution landed there and overwrote the line heuristic that had named the route. This is
+  the defect behind the migration-5.0 note's promise that handler flows attribute to their
+  route: they now do, for every handler shape. Nodes
   created inside an anonymous or local function now carry the function's own id in a
   `functionId` property beside the enclosing method's `methodId`, and the chain prefers it when
   the function is itself an entry point. The plain reproducer of the issue now reports the chain
