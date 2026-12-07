@@ -108,6 +108,22 @@ internal static class AliasCompilations
         public SyntaxTree? ImplicitTree { get; } = implicitTree;
         public Dictionary<string, SyntaxTree> TreesByPath { get; } = TreesOf(shared);
         public Dictionary<string, List<SyntaxTree>> ProjectTrees { get; } = new(SafeFileRead.PathComparer);
+
+        /// <summary>Each analyzed path of the family under the platform's path comparer, to its spelling in <see cref="TreesByPath" />.</summary>
+        public Dictionary<string, string> PathsByComparer => _pathsByComparer ??= PathsOf(TreesByPath.Keys);
+
+        private Dictionary<string, string>? _pathsByComparer;
+
+        private static Dictionary<string, string> PathsOf(IEnumerable<string> paths)
+        {
+            var byComparer = new Dictionary<string, string>(SafeFileRead.PathComparer);
+            foreach (var path in paths)
+            {
+                byComparer.TryAdd(path, path);
+            }
+
+            return byComparer;
+        }
         public Dictionary<string, CSharpCompilation?> Bindings { get; } = new(SafeFileRead.PathComparer);
 
         private static Dictionary<string, SyntaxTree> TreesOf(CSharpCompilation compilation)
@@ -368,7 +384,8 @@ internal static class AliasCompilations
         /// <summary>
         ///     The trees the project in <paramref name="directory" /> compiles in the family: its
         ///     own C# files (a plan's, else those an aliased reference names) and the files its
-        ///     <c>&lt;Compile Include&gt;</c> items link, each once, in that order.
+        ///     <c>&lt;Compile Include&gt;</c> items link, each once, in that order, without the
+        ///     files its <c>&lt;Compile Remove&gt;</c> items take out.
         /// </summary>
         private List<SyntaxTree> OwnTrees(Family family, string directory)
         {
@@ -379,11 +396,15 @@ internal static class AliasCompilations
 
             var plan = _planByDirectory.GetValueOrDefault(directory);
             var files = plan?.CSharpFiles ?? partition.AliasReferencedFiles.GetValueOrDefault(directory) ?? [];
+            var (linked, removed) = CompileItems(family, directory, files);
             var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
             var trees = new List<SyntaxTree>();
-            foreach (var file in files.Concat(LinkedFiles(family, directory)))
+            foreach (var file in files.Concat(linked))
             {
-                if (family.TreesByPath.GetValueOrDefault(file) is { } tree && !ReferenceEquals(tree, family.ImplicitTree) && seen.Add(tree))
+                if (family.TreesByPath.GetValueOrDefault(file) is { } tree
+                    && !ReferenceEquals(tree, family.ImplicitTree)
+                    && !removed.Exists(pattern => MatchesLink(pattern, file))
+                    && seen.Add(tree))
                 {
                     trees.Add(tree);
                 }
@@ -394,57 +415,97 @@ internal static class AliasCompilations
         }
 
         /// <summary>
-        ///     The analyzed files outside every project that the project in
-        ///     <paramref name="directory" /> links with a <c>&lt;Compile Include&gt;</c> item:
-        ///     their <c>global using</c>s and internal members belong to the project's
-        ///     compilation, where the project's build puts them. Item paths are relative to the
-        ///     project's directory, as MSBuild evaluates them.
+        ///     What the project's <c>&lt;Compile&gt;</c> items add to and take from its own files:
+        ///     the analyzed files of the family outside the project's own that an <c>Include</c>
+        ///     links (files outside every project, or in another project's directory, which the
+        ///     project's build compiles as well), less the item's <c>Exclude</c>, and the full
+        ///     <c>Remove</c> patterns. Item paths are relative to the project's directory, as
+        ///     MSBuild evaluates them, and a <c>Remove</c> applies to every file whatever its
+        ///     position among the items. An item that names its files through an MSBuild property
+        ///     is not evaluated; a diagnostic names its project once.
         /// </summary>
-        private List<string> LinkedFiles(Family family, string directory)
+        private (List<string> Linked, List<string> Removed) CompileItems(Family family, string directory, List<string> ownFiles)
         {
             List<string> linked = [];
-            if (partition.LooseCSharpFiles.Count == 0
-                || root is null
+            List<string> removed = [];
+            if (root is null
                 || _projectFileByDirectory.GetValueOrDefault(directory) is not { } projectFile
                 || !SafeFileRead.TryReadAllText(projectFile, out var content))
             {
-                return linked;
+                return (linked, removed);
             }
 
             var segments = MsBuildImports.ExpandProject(root, directory, projectFile, content);
             if (!segments.Any(segment => segment.Content.Contains("Compile", StringComparison.OrdinalIgnoreCase)))
             {
-                return linked;
+                return (linked, removed);
             }
 
+            var own = new HashSet<string>(ownFiles, SafeFileRead.PathComparer);
             var seen = new HashSet<string>(SafeFileRead.PathComparer);
             foreach (var (_, match, _) in MsBuildImports.Items(segments, "Compile"))
             {
-                var include = MsBuildImports.Attributes(match).GetValueOrDefault("Include");
-                if (string.IsNullOrWhiteSpace(include) || include.Contains("$(", StringComparison.Ordinal))
+                var attributes = MsBuildImports.Attributes(match);
+                var include = attributes.GetValueOrDefault("Include");
+                var remove = attributes.GetValueOrDefault("Remove");
+                var exclude = attributes.GetValueOrDefault("Exclude");
+                if (new[] { include, remove, exclude }.Any(value => value is not null && value.Contains("$(", StringComparison.Ordinal)))
+                {
+                    Report(string.Create(CultureInfo.InvariantCulture,
+                        $"A <Compile> item of {Path.GetFileName(projectFile)} names its files through an MSBuild property, which Dosai does not evaluate, so the files it would add to or take from the project's own compilation are left as the project's directory has them."));
+                    continue;
+                }
+
+                removed.AddRange(FullPatterns(directory, remove));
+                var includes = FullPatterns(directory, include);
+                if (includes.Count == 0)
                 {
                     continue;
                 }
 
-                foreach (var pattern in include.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                var excludes = FullPatterns(directory, exclude);
+                foreach (var candidate in Candidates(family, includes))
                 {
-                    if (FullPattern(directory, pattern) is not { } full)
+                    if (!own.Contains(candidate) && !seen.Contains(candidate) && !excludes.Exists(pattern => MatchesLink(pattern, candidate)))
                     {
-                        continue;
-                    }
-
-                    foreach (var candidate in partition.LooseCSharpFiles)
-                    {
-                        if (family.TreesByPath.ContainsKey(candidate) && !seen.Contains(candidate) && MatchesLink(full, candidate))
-                        {
-                            seen.Add(candidate);
-                            linked.Add(candidate);
-                        }
+                        seen.Add(candidate);
+                        linked.Add(candidate);
                     }
                 }
             }
 
-            return linked;
+            return (linked, removed);
+        }
+
+        /// <summary>
+        ///     The family's analyzed files that <paramref name="patterns" /> name, in tree order: a
+        ///     literal path is looked up, and a wildcard pattern is matched against the files
+        ///     under its literal leading directories only.
+        /// </summary>
+        private static IEnumerable<string> Candidates(Family family, List<string> patterns)
+        {
+            foreach (var pattern in patterns)
+            {
+                var wildcard = pattern.AsSpan().IndexOfAny('*', '?');
+                if (wildcard < 0)
+                {
+                    if (family.PathsByComparer.TryGetValue(pattern, out var path))
+                    {
+                        yield return path;
+                    }
+
+                    continue;
+                }
+
+                var prefix = pattern[..(pattern.AsSpan(0, wildcard).LastIndexOfAny('/', '\\') + 1)];
+                foreach (var path in family.TreesByPath.Keys)
+                {
+                    if (path.StartsWith(prefix, SafeFileRead.PathComparison) && MatchesLink(pattern, path))
+                    {
+                        yield return path;
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -551,21 +612,34 @@ internal static class AliasCompilations
         return null;
     }
 
-    /// <summary>The absolute form of a <c>&lt;Compile&gt;</c> item path relative to the project directory, or null when it cannot be formed.</summary>
-    private static string? FullPattern(string projectDirectory, string pattern)
+    /// <summary>
+    ///     The absolute forms of a <c>&lt;Compile&gt;</c> attribute's semicolon-separated paths,
+    ///     relative to the project directory; a path that cannot be formed is left out.
+    /// </summary>
+    private static List<string> FullPatterns(string projectDirectory, string? value)
     {
-        try
+        List<string> patterns = [];
+        if (string.IsNullOrWhiteSpace(value))
         {
-            return Path.GetFullPath(Path.Combine(projectDirectory, pattern.Replace('\\', '/')));
+            return patterns;
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+
+        foreach (var pattern in value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            return null;
+            try
+            {
+                patterns.Add(Path.GetFullPath(Path.Combine(projectDirectory, pattern.Replace('\\', '/'))));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+            }
         }
+
+        return patterns;
     }
 
     /// <summary>
-    ///     Whether an analyzed file outside every project is compiled by a
+    ///     Whether an analyzed file is compiled by a
     ///     <c>&lt;Compile Include&gt;</c> pattern: a literal path, or one where <c>**</c>
     ///     matches any number of whole directories and <c>*</c> with <c>?</c> match within one
     ///     segment. Segments compare as the platform's file system does

@@ -519,4 +519,85 @@ public static class Gateway
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "V", 5).EvidenceKind);
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "H", 6).EvidenceKind);
     }
+
+    private const string AliasedProgram = """
+extern alias Time;
+namespace A;
+public static class Gateway
+{
+    public static long Now() => Time::Clock.Instant.Now(1);
+    public static int Use() => Guard.NotNull(2);
+}
+""";
+
+    private const string GuardSource = "namespace A; internal static class Guard { public static int NotNull(object value) => 1; }";
+
+    // The build compiles Common/Guard.cs into A as well, so A's internal call binds in A's
+    // own compilation, not through Common's assembly.
+    [Fact]
+    public void Methods_CompileIncludeIntoAnotherProjectsDirectory_JoinsThePlan()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        WriteProject(fixture.Path, "Common", string.Empty, []);
+        Write(System.IO.Path.Combine(fixture.Path, "Common"), "Guard.cs", GuardSource);
+        WriteProject(fixture.Path, "A", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+    <Compile Include="../Common/Guard.cs" />
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "Program.cs", AliasedProgram);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "NotNull", 6).EvidenceKind);
+    }
+
+    // Two files declare the same internal Guard; the project's build takes one out, so the call
+    // binds to the other instead of to an ambiguous pair.
+    [Theory]
+    [InlineData("""    <Compile Remove="Legacy/**" />""", "A/Legacy")]
+    [InlineData("""    <Compile Include="../Shared/*.cs" Exclude="../Shared/Old.cs" />""", "Shared")]
+    public void Methods_CompileRemoveAndExclude_TakeFilesOutOfThePlan(string items, string duplicateDirectory)
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        if (duplicateDirectory == "Shared")
+        {
+            Write(System.IO.Path.Combine(fixture.Path, "Shared"), "Guard.cs", GuardSource);
+        }
+        else
+        {
+            Write(System.IO.Path.Combine(fixture.Path, "A"), "Guard.cs", GuardSource);
+        }
+
+        Write(System.IO.Path.Combine(fixture.Path, duplicateDirectory), "Old.cs", GuardSource);
+        WriteProject(fixture.Path, "A", $"""
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+{items}
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "Program.cs", AliasedProgram);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "NotNull", 6).EvidenceKind);
+    }
+
+    [Fact]
+    public void Methods_CompileIncludeThroughAProperty_IsNamedOnceInADiagnostic()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        WriteProject(fixture.Path, "A", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+    <Compile Include="$(SharedDir)/*.cs" />
+    <Compile Include="$(OtherDir)/*.cs" />
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "Program.cs", AliasedProgram);
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "Guard.cs", GuardSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Single(slice.Diagnostics!, diagnostic => diagnostic.Contains("<Compile> item of A.csproj names its files through an MSBuild property", StringComparison.Ordinal));
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "A", "Now", 5).EvidenceKind);
+    }
 }

@@ -165,14 +165,6 @@ internal static class SourceFamilies
         internal IReadOnlyDictionary<string, List<string>> AliasReferencedFiles { get; init; } = new Dictionary<string, List<string>>();
 
         /// <summary>
-        ///     The analyzed C# files that sit outside every project directory and are no
-        ///     file-based apps: loose files only a project's <c>&lt;Compile Include&gt;</c> item
-        ///     compiles. An alias plan that links one takes its tree into its own compilation,
-        ///     where its <c>global using</c>s and internal members belong.
-        /// </summary>
-        internal IReadOnlyList<string> LooseCSharpFiles { get; init; } = [];
-
-        /// <summary>
         ///     The project directories of the family's alias plans that another project of the
         ///     family also references. A plan whose rest compilation holds such a project's trees
         ///     replaces them with the project's binding compilation, so the signatures its own
@@ -318,7 +310,6 @@ internal static class SourceFamilies
         // alias plans read to learn which of their aliased references another project also
         // references (a directory can hold the project file under any name).
         var projectFileByDirectory = new Dictionary<string, string>(SafeFileRead.PathComparer);
-        var looseCSharpFiles = new List<string>();
         // A library whose netstandard targets are all 2.1 or later: no .NET Framework project can reference it.
         var noNetFrameworkByFile = new bool[sourceFiles.Count];
         // What builds each C# file (issue #149): the version of its own project or app (null for
@@ -359,10 +350,6 @@ internal static class SourceFamilies
             else
             {
                 projectDirectoryByFile[index] = null;
-                if (!isVisualBasic)
-                {
-                    looseCSharpFiles.Add(file);
-                }
             }
             string? representative = null;
             if (FrameworkPreprocessorDefines.TrySelectRepresentative(targets, out var fileRepresentative))
@@ -563,7 +550,6 @@ internal static class SourceFamilies
         {
             AliasPlans = aliasPlans,
             AliasReferencedFiles = aliasReferencedFiles,
-            LooseCSharpFiles = looseCSharpFiles,
             AliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily,
             FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root)
         };
