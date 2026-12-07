@@ -1,0 +1,21 @@
+Dosai/DataFlow.cs
+  s_11e3bd56f51733::t_54df9a26390f0a 3980-3981
+Dosai/Dosai.cs
+  s_11e3bd56f51733::t_54df9a26390f0a 5473
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0f98785da393e7f42dc9301046eb930075519d5",
+  "prompts": {},
+  "sessions": {
+    "s_11e3bd56f51733": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c5b425cd-594a-442f-b218-f7a6df6d8b19",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
