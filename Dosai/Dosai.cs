@@ -3375,7 +3375,7 @@ public static partial class Dosai
             [
                 (new SourceFamilies.FamilyPlan(SourceFamilies.FamilyKind.None, null, [], [], [], []),
                     frameworkReferences,
-                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path), null, familyPartition.OffersShared))
+                    OfferTreeReferences(new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, null, familyPartition.OffersShared))
             ];
         }
         else
@@ -3385,7 +3385,7 @@ public static partial class Dosai
             {
                 var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
                 DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
-                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), plan, familyPartition.OffersShared)));
+                familyReferenceSets.Add((plan, familyBase, OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, plan, familyPartition.OffersShared)));
             }
 
             purlResolver.RegisterFamilyHomes(familyPartition.HomeByFile.Select(home => KeyValuePair.Create(home.Key, home.Value.Moniker)));
@@ -3583,7 +3583,7 @@ public static partial class Dosai
         {
             var family = familyPartition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
-            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path), family, offer => familyPartition.OffersAliasPlan(plan, offer));
+            var set = OfferTreeReferences(new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) }, family, offer => familyPartition.OffersAliasPlan(plan, offer));
             aliasReferenceSets.Add((family?.Moniker, set));
             foreach (var setDiagnostic in set.Diagnostics().Where(setDiagnostic => !mergedDiagnostics.Contains(setDiagnostic, StringComparer.Ordinal)))
             {

@@ -1919,7 +1919,7 @@ public static partial class CryptoAnalyzer
         {
             var family = partition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
-            var set = new CompilationReferenceSet(familyBase.References, path);
+            var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
                 set.AddBuildOutput(offer, CreateReference);
@@ -1946,7 +1946,7 @@ public static partial class CryptoAnalyzer
             var frameworkReferences = FrameworkReferences.ForTree(path);
             DebugLog.Count($"framework metadata references ({frameworkReferences.Source})", frameworkReferences.References.Count);
             AddDiagnostic(frameworkReferences.Diagnostic);
-            var references = new CompilationReferenceSet(frameworkReferences.References, path);
+            var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
                 references.AddBuildOutput(offer, CreateReference);
@@ -1977,7 +1977,7 @@ public static partial class CryptoAnalyzer
             var familyBase = FrameworkReferences.ForFamily(path, plan.Moniker);
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
-            var references = new CompilationReferenceSet(familyBase.References, path);
+            var references = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             // A family compiles against the output and restore assets of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {

@@ -82,7 +82,16 @@ internal sealed class CompilationReferenceSet
     private int _packageFolderSkips;
     private string? _packageFolderExample;
     private readonly HashSet<string> _packageFolderSkipped = new(SafeFileRead.PathComparer);
-    private readonly Dictionary<string, bool> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, string?> _packageFolderByDirectory = new(SafeFileRead.PathComparer);
+    private readonly Dictionary<string, bool> _restoreOffersByPackageFolder = new(SafeFileRead.PathComparer);
+
+    /// <summary>
+    ///     The paths the tree's restore output offers, set before any build output is added. A
+    ///     build-output file inside a restored package folder is skipped only when these offers
+    ///     name a file in the same package folder: on a tree with no restore output, a
+    ///     <c>HintPath</c> into an in-tree package folder is the only way its assembly binds.
+    /// </summary>
+    public IReadOnlyCollection<string>? RestoreOffers { get; set; }
 
     /// <param name="framework">The framework references, in their claim order (<see cref="FrameworkReferences.ForTree" />).</param>
     /// <param name="root">
@@ -228,8 +237,9 @@ internal sealed class CompilationReferenceSet
         // the restore cache, not build output: offered as output, every target framework of
         // every package competed with the reference packs, and two families of the tree reported
         // tens of thousands of CS0518 errors. The check runs before the path is recorded as
-        // offered: the restore assets offer the same file again, and that offer must be heard.
-        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path))
+        // offered, and defers to the restore offers: they alone name a path in the same package
+        // folder, so a tree with no restore output keeps its HintPath into the folder.
+        if (origin == Origin.BuildOutput && InRestoredPackageFolder(path) is { } packageFolder && IsOfferedByRestore(packageFolder))
         {
             if (!_packageFolderSkipped.Add(path))
             {
@@ -364,36 +374,82 @@ internal sealed class CompilationReferenceSet
     }
 
     /// <summary>
-    ///     Whether a file sits in a restored package folder: a directory at most four levels
-    ///     above it (<c>&lt;id&gt;/&lt;version&gt;/lib/&lt;tfm&gt;/</c>) holds the
-    ///     <c>.nupkg.metadata</c> marker NuGet writes into every package it extracts. The walk
-    ///     stops at the scan root, and each directory's answer is kept for the set.
+    ///     The restored package folder a file sits in, or null: walking up from its directory to
+    ///     the scan root, the first directory that holds the <c>.nupkg.metadata</c> marker NuGet
+    ///     writes into every package it extracts names the folder, which the
+    ///     <c>&lt;id&gt;/&lt;version&gt;</c> layout makes an ancestor of every asset a package
+    ///     ships (<c>lib/&lt;tfm&gt;/</c>, <c>runtimes/&lt;rid&gt;/lib/&lt;tfm&gt;/</c>,
+    ///     <c>analyzers/dotnet/roslyn4.x/cs/</c>). Each directory's answer is kept for the set.
     /// </summary>
-    private bool InRestoredPackageFolder(string path)
+    private string? InRestoredPackageFolder(string path)
     {
         var directory = Path.GetDirectoryName(path);
-        for (var depth = 0; depth < 4 && !string.IsNullOrEmpty(directory); depth++)
+        List<string>? visited = null;
+        while (!string.IsNullOrEmpty(directory))
         {
-            if (_root is not null && !directory.StartsWith(_root, SafeFileRead.PathComparison))
+            if (_root is not null && !SafeFileRead.IsWithinRoot(directory, _root))
             {
-                return false;
+                break;
             }
 
-            if (!_packageFolderByDirectory.TryGetValue(directory, out var marked))
+            if (_packageFolderByDirectory.TryGetValue(directory, out var markedFolder))
             {
-                marked = File.Exists(Path.Combine(directory, ".nupkg.metadata"));
-                _packageFolderByDirectory[directory] = marked;
+                if (visited is not null)
+                {
+                    foreach (var visitedDirectory in visited)
+                    {
+                        _packageFolderByDirectory[visitedDirectory] = markedFolder;
+                    }
+                }
+
+                return markedFolder;
             }
 
-            if (marked)
+            visited ??= [];
+            visited.Add(directory);
+            if (File.Exists(Path.Combine(directory, ".nupkg.metadata")))
             {
-                return true;
+                foreach (var visitedDirectory in visited)
+                {
+                    _packageFolderByDirectory[visitedDirectory] = directory;
+                }
+
+                return directory;
             }
 
             directory = Path.GetDirectoryName(directory);
         }
 
-        return false;
+        if (visited is not null)
+        {
+            foreach (var visitedDirectory in visited)
+            {
+                _packageFolderByDirectory[visitedDirectory] = null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     Whether the tree's restore output names a file inside <paramref name="packageFolder" />:
+    ///     only then is the folder a restore cache whose files the restore offers again.
+    /// </summary>
+    private bool IsOfferedByRestore(string packageFolder)
+    {
+        if (RestoreOffers is null || RestoreOffers.Count == 0)
+        {
+            return false;
+        }
+
+        if (_restoreOffersByPackageFolder.TryGetValue(packageFolder, out var offers))
+        {
+            return offers;
+        }
+
+        offers = RestoreOffers.Any(offer => SafeFileRead.IsWithinRoot(offer, packageFolder));
+        _restoreOffersByPackageFolder[packageFolder] = offers;
+        return offers;
     }
 
     /// <summary>The path a diagnostic names: root-relative when the set knows the root, else as offered.</summary>

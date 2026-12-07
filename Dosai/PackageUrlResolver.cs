@@ -1455,7 +1455,9 @@ public sealed partial class PackageUrlResolver
     /// <summary>
     ///     The package and version a file in a <c>packages.config</c> repository folder belongs to:
     ///     the folder above its <c>lib</c>, <c>ref</c> or <c>runtimes</c> directory, split at the
-    ///     first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is AWSSDK.S3 3.7.0).
+    ///     first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is AWSSDK.S3 3.7.0). A
+    ///     folder whose whole name is a version is the v3 layout's <c>&lt;version&gt;</c>, so its
+    ///     id is the folder above it (<c>clock/1.0.0/lib/</c> is clock 1.0.0, not a package 1).
     /// </summary>
     private static (string Name, string Version)? PackageFolderOf(string path)
     {
@@ -1468,6 +1470,16 @@ public sealed partial class PackageUrlResolver
             }
 
             var folder = segments[index - 1];
+            if (PackageFolderVersionRegex().IsMatch(folder))
+            {
+                if (index >= 2)
+                {
+                    return (segments[index - 2], folder);
+                }
+
+                continue;
+            }
+
             for (var dot = folder.IndexOf('.', StringComparison.Ordinal); dot > 0; dot = folder.IndexOf('.', dot + 1))
             {
                 if (PackageFolderVersionRegex().IsMatch(folder.AsSpan(dot + 1)))
