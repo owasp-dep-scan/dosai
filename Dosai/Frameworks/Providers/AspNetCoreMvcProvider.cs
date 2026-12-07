@@ -60,12 +60,18 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     {
                         // The parts of one partial controller share one candidate: the raw URLs
                         // of every part merge in tree order, and the earliest part carries the
-                        // location (issue #142).
+                        // location (issue #142). The first part's list is the per-file list
+                        // FrameworkContext caches for every controller of that file, so the
+                        // merge goes into a copy.
                         var existing = candidates[symbol];
+                        var merged = new List<string>(existing.RawUrls);
                         foreach (var url in rawUrls)
                         {
-                            ProviderHelpers.AddDistinct(existing.RawUrls, url);
+                            ProviderHelpers.AddDistinct(merged, url);
                         }
+
+                        existing = existing with { RawUrls = merged };
+                        candidates[symbol] = existing;
 
                         if (string.CompareOrdinal(tree.FilePath, existing.FilePath) < 0)
                         {
