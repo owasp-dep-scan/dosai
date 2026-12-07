@@ -557,43 +557,51 @@ public static partial class DataFlowAnalyzer
 
         foreach (var methodHandle in reader.MethodDefinitions)
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            foreach (var attributeHandle in method.GetCustomAttributes())
+            // One damaged row names no machine (the metadata of an inspected assembly is
+            // untrusted): skip the method, read the rest of the assembly.
+            try
             {
-                var attribute = reader.GetCustomAttribute(attributeHandle);
-                var kind = AssemblyCallGraphAnalyzer.StateMachineKindOf(reader, attribute);
-                if (kind == AssemblyCallGraphAnalyzer.StateMachineKind.None ||
-                    !AssemblyCallGraphAnalyzer.TryReadStateMachineTypeName(reader, attribute, out var typeName) ||
-                    !TryResolveStateMachineType(exactByName, openByName, AssemblyCallGraphAnalyzer.NormalizeStateMachineTypeName(typeName), out var machineHandle))
+                var method = reader.GetMethodDefinition(methodHandle);
+                foreach (var attributeHandle in method.GetCustomAttributes())
                 {
-                    continue;
-                }
-
-                var memberNames = kind switch
-                {
-                    AssemblyCallGraphAnalyzer.StateMachineKind.Iterator => (string[])["GetEnumerator", "MoveNext", "get_Current", "Dispose"],
-                    AssemblyCallGraphAnalyzer.StateMachineKind.AsyncIterator => ["GetAsyncEnumerator", "MoveNextAsync", "MoveNext", "DisposeAsync"],
-                    _ => ["MoveNext"]
-                };
-                var members = new List<MethodDefinitionHandle>();
-                foreach (var generatedHandle in reader.GetTypeDefinition(machineHandle).GetMethods())
-                {
-                    // The compiler names the interface members of a state machine as explicit
-                    // implementations (`System.Collections.Generic.IEnumerable<T>.GetEnumerator`,
-                    // `System.IDisposable.Dispose`), so the simple name is the part after the last dot.
-                    var generatedName = reader.GetString(reader.GetMethodDefinition(generatedHandle).Name);
-                    if (memberNames.Contains(generatedName[(generatedName.LastIndexOf('.') + 1)..]))
+                    var attribute = reader.GetCustomAttribute(attributeHandle);
+                    var kind = AssemblyCallGraphAnalyzer.StateMachineKindOf(reader, attribute);
+                    if (kind == AssemblyCallGraphAnalyzer.StateMachineKind.None ||
+                        !AssemblyCallGraphAnalyzer.TryReadStateMachineTypeName(reader, attribute, out var typeName) ||
+                        !TryResolveStateMachineType(exactByName, openByName, AssemblyCallGraphAnalyzer.NormalizeStateMachineTypeName(typeName), out var machineHandle))
                     {
-                        members.Add(generatedHandle);
+                        continue;
                     }
-                }
 
-                if (members.Count > 0)
-                {
-                    result[MetadataTokens.GetToken(methodHandle)] = members;
-                }
+                    var memberNames = kind switch
+                    {
+                        AssemblyCallGraphAnalyzer.StateMachineKind.Iterator => (string[])["GetEnumerator", "MoveNext", "get_Current", "Dispose"],
+                        AssemblyCallGraphAnalyzer.StateMachineKind.AsyncIterator => ["GetAsyncEnumerator", "MoveNextAsync", "MoveNext", "DisposeAsync"],
+                        _ => ["MoveNext"]
+                    };
+                    var members = new List<MethodDefinitionHandle>();
+                    foreach (var generatedHandle in reader.GetTypeDefinition(machineHandle).GetMethods())
+                    {
+                        // The compiler names the interface members of a state machine as explicit
+                        // implementations (`System.Collections.Generic.IEnumerable<T>.GetEnumerator`,
+                        // `System.IDisposable.Dispose`), so the simple name is the part after the last dot.
+                        var generatedName = reader.GetString(reader.GetMethodDefinition(generatedHandle).Name);
+                        if (memberNames.Contains(generatedName[(generatedName.LastIndexOf('.') + 1)..]))
+                        {
+                            members.Add(generatedHandle);
+                        }
+                    }
 
-                break;
+                    if (members.Count > 0)
+                    {
+                        result[MetadataTokens.GetToken(methodHandle)] = members;
+                    }
+
+                    break;
+                }
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+            {
             }
         }
 
@@ -3573,9 +3581,19 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob)
+    /// <summary>
+    ///     Nesting levels a signature type read follows. Every recursive shape here consumes at
+    ///     least one byte per level, so a crafted blob could otherwise drive the recursion as
+    ///     deep as the blob heap is long and overflow the stack; real signatures nest a handful
+    ///     of levels. The same bound the qualified-name walks use.
+    /// </summary>
+    private const int MaxSignatureDepth = 64;
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => ReadSignatureType(reader, ref blob, 0);
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        if (blob.RemainingBytes <= 0)
+        if (blob.RemainingBytes <= 0 || depth > MaxSignatureDepth)
         {
             return string.Empty;
         }
@@ -3583,10 +3601,10 @@ public static partial class DataFlowAnalyzer
         var rawElement = blob.ReadByte();
         if (rawElement == 0x15)
         {
-            var genericType = ReadSignatureType(reader, ref blob);
+            var genericType = ReadSignatureType(reader, ref blob, depth + 1);
             var argumentCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var arguments = new List<string>();
-            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob));
+            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, depth + 1));
             return $"{genericType}<{string.Join(',', arguments)}>";
         }
         if (rawElement is 0x11 or 0x12) // valuetype/class followed by a TypeDefOrRef coded token
@@ -3594,27 +3612,27 @@ public static partial class DataFlowAnalyzer
             return blob.RemainingBytes > 0 ? ResolveTypeDefOrRef(reader, blob.ReadCompressedInteger()) : "object";
         }
 
-        if (rawElement == 0x14) return ReadArraySignatureType(reader, ref blob);
+        if (rawElement == 0x14) return ReadArraySignatureType(reader, ref blob, depth);
 
         if (rawElement == 0x1d) // SZARRAY
         {
-            return ReadSignatureType(reader, ref blob) + "[]";
+            return ReadSignatureType(reader, ref blob, depth + 1) + "[]";
         }
 
         if (rawElement == 0x10 && blob.RemainingBytes > 0) // BYREF
         {
-            return ReadSignatureType(reader, ref blob) + "&";
+            return ReadSignatureType(reader, ref blob, depth + 1) + "&";
         }
 
-        if (rawElement == 0x0f) return ReadSignatureType(reader, ref blob) + "*";
+        if (rawElement == 0x0f) return ReadSignatureType(reader, ref blob, depth + 1) + "*";
         if (rawElement == 0x13) return $"!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (rawElement == 0x1e) return $"!!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (rawElement is 0x1f or 0x20)
         {
             if (blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
-            return ReadSignatureType(reader, ref blob);
+            return ReadSignatureType(reader, ref blob, depth + 1);
         }
-        if (rawElement is 0x45 or 0x41) return ReadSignatureType(reader, ref blob);
+        if (rawElement is 0x45 or 0x41) return ReadSignatureType(reader, ref blob, depth + 1);
 
         var element = (SignatureTypeCode)rawElement;
         return element switch
@@ -3638,9 +3656,9 @@ public static partial class DataFlowAnalyzer
         };
     }
 
-    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob)
+    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        var elementType = ReadSignatureType(reader, ref blob);
+        var elementType = ReadSignatureType(reader, ref blob, depth + 1);
         if (blob.RemainingBytes <= 0) return elementType + "[]";
         var rank = blob.ReadCompressedInteger();
         var sizes = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;

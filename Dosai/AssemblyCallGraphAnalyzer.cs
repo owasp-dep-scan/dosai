@@ -530,22 +530,38 @@ internal static partial class AssemblyCallGraphAnalyzer
         var result = new Dictionary<int, AssemblyStateMachineOwner>();
         foreach (var methodHandle in reader.MethodDefinitions)
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            foreach (var customAttributeHandle in method.GetCustomAttributes())
+            // One damaged row names no machine (the metadata of an inspected assembly is
+            // untrusted): skip the method, read the rest of the assembly.
+            try
             {
-                var attribute = reader.GetCustomAttribute(customAttributeHandle);
-                if (!IsStateMachineAttribute(reader, attribute) || !TryReadStateMachineTypeName(reader, attribute, out var stateMachineTypeName))
-                {
-                    continue;
-                }
+                MapStateMachineMethod(reader, scan, sourceMap, typeByName, result, methodHandle);
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+            {
+            }
+        }
+
+        return result;
+    }
+
+    private static void MapStateMachineMethod(MetadataReader reader, AssemblyScan scan, AssemblyCallSourceMap sourceMap, Dictionary<string, TypeDefinitionHandle> typeByName, Dictionary<int, AssemblyStateMachineOwner> result, MethodDefinitionHandle methodHandle)
+    {
+        var method = reader.GetMethodDefinition(methodHandle);
+        foreach (var customAttributeHandle in method.GetCustomAttributes())
+        {
+            var attribute = reader.GetCustomAttribute(customAttributeHandle);
+            if (!IsStateMachineAttribute(reader, attribute) || !TryReadStateMachineTypeName(reader, attribute, out var stateMachineTypeName))
+            {
+                continue;
+            }
 
                 if (!TryResolveStateMachineType(typeByName, stateMachineTypeName, out var stateMachineTypeHandle))
                 {
                     continue;
                 }
 
-                var ownerSymbol = BuildMethodSymbol(reader, methodHandle, method, assemblyPath);
-                var ownerLocation = sourceMap.ResolvePlacement(MetadataTokens.GetToken(methodHandle), 1, assemblyPath);
+                var ownerSymbol = BuildMethodSymbol(reader, methodHandle, method, scan.AssemblyPath);
+                var ownerLocation = sourceMap.ResolvePlacement(MetadataTokens.GetToken(methodHandle), 1, scan.AssemblyPath);
                 // The owner's id goes through the same resolution as a call target: the
                 // inventory's assembly signature when the inventory read the owner, else the IL
                 // symbol. The IL symbol renders parameter types differently from the inventory
@@ -563,10 +579,7 @@ internal static partial class AssemblyCallGraphAnalyzer
                         result[MetadataTokens.GetToken(generatedMethodHandle)] = owner;
                     }
                 }
-            }
         }
-
-        return result;
     }
 
     /// <summary>
@@ -975,12 +988,38 @@ internal static partial class AssemblyCallGraphAnalyzer
         return new AssemblyCallType(fullName, name, ns, string.Empty);
     }
 
-    private static string ResolveTypeReferenceAssemblyName(MetadataReader reader, EntityHandle scope) => scope.Kind switch
+    /// <summary>
+    ///     The assembly a TypeReference chain resolves to, or the empty string for shapes with
+    ///     no assembly scope. The chain is walked without recursion and no row feeds the walk
+    ///     twice: the metadata of an inspected assembly is untrusted, and a row whose scope is
+    ///     the row itself recursed here until the stack overflowed and took the run down (the
+    ///     state-machine member lists of dataflows, crypto and agent-context reach it; review
+    ///     of the 2026-12 IL work).
+    /// </summary>
+    private static string ResolveTypeReferenceAssemblyName(MetadataReader reader, EntityHandle scope)
     {
-        HandleKind.AssemblyReference => reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
-        HandleKind.TypeReference => ResolveTypeReferenceAssemblyName(reader, reader.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope),
-        _ => string.Empty
-    };
+        var seen = new HashSet<EntityHandle>();
+        for (var depth = 0; depth < MaxNestingDepth; depth++)
+        {
+            switch (scope.Kind)
+            {
+                case HandleKind.AssemblyReference:
+                    return reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name);
+                case HandleKind.TypeReference:
+                    if (!seen.Add(scope))
+                    {
+                        return string.Empty;
+                    }
+
+                    scope = reader.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope;
+                    continue;
+                default:
+                    return string.Empty;
+            }
+        }
+
+        return string.Empty;
+    }
 
     private static string GetNamespace(string typeName)
     {
@@ -1011,16 +1050,26 @@ internal static partial class AssemblyCallGraphAnalyzer
         }
     }
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob)
+    /// <summary>
+    ///     Nesting levels a signature type read follows. Every recursive shape here consumes at
+    ///     least one byte per level, so a crafted blob could otherwise drive the recursion as
+    ///     deep as the blob heap is long and overflow the stack; real signatures nest a handful
+    ///     of levels. The same bound the qualified-name walks use.
+    /// </summary>
+    private const int MaxSignatureDepth = 64;
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => ReadSignatureType(reader, ref blob, 0);
+
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        if (blob.RemainingBytes <= 0) return string.Empty;
+        if (blob.RemainingBytes <= 0 || depth > MaxSignatureDepth) return string.Empty;
         var raw = blob.ReadByte();
         if (raw == 0x15) // GENERICINST
         {
-            var genericType = ReadSignatureType(reader, ref blob);
+            var genericType = ReadSignatureType(reader, ref blob, depth + 1);
             var argumentCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var arguments = new List<string>();
-            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob));
+            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, depth + 1));
             return $"{genericType}<{string.Join(',', arguments)}>";
         }
         if (raw is 0x11 or 0x12)
@@ -1028,18 +1077,18 @@ internal static partial class AssemblyCallGraphAnalyzer
             var coded = blob.ReadCompressedInteger();
             return ResolveTypeDefOrRef(reader, coded);
         }
-        if (raw == 0x14) return ReadArraySignatureType(reader, ref blob);
-        if (raw == 0x1d) return ReadSignatureType(reader, ref blob) + "[]";
-        if (raw == 0x10) return ReadSignatureType(reader, ref blob) + "&";
-        if (raw == 0x0f) return ReadSignatureType(reader, ref blob) + "*";
+        if (raw == 0x14) return ReadArraySignatureType(reader, ref blob, depth);
+        if (raw == 0x1d) return ReadSignatureType(reader, ref blob, depth + 1) + "[]";
+        if (raw == 0x10) return ReadSignatureType(reader, ref blob, depth + 1) + "&";
+        if (raw == 0x0f) return ReadSignatureType(reader, ref blob, depth + 1) + "*";
         if (raw == 0x13) return $"!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (raw == 0x1e) return $"!!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
         if (raw is 0x1f or 0x20)
         {
             if (blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
-            return ReadSignatureType(reader, ref blob);
+            return ReadSignatureType(reader, ref blob, depth + 1);
         }
-        if (raw is 0x45 or 0x41) return ReadSignatureType(reader, ref blob);
+        if (raw is 0x45 or 0x41) return ReadSignatureType(reader, ref blob, depth + 1);
         return ((SignatureTypeCode)raw) switch
         {
             SignatureTypeCode.Void => "void",
@@ -1061,9 +1110,9 @@ internal static partial class AssemblyCallGraphAnalyzer
         };
     }
 
-    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob)
+    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob, int depth)
     {
-        var elementType = ReadSignatureType(reader, ref blob);
+        var elementType = ReadSignatureType(reader, ref blob, depth + 1);
         if (blob.RemainingBytes <= 0) return elementType + "[]";
         var rank = blob.ReadCompressedInteger();
         var sizes = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
@@ -1082,7 +1131,7 @@ internal static partial class AssemblyCallGraphAnalyzer
             _ = blob.ReadByte();
             var count = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var arguments = new List<string>();
-            for (var i = 0; i < count && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob));
+            for (var i = 0; i < count && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, 0));
             return arguments;
         }
         catch
