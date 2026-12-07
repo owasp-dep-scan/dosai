@@ -693,6 +693,26 @@ public static partial class DataFlowAnalyzer
         /// <summary>A method symbol opened the same way, so a closed-generic call site meets the definition its summary is keyed by (issue #158).</summary>
         internal static string OpenMethodSymbol(string symbol) => OpenName(symbol);
 
+        /// <summary>
+        ///     A call-site symbol's open key for the summary lookup: the arity markers and the
+        ///     argument lists of the containing types and the method come off; the parameter list
+        ///     and return type stay closed. <c>Cache`1&lt;int&gt;.Get&lt;string&gt;(List`1&lt;int&gt;)</c> opens to
+        ///     <c>Cache.Get(List`1&lt;int&gt;)</c>, which an open definition meets when its own parameter
+        ///     types are closed. Opening the parameter types too made one overload's summary
+        ///     answer another's call: <c>Over2(Tuple`1&lt;object&gt;)</c> met <c>Over2(Tuple`1&lt;string&gt;)</c>
+        ///     through <c>Over2(Tuple)</c> (review of the 2026-12 IL work).
+        /// </summary>
+        internal static string OpenCallSymbol(string symbol)
+        {
+            var parameterStart = symbol.IndexOf('(', StringComparison.Ordinal);
+            if (parameterStart < 0)
+            {
+                return OpenName(symbol);
+            }
+
+            return OpenName(symbol[..parameterStart]) + symbol[parameterStart..];
+        }
+
         public static ReachKind? KindOf(OpCode opCode)
         {
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj || opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn)
@@ -2380,7 +2400,11 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, out var summary);
+        // The open key answers a closed-generic call site only: its symbol names an
+        // instantiated shape no definition is keyed by. A non-generic call's symbol is a
+        // definition's own shape, and the stripped-key answer once made one overload's
+        // summary answer another's call.
+        summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var summary);
         if (summary is not null)
         {
             foreach (var sinkParameterIndex in summary.SinkParameterIndexes)
@@ -3117,7 +3141,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, out var calleeSummary))
+        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var calleeSummary))
         {
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
@@ -3214,6 +3238,24 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>A sanitizer that neutralizes every sink: no taint kinds removed and no sink categories named.</summary>
     private static bool IsUnscopedSanitizer(DataFlowPattern pattern) => pattern.RemovesTaintKinds.Count == 0 && pattern.SanitizesCategories.Count == 0;
+
+    /// <summary>
+    ///     Whether a call site names a closed generic shape: a method specification, or a member
+    ///     reference whose parent is a type specification (the instantiated shape of a generic
+    ///     type). Such a symbol names no definition's own key, which is what the open key
+    ///     bridge is for; every other call site answers exactly or not at all.
+    /// </summary>
+    private static bool IsClosedGenericCallSite(MetadataReader reader, int token)
+    {
+        var handle = MetadataTokens.EntityHandle(token);
+        if (handle.Kind == HandleKind.MethodSpecification)
+        {
+            return true;
+        }
+
+        return handle.Kind == HandleKind.MemberReference &&
+               reader.GetMemberReference((MemberReferenceHandle)handle).Parent.Kind == HandleKind.TypeSpecification;
+    }
 
     /// <summary>
     ///     The argument positions (<see cref="ReceiverIndex" /> for the receiver) a sink call is
@@ -5628,6 +5670,11 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AssemblyMethodSummary> _byOpenSymbol = new(StringComparer.Ordinal);
 
+        // Keys a second distinct symbol claimed: they answer nothing. First-entry-wins made
+        // the answer depend on which assembly settled first, and two claims of one open key
+        // say the key cannot tell the candidates apart.
+        private readonly HashSet<string> _ambiguous = new(StringComparer.Ordinal);
+
         // The type forwarders of the analyzed assemblies, keyed by the assembly the call's
         // parent type names: a facade swap leaves the call naming the facade while the summary
         // lives under the assembly that declares the type.
@@ -5649,13 +5696,39 @@ public static partial class DataFlowAnalyzer
 
             var separator = key.IndexOf(Separator);
             var symbol = separator >= 0 ? key[(separator + 1)..] : key;
-            var openSymbol = DependencyReachIndex.OpenMethodSymbol(symbol);
-            _bySymbol.TryAdd(symbol, summary);
-            _byOpenSymbol.TryAdd(openSymbol, summary);
+            var openSymbol = DependencyReachIndex.OpenCallSymbol(symbol);
+            AddIndex(_bySymbol, symbol, summary);
+            AddIndex(_byOpenSymbol, openSymbol, summary);
             if (separator > 0)
             {
-                _byAssemblyOpen.TryAdd($"{key.AsSpan(0, separator)}{Separator}{openSymbol}", summary);
+                AddIndex(_byAssemblyOpen, $"{key.AsSpan(0, separator)}{Separator}{openSymbol}", summary);
             }
+        }
+
+        /// <summary>
+        ///     Claims one key for a summary. A second distinct symbol claiming the same key makes
+        ///     it ambiguous and it answers nothing: first-entry-wins made the answer depend on
+        ///     which assembly settled first.
+        /// </summary>
+        private void AddIndex(Dictionary<string, AssemblyMethodSummary> index, string key, AssemblyMethodSummary summary)
+        {
+            if (_ambiguous.Contains(key))
+            {
+                return;
+            }
+
+            if (index.TryGetValue(key, out var existing))
+            {
+                if (!string.Equals(existing.Method, summary.Method, StringComparison.Ordinal))
+                {
+                    _ambiguous.Add(key);
+                    index.Remove(key);
+                }
+
+                return;
+            }
+
+            index[key] = summary;
         }
 
         /// <summary>Indexes one analyzed assembly's exported type forwarders, ahead of any lookup.</summary>
@@ -5698,42 +5771,61 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>The whole-set lookup by bare symbol, exact then open.</summary>
-        public bool TryGetValue(string key, out AssemblyMethodSummary summary) =>
-            summaries.TryGetValue(key, out summary!) ||
-            _bySymbol.TryGetValue(key, out summary!) ||
-            _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenMethodSymbol(key), out summary!);
+        public bool TryGetValue(string key, out AssemblyMethodSummary summary) => TryGetValue(key, openFallback: true, out summary);
+
+        /// <summary>
+        ///     The whole-set lookup by bare symbol. The open key answers only a closed-generic
+        ///     call site, whose symbol names an instantiated shape no definition is keyed by; and
+        ///     a key two distinct symbols claimed answers nothing.
+        /// </summary>
+        public bool TryGetValue(string key, bool openFallback, out AssemblyMethodSummary summary)
+        {
+            if (summaries.TryGetValue(key, out summary!) || _bySymbol.TryGetValue(key, out summary!))
+            {
+                return true;
+            }
+
+            return openFallback && _byOpenSymbol.TryGetValue(DependencyReachIndex.OpenCallSymbol(key), out summary!);
+        }
 
         /// <summary>
         ///     The summary of the call's own shape: resolved inside the assembly the call's parent
         ///     type names (issue #128), so another assembly's same-symboled method never answers a
         ///     call, then along that assembly's type forwarders to the assembly that really
         ///     declares the type (a facade swap put a forwarding copy beside the app and the flow
-        ///     into the forwarded callee's own sink was lost). A parent that resolves to no
-        ///     assembly keeps the whole-set lookup, which is what those shapes always had.
+        ///     into the forwarded callee's own sink was lost). The open key answers only a closed
+        ///     generic call site, whose symbol names an instantiated shape no definition is keyed
+        ///     by; a non-generic call's symbol is a definition's own shape and answers exactly or
+        ///     not at all. A parent that resolves to no assembly keeps the whole-set lookup,
+        ///     which is what those shapes always had.
         /// </summary>
-        public bool TryGetScoped(string? declaringAssembly, string symbol, out AssemblyMethodSummary summary)
+        public bool TryGetScoped(string? declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary summary)
         {
             if (declaringAssembly is null)
             {
-                return TryGetValue(symbol, out summary);
+                return TryGetValue(symbol, openFallback, out summary);
             }
 
-            return FindAlongForwarders(declaringAssembly, symbol, out summary) ||
-                   FindAlongForwarders(declaringAssembly, DependencyReachIndex.OpenMethodSymbol(symbol), out summary);
+            return FindAlongForwarders(declaringAssembly, symbol, openFallback, out summary) ||
+                   openFallback && FindAlongForwarders(declaringAssembly, DependencyReachIndex.OpenCallSymbol(symbol), openFallback, out summary);
         }
 
         /// <summary>
         ///     One key tried in the named assembly, then along its forwarders: five hops with a
         ///     seen-set, the same bound the parameter-name lookup follows the same chain with.
         /// </summary>
-        private bool FindAlongForwarders(string declaringAssembly, string symbol, out AssemblyMethodSummary summary)
+        private bool FindAlongForwarders(string declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary summary)
         {
             var current = declaringAssembly;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (var hop = 0; hop < 5 && seen.Add(current); hop++)
             {
-                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!) ||
-                    _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenMethodSymbol(symbol)}", out summary!))
+                if (summaries.TryGetValue($"{current}{Separator}{symbol}", out summary!))
+                {
+                    return true;
+                }
+
+                if (openFallback && _byAssemblyOpen.TryGetValue($"{current}{Separator}{DependencyReachIndex.OpenCallSymbol(symbol)}", out summary!))
                 {
                     return true;
                 }
