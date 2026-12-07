@@ -1,0 +1,564 @@
+using Depscan;
+using Xunit;
+
+namespace Depscan.Tests;
+
+/// <summary>
+///     Review findings against the calls that do not bind cleanly (PR #169, issue #144's
+///     machinery): a chain whose inner call failed gives no extra rows past it (R5), an
+///     argument failure on a bridged project stays a candidate row (R6), typeless arguments
+///     and ref keywords narrow the candidates (D1, D2), candidates past the per-file cap keep
+///     their dead-code protection with the narrowed set (D3, D4), a candidate row renders its
+///     argument list like the bound row of the same call (D5), a guess between several
+///     candidates scores one (D7), and a dynamic call through an element access is named after
+///     the accessed expression (R-c).
+/// </summary>
+public class UnboundCallReviewTests
+{
+    private const string Poison = "AppJson.Default.Order.Type.Name";
+
+    private const string NetProject = """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+""";
+
+    private const string JsonContext = """
+public record Order(int Id);
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(Order))]
+public partial class AppJson : System.Text.Json.Serialization.JsonSerializerContext;
+""";
+
+    private sealed class TempDir : IDisposable
+    {
+        public TempDir() => Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-unbound-review-" + Guid.NewGuid().ToString("N"));
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static void Write(string directory, string name, string content)
+    {
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(System.IO.Path.Combine(directory, name), content);
+    }
+
+    private static bool IsCandidate(MethodCalls call) => call.EvidenceKind is AnalysisEvidenceKind.SourceCandidate or AnalysisEvidenceKind.SourceRoslynVirtualCandidate;
+
+    private static string ProgramProject(string items = "") => items.Length == 0 ? NetProject : $"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+{items}
+  </ItemGroup>
+</Project>
+""";
+
+    [Fact]
+    public void Methods_ChainPastAFailedCall_GivesNoExtraRows()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+using System.Linq;
+
+public static class Program
+{
+    public static void Main()
+    {
+        var rows = new[] { 1 }.Where(x => AppJson.Default.Order.Type.Name == "a").Select(x => x + 1).ToList();
+        Console.WriteLine(rows.Count);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Where names its candidates; Select names none because its receiver failed, and
+        // ToList sits on that failed call, so neither gives a row past Where.
+        Assert.Single(slice.MethodCalls!, call => call.FileName == "Program.cs" && IsCandidate(call) && call.CalledMethod!.Contains("Where", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Program.cs" && call.CalledMethod!.Contains("Select", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Program.cs" && call.CalledMethod!.Contains("ToList", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Semantic binding failed for 2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_ChainThroughWrappers_GivesNoExtraRows()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public class Wrapped { }
+
+public static class Program
+{
+    public static Wrapped G(object value) => new Wrapped();
+    public static Wrapped G(int value) => new Wrapped();
+
+    public static void Main()
+    {
+        var not = !G(AppJson.Default.Order.Type.Name).NoSuchOne();
+        var element = G(AppJson.Default.Order.Type.Name)[0].NoSuchTwo();
+        Console.WriteLine(not + (element ? 1 : 0));
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Each G call names its candidates; the member after `!` and the one after an element
+        // access on the failed call name no candidates of their own, and neither gives a row.
+        Assert.Equal(2, slice.MethodCalls!.Count(call => call.FileName == "Program.cs" && IsCandidate(call) && call.CalledMethod!.Contains("G", StringComparison.Ordinal)));
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Program.cs" && call.CalledMethod!.Contains("NoSuch", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_ArgumentFailureIntoABridgedProject_IsKeptAsCandidates()
+    {
+        using var fixture = new TempDir();
+        var cache = NuGetCache();
+        var standardRef = System.IO.Path.Combine(cache, "netstandard.library.ref", "2.1.0", "ref", "netstandard2.1", "netstandard.dll");
+        Skip.IfNot(File.Exists(standardRef), "the NETStandard.Library.Ref package is not in the NuGet cache");
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "App.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Shared.csproj" />
+  </ItemGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", """
+using System;
+
+public static class Program
+{
+    public static void Main()
+    {
+        Console.WriteLine(SharedNs.Text.Clean(AppJson.Default.Order.Type.Name));
+    }
+}
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Json.cs", JsonContext);
+        Write(System.IO.Path.Combine(fixture.Path, "Shared"), "Shared.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Shared"), "Text.cs", """
+namespace SharedNs;
+public static class Text
+{
+    public static string Clean(string value) => value;
+    public static string Clean(object value) => value?.ToString() ?? string.Empty;
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The argument is what failed, not a signature the family's references lack: the call
+        // keeps its candidates instead of the unresolved row that advises restoring.
+        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Clean", StringComparison.Ordinal));
+        Assert.True(IsCandidate(call), call.EvidenceKind.ToString());
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Unresolved:SharedNs.Text.Clean", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Restoring the projects gives the call its target", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_TypelessArguments_NarrowTheCandidates()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public class Lib
+{
+    public void M(int a, string b) { }
+    public void M(string a, string b) { }
+    public void L(Func<int, int> f, string s) { }
+    public void L(Action<int> f, int s) { }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        var lib = new Lib();
+        lib.M(null, AppJson.Default.Order.Type.Name);
+        lib.L(x => x + 1, AppJson.Default.Order.Type.Name);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // null and default rule out the int first parameters; the lambda's result rules out
+        // the void one; each call keeps exactly one candidate.
+        var m = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("M(", StringComparison.Ordinal));
+        Assert.Equal("Lib.M(string,string):void", m.TargetId);
+        var l = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("L(", StringComparison.Ordinal));
+        Assert.Equal("Lib.L(System.Func<int, int>,string):void", l.TargetId);
+    }
+
+    [Fact]
+    public void Methods_RefKeywords_NarrowTheCandidates()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public class Lib
+{
+    public void R(int a, string s) { }
+    public void R(ref int a, string s) { }
+    public int Parse(string value, out int parsed) { parsed = 0; return 0; }
+    public int Parse(string value, out long parsed) { parsed = 0; return 0; }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        var lib = new Lib();
+        var n = 0;
+        lib.R(ref n, AppJson.Default.Order.Type.Name);
+        long stored = lib.Parse(AppJson.Default.Order.Type.Name, out long v);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The ref keyword fits only the ref parameter, and the declared out type only the
+        // matching overload.
+        var r = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("R(", StringComparison.Ordinal));
+        Assert.Equal("Lib.R(ref int, string)", r.CalledMethod);
+        Assert.Equal("Lib.R(int,string):void", r.TargetId);
+        var parse = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Parse(", StringComparison.Ordinal));
+        Assert.Equal("Lib.Parse(string, out long)", parse.CalledMethod);
+        Assert.Equal("Lib.Parse(string,long):int", parse.TargetId);
+    }
+
+    [Fact]
+    public void Methods_PastTheCap_CandidatesKeepTheirDeadCodeProtection()
+    {
+        using var fixture = new TempDir();
+        var sites = string.Join("\n", System.Linq.Enumerable.Range(0, 600).Select(i => $"        Gone.Thing{i}();"));
+        var program = $$"""
+using System;
+
+public static class Helper
+{
+    public static void Run(string s, int t) { }
+    public static void Run(int s, int t) { }
+}
+
+public class App
+{
+    public void Go()
+    {
+{{sites}}
+        Helper.Run(AppJson.Default.Order.Type.Name, 1);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The call sits past the per-file cap, so it gives no row, but the candidate it names
+        // is not reported as dead code.
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.CalledMethod!.Contains("Run", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId!.Contains("Helper.Run", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_DeadCodeProtection_UsesTheNarrowedSet()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public static class Helper
+{
+    public static void Run(string s, int t) { }
+}
+
+public static class Other
+{
+    public static void Run(int a, int b, int c) { }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        Helper.Run(AppJson.Default.Order.Type.Name, 1);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The three-argument overload is not a candidate the call admits, so it stays dead;
+        // the two-argument one the call may reach is not.
+        Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId!.Contains("Helper.Run", StringComparison.Ordinal));
+        Assert.Contains(slice.DeadCode!, entry => entry.NodeId!.Contains("Other.Run", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_CandidateRows_RenderLikeBoundRows()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public static class Ext
+{
+    public static void Ex(this int x, string s) { }
+    public static void Ex(this int x, int s) { }
+}
+
+public class Lib
+{
+    public void P(params int[] xs) { }
+    public void P(string a, string b, string c) { }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        5.Ex(1);
+        5.Ex(AppJson.Default.Order.Type.Name);
+        var lib = new Lib();
+        lib.P(1, 2, 3);
+        lib.P(1, 2, AppJson.Default.Order.Type.Name);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The same call renders the same argument list bound or candidate: the parameter list
+        // of the target, one entry for a params parameter.
+        var boundEx = Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && call.TargetId!.Contains("Ext.Ex", StringComparison.Ordinal));
+        var candidateEx = Assert.Single(slice.MethodCalls!, call => IsCandidate(call) && call.TargetId!.Contains("Ext.Ex", StringComparison.Ordinal));
+        Assert.Equal(boundEx.Arguments, candidateEx.Arguments);
+        var boundP = Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && call.TargetId!.Contains("Lib.P(", StringComparison.Ordinal));
+        var candidateP = Assert.Single(slice.MethodCalls!, call => IsCandidate(call) && call.TargetId!.Contains("Lib.P(", StringComparison.Ordinal));
+        Assert.Equal(boundP.Arguments, candidateP.Arguments);
+        Assert.Single(candidateP.Arguments!);
+    }
+
+    [Fact]
+    public void Methods_AGuessBetweenCandidates_ScoresOne()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public static class Program
+{
+    public static void Main()
+    {
+        Console.WriteLine(AppJson.Default.Order.Type.Name);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Every WriteLine overload admits an argument that does not bind; the first in
+        // ordinal order is a guess, so the row carries the virtual-candidate kind whose
+        // reachability score is 1.
+        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("WriteLine", StringComparison.Ordinal));
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynVirtualCandidate, call.EvidenceKind);
+        Assert.Contains(slice.Diagnostics!, diagnostic => diagnostic.Contains("SourceCandidate", StringComparison.Ordinal) && diagnostic.Contains("OverloadResolutionFailure", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_DynamicElementInvocation_IsNamedAfterTheReceiver()
+    {
+        using var fixture = new TempDir();
+        const string program = """
+using System;
+
+public static class Program
+{
+    public static void Main()
+    {
+        dynamic handlers = new Action<string>[2];
+        handlers[0](Console.ReadLine());
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Program.cs", program);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.EvidenceKind == AnalysisEvidenceKind.SourceCandidate);
+        Assert.Equal("Dynamic:handlers[]", call.TargetId);
+    }
+
+    [Fact]
+    public void DataFlows_CandidateSink_HonorsTheReceiverTaint()
+    {
+        using var fixture = new TempDir();
+        var patternsPath = System.IO.Path.Combine(fixture.Path, "patterns.json");
+        const string program = """
+using System;
+
+public static class Exten
+{
+    public static void Exec(this string value, string other) { }
+    public static void Exec(this string value, int other) { }
+}
+
+public static class Program
+{
+    public static void Main()
+    {
+        var input = Console.ReadLine();
+        input.Exec(AppJson.Default.Order.Type.Name);
+    }
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Program.cs", program);
+        File.WriteAllText(patternsPath, """
+{ "sinks": [ { "kind": "Method", "match": "Contains", "pattern": "Exten.Exec", "category": "sql", "sinkParameters": ["this"] } ] }
+""");
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Path, patternsPath);
+
+        // The taint lives on the receiver, and the candidate call's sink takes it: the flow
+        // the bound walker's SinkReceiver arm gives, for a call that did not bind.
+        Assert.Contains(result.Slices, slice => slice.SinkCategory == "sql");
+    }
+
+    [Fact]
+    public void Methods_AllCommandsNameTheSameCandidate()
+    {
+        using var fixture = new TempDir();
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Caller.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Tools/Tools.csproj" />
+  </ItemGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Program.cs", """
+using System;
+
+namespace CallerNs;
+public static class Program
+{
+    public static void Main()
+    {
+        Console.WriteLine(Tools.Helpers.Run(AppJson.Default.Order.Type.Name));
+    }
+}
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Helpers.cs", """
+namespace Tools;
+public static class Helpers
+{
+    public static string Run(string value) => value;
+}
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Caller"), "Json.cs", JsonContext);
+        Write(System.IO.Path.Combine(fixture.Path, "Tools"), "Tools.csproj", """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+""");
+        Write(System.IO.Path.Combine(fixture.Path, "Tools"), "Helpers.cs", """
+namespace Tools;
+public static class Helpers
+{
+    public static string Run(string value) => value + "!";
+    public static string Run(object value) => value?.ToString() ?? string.Empty;
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // Two projects declare Tools.Helpers.Run; the caller's own project wins, the same way
+        // the data-flow and crypto walkers now narrow.
+        var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Run", StringComparison.Ordinal));
+        Assert.Equal("Tools.Helpers.Run(string):string", call.TargetId);
+    }
+
+    private static string NuGetCache() =>
+        Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } configured
+            ? configured
+            : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+}
