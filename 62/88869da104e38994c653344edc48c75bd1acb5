@@ -1,0 +1,22 @@
+Dosai/Frameworks/DataClassifier.cs
+  s_2dcc86c95ef181::t_67f45e5b3e43a6 267-286
+  s_2dcc86c95ef181::t_3449eab4fcd3c0 155,162-169
+docs/migration-5.1.0.md
+  s_2dcc86c95ef181::t_8b25cb0d512244 1242-1252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6288869da104e38994c653344edc48c75bd1acb5",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
