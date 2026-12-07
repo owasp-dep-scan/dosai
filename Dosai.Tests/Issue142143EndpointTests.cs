@@ -236,12 +236,12 @@ public class MixController : Controller
 
         var paths = Paths(slice);
         Assert.Contains("ANY / MixController.EmptyRoute [Attribute decl=MixController]", paths);
-        Assert.Contains("ANY /Mix/Plain/{id?} MixController.Plain [Conventional decl=MixController]", paths);
-        Assert.Contains("GET /Mix/Named/{id?} MixController.Named [Conventional decl=MixController]", paths);
+        Assert.Contains("ANY /Mix/Plain/{id} MixController.Plain [Conventional decl=MixController]", paths);
+        Assert.Contains("GET /Mix/Named/{id} MixController.Named [Conventional decl=MixController]", paths);
         Assert.Contains("GET /acc MixController.Accept [Attribute decl=MixController]", paths);
-        Assert.Contains("POST /Mix/AcceptNoRoute/{id?} MixController.AcceptNoRoute [Conventional decl=MixController]", paths);
-        Assert.Contains("ANY /Mix/renamed/{id?} MixController.OriginalName [Conventional decl=MixController]", paths);
-        Assert.Contains("ANY /Mix/List/{id?} MixController.ListAsync [Conventional decl=MixController]", paths);
+        Assert.Contains("POST /Mix/AcceptNoRoute/{id} MixController.AcceptNoRoute [Conventional decl=MixController]", paths);
+        Assert.Contains("ANY /Mix/renamed/{id} MixController.OriginalName [Conventional decl=MixController]", paths);
+        Assert.Contains("ANY /Mix/List/{id} MixController.ListAsync [Conventional decl=MixController]", paths);
         // Static, generic and object-override members are not actions.
         Assert.DoesNotContain(paths, path => path.Contains("StaticHelper"));
         Assert.DoesNotContain(paths, path => path.Contains("Generic"));
@@ -262,7 +262,7 @@ public class VerbsOnlyController : Controller
 """);
 
         var paths = Paths(slice);
-        Assert.Contains("ANY /VerbsOnly/Dispose/{id?} VerbsOnlyController.Dispose [Conventional decl=VerbsOnlyController]", paths);
+        Assert.Contains("ANY /VerbsOnly/Dispose/{id} VerbsOnlyController.Dispose [Conventional decl=VerbsOnlyController]", paths);
         Assert.Contains("GET /plain VerbsOnlyController.Plain [Attribute decl=VerbsOnlyController]", paths);
     }
 
@@ -300,10 +300,10 @@ namespace ConvArea.Controllers
 """);
 
         var paths = Paths(slice);
-        Assert.Contains("ANY /Admin/Reports/Dashboard/{id?} ReportsController.Dashboard [Conventional decl=AdminBase]", paths);
-        Assert.Contains("ANY /Admin/Reports/Monthly/{id?} ReportsController.Monthly [Conventional decl=ReportsController]", paths);
-        Assert.Contains("ANY /blog/Post/{id?} BlogController.Post [Conventional decl=BlogController]", paths);
-        Assert.Contains("ANY /Loose/Index/{id?} LooseController.Index [Conventional decl=LooseController]", paths);
+        Assert.Contains("ANY /Admin/Reports/Dashboard/{id} ReportsController.Dashboard [Conventional decl=AdminBase]", paths);
+        Assert.Contains("ANY /Admin/Reports/Monthly/{id} ReportsController.Monthly [Conventional decl=ReportsController]", paths);
+        Assert.Contains("ANY /blog/Post/{id} BlogController.Post [Conventional decl=BlogController]", paths);
+        Assert.Contains("ANY /Loose/Index/{id} LooseController.Index [Conventional decl=LooseController]", paths);
         // A controller with an [Area] satisfies no pattern without an {area} parameter, and a
         // defaults entry with no parameter constrains the pattern to the named controller.
         Assert.DoesNotContain(paths, path => path.StartsWith("ANY /Reports/"));
@@ -345,11 +345,11 @@ public class PlainController : PlainBase
 """);
 
         var paths = Paths(slice);
-        Assert.Contains("ANY /Plain/Inherited/{id?} PlainController.Inherited [Conventional decl=PlainBase]", paths);
-        Assert.Contains("ANY /Plain/Own/{id?} PlainController.Own [Conventional decl=PlainController]", paths);
+        Assert.Contains("ANY /Plain/Inherited/{id} PlainController.Inherited [Conventional decl=PlainBase]", paths);
+        Assert.Contains("ANY /Plain/Own/{id} PlainController.Own [Conventional decl=PlainController]", paths);
         // The inherited action's entry point names the derived controller beside the base's
         // member, so the flow finder links the code that runs to the route that reaches it.
-        var entryPoint = Assert.Single(slice.EntryPoints ?? [], candidate => candidate.Route == "/Plain/Inherited/{id?}");
+        var entryPoint = Assert.Single(slice.EntryPoints ?? [], candidate => candidate.Route == "/Plain/Inherited/{id}");
         Assert.Equal("Inherited", entryPoint.MethodName);
         Assert.Equal("PlainController", entryPoint.ClassName);
     }

@@ -687,8 +687,83 @@ internal static class AssemblyEndpointAnalyzer
     /// <summary>One action of an IL controller: the most-derived method of its slot, with the chain's attributes.</summary>
     private sealed record IlAction(IlChainType Declaring, MethodDefinitionHandle Handle, string MethodName, List<DecodedAttribute> ChainAttributes, List<DecodedAttribute> RoutingAttributes, string ActionName, List<(string Verb, string? Template)> Templates, List<string> ConventionalVerbs);
 
-    private static int ParameterCountOf(MetadataReader reader, MethodDefinition method) =>
-        method.GetParameters().Count(handle => reader.GetParameter(handle).SequenceNumber > 0);
+    /// <summary>
+    ///     An overload identity a derived type's override can be matched by: the method name
+    ///     plus its parameter types' full names. Definitions and references render alike, so
+    ///     same-name same-arity overloads and their overrides compare across assemblies, where
+    ///     a name and parameter count alone cannot tell <c>Get(int)</c> from <c>Get(string)</c>.
+    /// </summary>
+    private static string OverloadKey(MetadataReader reader, MethodDefinition method)
+    {
+        var parameterTypes = method.DecodeSignature(OverloadSignatureProvider.Instance, null).ParameterTypes;
+        return reader.GetString(method.Name) + "(" + string.Join(",", parameterTypes) + ")";
+    }
+
+    /// <summary>Type names for overload keys: full names for definitions and references alike, generic arguments kept.</summary>
+    private sealed class OverloadSignatureProvider : ISignatureTypeProvider<string, object?>
+    {
+        public static readonly OverloadSignatureProvider Instance = new();
+        public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
+        public string GetByReferenceType(string elementType) => elementType + "&";
+        public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
+        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) => genericType + "<" + string.Join(",", typeArguments) + ">";
+        public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+        public string GetPinnedType(string elementType) => elementType;
+        public string GetPointerType(string elementType) => elementType + "*";
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+        public string GetSZArrayType(string elementType) => elementType + "[]";
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind)
+        {
+            var definition = reader.GetTypeDefinition(handle);
+            return QualifiedName(reader, definition.Namespace, definition.Name);
+        }
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
+        {
+            var reference = reader.GetTypeReference(handle);
+            return QualifiedName(reader, reference.Namespace, reference.Name);
+        }
+
+        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+            reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
+
+        private static string QualifiedName(MetadataReader reader, StringHandle space, StringHandle name) =>
+            space.IsNil ? reader.GetString(name) : $"{reader.GetString(space)}.{reader.GetString(name)}";
+    }
+
+    /// <summary>
+    ///     The method of a chain link that <paramref name="methodName" /> with
+    ///     <paramref name="overloadKey" /> overrides: the same-name same-signature member, or
+    ///     the link's only same-name member when the key cannot be matched.
+    /// </summary>
+    private static (MetadataReader Reader, MethodDefinitionHandle Handle)? OverriddenIn(IlChainType link, string methodName, string overloadKey)
+    {
+        var reader = link.Reader;
+        MethodDefinitionHandle? byKey = null;
+        var keyCount = 0;
+        MethodDefinitionHandle? byName = null;
+        var nameCount = 0;
+        foreach (var methodHandle in reader.GetTypeDefinition(link.Handle).GetMethods())
+        {
+            var candidate = reader.GetMethodDefinition(methodHandle);
+            if (candidate.Name.IsNil || reader.GetString(candidate.Name) != methodName)
+            {
+                continue;
+            }
+
+            nameCount++;
+            byName = methodHandle;
+            if (OverloadKey(reader, candidate).Equals(overloadKey, StringComparison.Ordinal))
+            {
+                keyCount++;
+                byKey = methodHandle;
+            }
+        }
+
+        var chosen = keyCount == 1 ? byKey : nameCount == 1 ? byName : null;
+        return chosen is { } handle ? (reader, handle) : null;
+    }
 
     private static List<IlAction> IlActionsOf(IlScanContext scan, List<IlChainType> chain)
     {
@@ -730,8 +805,7 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
 
-                var parameterCount = ParameterCountOf(link.Reader, method);
-                var slot = $"{methodName}/{parameterCount}";
+                var slot = OverloadKey(link.Reader, method);
                 if (replaced.Contains(slot))
                 {
                     continue;
@@ -739,28 +813,21 @@ internal static class AssemblyEndpointAnalyzer
 
                 // The slot's chain follows overrides only (issue #142's M10): a genuine override
                 // walks up, a `new` slot (NewSlot, or hiding a non-virtual member) stands alone
-                // and never inherits the hidden method's attributes.
+                // and never inherits the hidden method's attributes. Same-name same-arity
+                // overloads are distinct slots, so an override follows its own base member.
                 var actionChain = new List<(MetadataReader Reader, MethodDefinitionHandle Handle)> { (link.Reader, methodHandle) };
                 var current = method;
+                var currentKey = slot;
                 for (var deeper = index + 1; deeper < chain.Count && (current.Attributes & MethodAttributes.Virtual) != 0 && (current.Attributes & MethodAttributes.NewSlot) == 0; deeper++)
                 {
-                    var found = false;
-                    foreach (var deeperHandle in chain[deeper].Reader.GetTypeDefinition(chain[deeper].Handle).GetMethods())
-                    {
-                        var candidate = chain[deeper].Reader.GetMethodDefinition(deeperHandle);
-                        if (chain[deeper].Reader.GetString(candidate.Name) == methodName && ParameterCountOf(chain[deeper].Reader, candidate) == parameterCount)
-                        {
-                            actionChain.Add((chain[deeper].Reader, deeperHandle));
-                            current = candidate;
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (!found)
+                    if (OverriddenIn(chain[deeper], methodName, currentKey) is not { } overridden)
                     {
                         break;
                     }
+
+                    actionChain.Add(overridden);
+                    current = overridden.Reader.GetMethodDefinition(overridden.Handle);
+                    currentKey = OverloadKey(overridden.Reader, current);
                 }
 
                 var chainAttributes = actionChain.SelectMany(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes())).ToList();
@@ -777,14 +844,21 @@ internal static class AssemblyEndpointAnalyzer
                 }
 
                 // Only the IDisposable.Dispose implementation is skipped; a `new Dispose()` stays.
-                if (methodName == "Dispose" && parameterCount == 0 && (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
+                if (methodName == "Dispose" && !method.GetParameters().Any(handle => link.Reader.GetParameter(handle).SequenceNumber > 0) &&
+                    (method.Attributes & MethodAttributes.Virtual) != 0 && ImplementsIDisposable(chain[0]))
                 {
                     continue;
                 }
 
-                var routing = actionChain
-                    .Select(step => Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes()).Where(IsRoutingAttribute).ToList())
-                    .FirstOrDefault(stepAttributes => stepAttributes.Count > 0) ?? [];
+                // ASP.NET reads route attributes from the action itself or from the root of its
+                // override chain (GetBaseDefinition), never from a middle override: an override
+                // with its own attribute replaces the base-most declaration's, and one without
+                // inherits the base-most declaration's.
+                var routing = RoutingAttributesOf(actionChain[0]);
+                if (routing.Count == 0)
+                {
+                    routing = RoutingAttributesOf(actionChain[^1]);
+                }
                 var actionName = chainAttributes.FirstOrDefault(attribute => attribute.Name == "ActionNameAttribute")?.FirstString ?? ActionNameOf(methodName);
                 var templates = GroupRoutingAttributes(routing);
                 actions.Add(new IlAction(
@@ -823,6 +897,10 @@ internal static class AssemblyEndpointAnalyzer
 
     private static bool IsRoutingAttribute(DecodedAttribute attribute) =>
         attribute.Name == "RouteAttribute" || HttpAttributes.ContainsKey(attribute.Name) || attribute.Name == "AcceptVerbsAttribute";
+
+    /// <summary>The routing attributes of one method of an action's chain.</summary>
+    private static List<DecodedAttribute> RoutingAttributesOf((MetadataReader Reader, MethodDefinitionHandle Handle) step) =>
+        Attributes(step.Reader, step.Reader.GetMethodDefinition(step.Handle).GetCustomAttributes()).Where(IsRoutingAttribute).ToList();
 
     /// <summary>Strips the Async suffix the way the source pass names actions.</summary>
     private static string ActionNameOf(string methodName) =>
@@ -1029,7 +1107,12 @@ internal static class AssemblyEndpointAnalyzer
             Action = action.ActionName,
             Area = area
         };
-        var resolved = conventional ?? Frameworks.RouteTemplateResolver.Resolve(combined, tokens);
+        // One path form for both routing kinds: the conventional expansion re-resolves through
+        // the shared parser, so a conventional path carries bare parameter names like an
+        // attribute path does while RouteParameters keeps the constraints.
+        var resolved = conventional is null
+            ? Frameworks.RouteTemplateResolver.Resolve(combined, tokens)
+            : Frameworks.RouteTemplateResolver.Resolve(conventional.NormalizedTemplate);
         var methodId = AssemblyCallGraphAnalyzer.MethodId(declaringReader, action.Handle, declaringPath, knownMethods);
         var endpoint = new ApiEndpoint
         {
