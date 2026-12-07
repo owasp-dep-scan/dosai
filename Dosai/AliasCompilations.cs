@@ -83,12 +83,12 @@ internal static class AliasCompilations
         var builder = new Builder(partition, root, implicitUsingsPath, ownReferences, diagnostic);
         foreach (var plan in partition.AliasPlans)
         {
-            if (plan.CSharpFiles.FirstOrDefault(homeByPath.ContainsKey) is not { } first
-                || builder.BuildPlan(plan, homeByPath[first]) is not var (compilation, own))
+            if (plan.CSharpFiles.FirstOrDefault(homeByPath.ContainsKey) is not { } first)
             {
                 continue;
             }
 
+            var (compilation, own) = builder.BuildPlan(plan, homeByPath[first]);
             compilations.Add(compilation);
             var ownPaths = new HashSet<string>(own.Select(tree => tree.FilePath), StringComparer.Ordinal);
             foreach (var file in plan.CSharpFiles)
@@ -163,11 +163,35 @@ internal static class AliasCompilations
         private readonly IReadOnlyDictionary<string, ImmutableHashSet<string>> _referenceTargets = ExternAliases.ProjectReferenceTargets(root);
         private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
 
-        /// <summary>The compilation of <paramref name="plan" /> and its own trees, or null when none of its trees compiles in <paramref name="shared" />.</summary>
-        public (CSharpCompilation Compilation, List<SyntaxTree> Own)? BuildPlan(SourceFamilies.AliasPlan plan, CSharpCompilation shared)
+        /// <summary>The compilation of <paramref name="plan" /> in the family of <paramref name="shared" />, and its own trees.</summary>
+        public (CSharpCompilation Compilation, List<SyntaxTree> Own) BuildPlan(SourceFamilies.AliasPlan plan, CSharpCompilation shared)
         {
             var family = FamilyOf(shared);
             var own = OwnTrees(family, plan.Project.ProjectDirectory);
+            var used = PlanBindings(family, plan);
+            var references = new List<MetadataReference>(OwnReferences(plan));
+            if (Rest(family, own, used) is { } rest)
+            {
+                references.Add(rest);
+            }
+
+            references.AddRange(used.Select(binding => binding.Binding.ToMetadataReference(binding.Aliases)));
+            var compilation = CSharpCompilation.Create(plan.Project.AssemblyName, WithImplicit(family, own), references, shared.Options);
+            compilation = WithFriendKey(compilation, references, plan.Project.ProjectFile);
+            SourceAssemblyDisplays.RenameToShared(compilation, shared, own);
+            return (compilation, own);
+        }
+
+        /// <summary>
+        ///     The bindings a plan references: its aliased project references (with
+        ///     <c>global</c> added when another project of the family uses the same project), the
+        ///     family's other alias plans that a project of the family references and whose trees
+        ///     declare extern aliases (their aliases bind only in their own compilation, so the
+        ///     projects in the rest bind against the binding, as they bind against the built
+        ///     assembly), and the projects those reach.
+        /// </summary>
+        private List<UsedBinding> PlanBindings(Family family, SourceFamilies.AliasPlan plan)
+        {
             var used = new List<UsedBinding>();
             foreach (var reference in plan.Project.ProjectReferences)
             {
@@ -185,21 +209,15 @@ internal static class AliasCompilations
                 Use(used, new UsedBinding(reference.ProjectDirectory, binding, aliases, familyShared));
             }
 
-            // The family's other alias plans that a project of the family references and whose
-            // trees declare extern aliases: their aliases bind only in their own compilation, so
-            // the projects in the rest bind against the binding, as they bind against the built
-            // assembly.
             foreach (var other in partition.AliasPlans)
             {
                 var directory = other.Project.ProjectDirectory;
-                if (ReferenceEquals(other, plan)
-                    || !partition.AliasDirectoriesReferencedByFamily.Contains(directory)
-                    || Binding(family, directory, []) is not { } binding)
+                if (!ReferenceEquals(other, plan)
+                    && partition.AliasDirectoriesReferencedByFamily.Contains(directory)
+                    && Binding(family, directory, []) is { } binding)
                 {
-                    continue;
+                    Use(used, new UsedBinding(directory, binding, ImmutableArray.Create(ExternAliases.GlobalAlias), InRest: true));
                 }
-
-                Use(used, new UsedBinding(directory, binding, ImmutableArray.Create(ExternAliases.GlobalAlias), InRest: true));
             }
 
             foreach (var reached in Reached(family, used.Select(binding => binding.ProjectDirectory).ToList(), plan.Project.ProjectDirectory))
@@ -207,17 +225,7 @@ internal static class AliasCompilations
                 Use(used, reached);
             }
 
-            var references = new List<MetadataReference>(OwnReferences(plan));
-            if (Rest(family, own, used) is { } rest)
-            {
-                references.Add(rest);
-            }
-
-            references.AddRange(used.Select(binding => binding.Binding.ToMetadataReference(binding.Aliases)));
-            var compilation = CSharpCompilation.Create(plan.Project.AssemblyName, WithImplicit(family, own), references, shared.Options);
-            compilation = WithFriendKey(compilation, references, plan.Project.ProjectFile);
-            SourceAssemblyDisplays.RenameToShared(compilation, shared, own);
-            return (compilation, own);
+            return used;
         }
 
         private Family FamilyOf(CSharpCompilation shared)
