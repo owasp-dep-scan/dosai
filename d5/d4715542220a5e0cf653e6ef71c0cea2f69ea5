@@ -1,0 +1,71 @@
+Dosai.Tests/AliasReviewTests.cs
+  s_3bb5d7570fcca5::t_93ae9f9e64645c 253-254
+  s_3bb5d7570fcca5::t_7ad8dd3ee15905 187,252
+  s_3bb5d7570fcca5::t_3dfd6286a7d2ad 149
+Dosai/SourceAssemblyDisplays.cs
+  s_3bb5d7570fcca5::t_cd4f3d72e85436 1-61
+Dosai/SourceRenderCache.cs
+  s_3bb5d7570fcca5::t_b06605c98be277 49-55
+Dosai/Dosai.cs
+  s_3bb5d7570fcca5::t_e4cd28821781d2 4154-4156,4215-4217,4324-4326
+  s_3bb5d7570fcca5::t_0b15bbea1e75d4 3576-3580,3582
+Dosai/AliasCompilations.cs
+  s_3bb5d7570fcca5::t_e351770088ad07 483-485,490-494
+  s_3bb5d7570fcca5::t_9f739095d52a8c 8
+  s_3bb5d7570fcca5::t_bf7f61c215158b 3,187,506,508
+  s_3bb5d7570fcca5::t_78f1bcc37cb32c 524-526,568,599
+  s_3bb5d7570fcca5::t_936ef8d0a8b093 531-532
+  s_3bb5d7570fcca5::t_d4e3050f6574bf 4-5,19-26,31-47,57,65,98-101,106,108,142,146,157,159-161,179,198,210-402,409-412,415-418,420-422,424-428,453-459,461-464,466-472,474,476-479,486,488-489,495-505,507,509-523,527-530,533-567,569-598
+  s_3bb5d7570fcca5::t_4e91da87928fc8 460,465,473
+  s_3bb5d7570fcca5::t_94708394c39084 119-141,144-145,148-156,158,165-173,175
+  s_3bb5d7570fcca5::t_e14e4aea412b07 183-186,188-197
+  s_3bb5d7570fcca5::t_bc26f34c3e433f 403-408,413-414,419,423,429-452
+  s_3bb5d7570fcca5::t_7ad8dd3ee15905 475,480-482,487
+Dosai/CryptoAnalysis.cs
+  s_3bb5d7570fcca5::t_97a33588657998 625
+Dosai/ExternAliases.cs
+  s_3bb5d7570fcca5::t_c24d86b36a44b8 216,249-331
+  s_3bb5d7570fcca5::t_3394afe82d3f63 69-73,75
+  s_3bb5d7570fcca5::t_ba9f42b335dc32 42-47,51
+  s_3bb5d7570fcca5::t_8c950aa1a8ac80 167,187,195-199,202-203,224-248
+  s_3bb5d7570fcca5::t_16e4ec2af6434a 108-116
+  s_3bb5d7570fcca5::t_29147175f0df17 81-85
+Dosai/DataFlow.cs
+  s_3bb5d7570fcca5::t_a5453390fde6dd 3099,6245,6248,6265,6300
+  s_3bb5d7570fcca5::t_761e5bbc993c9b 533
+Dosai/SourceFamilies.cs
+  s_3bb5d7570fcca5::t_7b2710f03885bb 574
+  s_3bb5d7570fcca5::t_3720a433ff2fc2 1
+  s_3bb5d7570fcca5::t_e954df98461274 665-669
+  s_3bb5d7570fcca5::t_064c4264f0d126 197-203,211
+  s_3bb5d7570fcca5::t_37c00f5696bc0e 556-557
+  s_3bb5d7570fcca5::t_1d2be29ce41111 306-310
+  s_3bb5d7570fcca5::t_7868c3498e6ae1 107-116
+  s_3bb5d7570fcca5::t_6e887659febb58 175-182
+  s_3bb5d7570fcca5::t_c5d3e8ac7495ce 569
+  s_3bb5d7570fcca5::t_7dba0c35ea07b8 554
+  s_3bb5d7570fcca5::t_cc8f4aa9927446 190-195,204-210
+  s_3bb5d7570fcca5::t_1b1acc3ffdd1c5 649-650,652,655-661,678
+  s_3bb5d7570fcca5::t_91d6787b244dae 183-185
+  s_3bb5d7570fcca5::t_3aee19c98ace85 342-355
+  s_3bb5d7570fcca5::t_90cad124ba79c2 550,555
+  s_3bb5d7570fcca5::t_12da6d824844ca 167-174
+  s_3bb5d7570fcca5::t_3fc20f2659c0da 583
+  s_3bb5d7570fcca5::t_6ce666cc65dbab 647-648,651,653-654,662-664,670-677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d5d4715542220a5e0cf653e6ef71c0cea2f69ea5",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
