@@ -341,6 +341,62 @@ public sealed class AssemblyDataFlowReviewTests
         Assert.Contains(receiverMemberSinks, pair => pair.Symbol.Contains("<Run>b__0", StringComparison.Ordinal) && pair.Member.Contains("input", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    ///     A static method group and a non-capturing lambda compile to a cached delegate
+    ///     (<c>ldsfld; dup; brtrue; ...; newobj; dup; stsfld</c>), and <c>Exec</c> comes after
+    ///     its callers in metadata, so the first summary round of each caller sees only the
+    ///     <c>Console.Write</c> log sink. Each call site from <c>Main</c> also reaches
+    ///     <c>Process.Start</c>: the slice takes the highest-severity category its callee
+    ///     summary holds, whichever round added it first.
+    /// </summary>
+    [Theory]
+    [InlineData(OptimizationLevel.Debug)]
+    [InlineData(OptimizationLevel.Release)]
+    public void DataFlows_CachedDelegateShapes_KeepTheCommandCategory(OptimizationLevel optimization)
+    {
+        using var fixture = new IlFixture();
+        fixture.Emit("W", """
+            using System;
+            using System.Diagnostics;
+            public class Box<T> { public static string Open(string s) { Process.Start(s); return s; } }
+            public static class Runner
+            {
+                public static string S1(string text) { Func<string, string> d = Exec; return d(text); }
+                public static string S2(string text) { Func<string, string> d = v => Process.Start(v).ProcessName; return d(text); }
+                public static string S3(string text) { var k = text.Length; Func<string, string> d = v => Process.Start(v + k).ProcessName; return d(text); }
+                private static string Exec(string value) => Process.Start(value).ProcessName;
+            }
+            public static class Program
+            {
+                public static void Main(string[] args) { var input = Console.ReadLine(); A(input); B1(input); B2(input); B3(input); }
+                static void A(string s) => Console.Write(Box<int>.Open(s));
+                static void B1(string s) => Console.Write(Runner.S1(s));
+                static void B2(string s) => Console.Write(Runner.S2(s));
+                static void B3(string s) => Console.Write(Runner.S3(s));
+            }
+            """, optimization);
+
+        DataFlowResult result;
+        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
+        {
+            result = DataFlowAnalyzer.Analyze(fixture.Output);
+        }
+
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        foreach (var caller in new[] { "Program.A(string)", "Program.B1(string)", "Program.B2(string)", "Program.B3(string)" })
+        {
+            var slices = result.Slices.Where(slice => nodes[slice.SinkId].Symbol == caller).ToList();
+            Assert.NotEmpty(slices);
+            Assert.All(slices, slice =>
+            {
+                Assert.Equal("command", slice.SinkCategory);
+                Assert.Equal("high", slice.Severity);
+            });
+        }
+
+        Assert.DoesNotContain(result.WeaknessCandidates, weakness => weakness.SinkCategory == "log");
+    }
+
     /// <summary>The sink call sites a report reaches through a callee summary: (call symbol, summarized callee).</summary>
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices

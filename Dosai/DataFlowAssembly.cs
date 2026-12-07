@@ -3141,7 +3141,7 @@ public static partial class DataFlowAnalyzer
                 foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category))) currentSummary.AddSinkCategory(category!);
                 foreach (var field in (sinkTaint.Fields ?? []).Where(field => field.OnReceiver))
                 {
-                    currentSummary.AddSinkField(field, sinkPatterns.Select(pattern => pattern.Category).FirstOrDefault(category => !string.IsNullOrWhiteSpace(category)) ?? "interprocedural");
+                    currentSummary.AddSinkField(field, RankedCategory(sinkPatterns) ?? "interprocedural");
                 }
             }
         }
@@ -5580,6 +5580,42 @@ public static partial class DataFlowAnalyzer
             : null;
     }
 
+    /// <summary>
+    ///     The order in which a summary's sink categories are offered to a call site: the most
+    ///     severe category first (<see cref="TransparencyBuilder.SeverityForCategory" />), ties in
+    ///     ordinal order. A slice through a summary takes the first category its taint is not
+    ///     sanitized for, so the slice's category and severity depend on the categories the
+    ///     callee reaches, not on the order the summary rounds found them.
+    /// </summary>
+    private static int CompareSinkCategories(string left, string right)
+    {
+        var bySeverity = CategorySeverityRank(right).CompareTo(CategorySeverityRank(left));
+        return bySeverity != 0 ? bySeverity : string.CompareOrdinal(left, right);
+    }
+
+    private static int CategorySeverityRank(string category) => TransparencyBuilder.SeverityForCategory(category) switch
+    {
+        "high" => 3,
+        "medium" => 2,
+        "low" => 1,
+        _ => 0
+    };
+
+    /// <summary>The highest-ranked category among the patterns (<see cref="CompareSinkCategories" />), or null when none names one.</summary>
+    private static string? RankedCategory(IEnumerable<DataFlowPattern> patterns)
+    {
+        string? best = null;
+        foreach (var category in patterns.Select(pattern => pattern.Category))
+        {
+            if (!string.IsNullOrWhiteSpace(category) && (best is null || CompareSinkCategories(category, best) < 0))
+            {
+                best = category;
+            }
+        }
+
+        return best;
+    }
+
     private sealed class AssemblyMethodSummary(string method)
     {
         public string Method { get; } = method;
@@ -5626,11 +5662,25 @@ public static partial class DataFlowAnalyzer
             FieldStores.Add((parameter, field));
             return true;
         }
+        /// <summary>
+        ///     Adds a category in rank order (<see cref="CompareSinkCategories" />), so the first
+        ///     entry a sink takes is the most severe one the method reaches, never the one the
+        ///     earliest summary round happened to see.
+        /// </summary>
         public void AddSinkCategory(string category)
         {
-            if (!SinkCategories.Contains(category, StringComparer.OrdinalIgnoreCase)) SinkCategories.Add(category);
+            if (SinkCategories.Contains(category, StringComparer.OrdinalIgnoreCase)) return;
+            var at = 0;
+            while (at < SinkCategories.Count && CompareSinkCategories(SinkCategories[at], category) <= 0) at++;
+            SinkCategories.Insert(at, category);
         }
 
+        /// <summary>
+        ///     Folds a fresh build of the same method into this summary. Every member but the sink
+        ///     categories only grows; the categories are the latest build's, so a category an
+        ///     earlier round derived from a callee summary that was not settled yet does not
+        ///     outlive it.
+        /// </summary>
         public bool Merge(AssemblyMethodSummary other)
         {
             var changed = false;
@@ -5640,13 +5690,11 @@ public static partial class DataFlowAnalyzer
             foreach (var pattern in other.ReturnSources) changed |= AddReturnSource(pattern);
             foreach (var (parameter, field) in other.FieldStores) changed |= AddFieldStore(parameter, field);
             foreach (var (field, category) in other.SinkFields) changed |= AddSinkField(field, category);
-            foreach (var category in other.SinkCategories)
+            if (!SinkCategories.SequenceEqual(other.SinkCategories, StringComparer.OrdinalIgnoreCase))
             {
-                if (!SinkCategories.Contains(category, StringComparer.OrdinalIgnoreCase))
-                {
-                    SinkCategories.Add(category);
-                    changed = true;
-                }
+                SinkCategories.Clear();
+                SinkCategories.AddRange(other.SinkCategories);
+                changed = true;
             }
             return changed;
         }
