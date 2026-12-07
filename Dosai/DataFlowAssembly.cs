@@ -546,6 +546,58 @@ public static partial class DataFlowAnalyzer
         return single;
     }
 
+    /// <summary>
+    ///     A delegate a summarized method builds and invokes itself (issue #158). When the method
+    ///     ldftns exactly one target, Invoke on a delegate it constructed over that pointer is a
+    ///     call to the target, and the summary carries the target's stores, sinks and returns for
+    ///     every caller. A delegate read from a field, or one derived from a parameter, is a
+    ///     caller's callback and keeps the plain Invoke: the rewrite binds only where the receiver
+    ///     is the object a delegate construction in this method produced, which the state tracks
+    ///     by construction site (<see cref="AssemblySummaryState.DelegateCtorSites" />).
+    /// </summary>
+    private sealed class SummaryOwnDelegate(AssemblyMemberInfo target, HashSet<int> pointerSites)
+    {
+        /// <summary>The method's own delegate target, or null when it loads no function pointer or more than one target.</summary>
+        public static SummaryOwnDelegate? For(IReadOnlyList<AssemblyInstruction> instructions, MetadataReader reader)
+        {
+            if (SingleFunctionPointerTarget(instructions, reader) is not { } target)
+            {
+                return null;
+            }
+
+            var sites = new HashSet<int>();
+            foreach (var instruction in instructions)
+            {
+                if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn)
+                {
+                    sites.Add(instruction.Offset);
+                }
+            }
+
+            return new SummaryOwnDelegate(target, sites);
+        }
+
+        /// <summary>
+        ///     Marks a <c>newobj</c> whose last argument this method's ldftn loaded. The constructed
+        ///     type must be a delegate: the site alone would stand for any constructor whose last
+        ///     argument a function pointer fed.
+        /// </summary>
+        public void MarkConstruction(MetadataReader reader, int token, int offset, List<int?> argumentOrigins, AssemblySummaryState state)
+        {
+            if (argumentOrigins.Count > 0 && argumentOrigins[^1] is { } pointerOrigin && pointerSites.Contains(pointerOrigin) && IsDelegateConstructor(reader, token))
+            {
+                state.DelegateCtorSites.Add(offset);
+            }
+        }
+
+        /// <summary>The target an Invoke on a delegate this method built calls, or null for any other call.</summary>
+        public AssemblyMemberInfo? Rewrites(AssemblyMemberInfo member, OpCode opCode, int? receiverOrigin, AssemblySummaryState state) =>
+            member.HasThis && (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) && member.Name == "Invoke" &&
+            target.ParameterCount == member.ParameterCount && receiverOrigin is { } site && state.DelegateCtorSites.Contains(site)
+                ? target
+                : null;
+    }
+
     /// <summary>The state machine members a reached async or iterator method runs in (issue #158).</summary>
     private static Dictionary<int, List<MethodDefinitionHandle>> StateMachineMembers(MetadataReader reader)
     {
@@ -2812,24 +2864,7 @@ public static partial class DataFlowAnalyzer
             .GroupBy(item => item.Offset)
             .ToDictionary(group => group.Key, group => group.First().index);
         var exceptionRegions = body.ExceptionRegions.ToList();
-        // A delegate this method builds and invokes itself wraps the member its ldftn loaded
-        // (issue #158): when the method ldftns exactly one target, Invoke is a call to it, and
-        // the summary carries the target's stores, sinks and returns for every caller. The
-        // rewrite binds only where the receiver is the delegate object this method constructed:
-        // each ldftn site is remembered so the newobj that took its pointer can be marked.
-        var summaryDelegateTarget = SingleFunctionPointerTarget(instructions, reader);
-        HashSet<int>? pointerSites = null;
-        if (summaryDelegateTarget is not null)
-        {
-            pointerSites = [];
-            foreach (var instruction in instructions)
-            {
-                if (instruction.OpCode == OpCodes.Ldftn || instruction.OpCode == OpCodes.Ldvirtftn)
-                {
-                    pointerSites.Add(instruction.Offset);
-                }
-            }
-        }
+        var ownDelegate = SummaryOwnDelegate.For(instructions, reader);
 
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var argumentTaints = new Dictionary<int, AssemblySummaryTaint?>();
@@ -3006,7 +3041,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, summaryDelegateTarget, pointerSites);
+                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, ownDelegate);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -3076,7 +3111,7 @@ public static partial class DataFlowAnalyzer
         return summary;
     }
 
-    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, AssemblyMemberInfo? summaryDelegateTarget = null, HashSet<int>? pointerSites = null)
+    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, SummaryOwnDelegate? ownDelegate = null)
     {
         if (instruction.Operand is not int token || ResolveMember(reader, token) is not { } member)
         {
@@ -3100,15 +3135,7 @@ public static partial class DataFlowAnalyzer
         {
             // A constructed object is a new identity: its construction site is the origin.
             receiverOrigin = instruction.Offset;
-            // A delegate construction over this method's own ldftn marks its site, so an
-            // Invoke on the object is a call to the target. The constructed type must be a
-            // delegate: the site alone would stand for any constructor whose last argument a
-            // function pointer fed.
-            if (pointerSites is not null && summaryDelegateTarget is not null && argumentOrigins.Count > 0 &&
-                argumentOrigins[^1] is { } pointerOrigin && pointerSites.Contains(pointerOrigin) && IsDelegateConstructor(reader, token))
-            {
-                state.DelegateCtorSites.Add(instruction.Offset);
-            }
+            ownDelegate?.MarkConstruction(reader, token, instruction.Offset, argumentOrigins, state);
 
             receiverTaint = null;
         }
@@ -3117,18 +3144,11 @@ public static partial class DataFlowAnalyzer
             (receiverTaint, receiverOrigin) = member.HasThis ? state.PopWithOrigin() : (null, null);
         }
 
-        // Invoke on the delegate this method constructed over its one ldftn target is a call
-        // to that target: the receiver must be an object a delegate construction in this
-        // method built. A delegate read from a field, or one derived from a parameter, is a
-        // caller's callback, not the target, so it keeps the plain Invoke. The delegate
-        // object is dropped as the receiver either way; the target never sees it as its own.
-        var invokesOwnDelegate = summaryDelegateTarget is { } delegateTarget && member.HasThis &&
-                                 (opCode == OpCodes.Call || opCode == OpCodes.Callvirt) &&
-                                 member.Name == "Invoke" && delegateTarget.ParameterCount == member.ParameterCount &&
-                                 receiverOrigin is { } site && state.DelegateCtorSites.Contains(site);
-        if (invokesOwnDelegate)
+        // The delegate object is dropped as the receiver when the Invoke is rewritten; the
+        // target never sees it as its own.
+        if (ownDelegate?.Rewrites(member, opCode, receiverOrigin, state) is { } delegateTarget)
         {
-            member = summaryDelegateTarget!;
+            member = delegateTarget;
             receiverTaint = null;
             receiverOrigin = null;
         }
@@ -3826,128 +3846,23 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     Nesting levels a signature type read follows. Every recursive shape here consumes at
-    ///     least one byte per level, so a crafted blob could otherwise drive the recursion as
-    ///     deep as the blob heap is long and overflow the stack; real signatures nest a handful
-    ///     of levels. The same bound the qualified-name walks use.
+    ///     How this pass renders signature types (<see cref="IlSignatureTypes" />): a type by its
+    ///     namespace and name, an element type without a C# keyword by its type code, and a
+    ///     truncated class or by-reference element without reading past the blob.
     /// </summary>
-    private const int MaxSignatureDepth = 64;
+    private static readonly IlSignatureTypes.Style SignatureStyle = new(
+        (reader, handle) => handle.Kind == HandleKind.TypeDefinition
+            ? GetFullTypeName(reader, reader.GetTypeDefinition((TypeDefinitionHandle)handle))
+            : GetFullTypeName(reader, reader.GetTypeReference((TypeReferenceHandle)handle)),
+        element => element.ToString(),
+        Lenient: true);
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => ReadSignatureType(reader, ref blob, 0);
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => IlSignatureTypes.Read(reader, ref blob, SignatureStyle);
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob, int depth)
-    {
-        if (blob.RemainingBytes <= 0 || depth > MaxSignatureDepth)
-        {
-            return string.Empty;
-        }
+    private static string ResolveTypeDefOrRef(MetadataReader reader, int codedIndex) => IlSignatureTypes.ResolveTypeDefOrRef(reader, codedIndex, SignatureStyle);
 
-        var rawElement = blob.ReadByte();
-        if (rawElement == 0x15)
-        {
-            var genericType = ReadSignatureType(reader, ref blob, depth + 1);
-            var argumentCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-            var arguments = new List<string>();
-            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, depth + 1));
-            return $"{genericType}<{string.Join(',', arguments)}>";
-        }
-        if (rawElement is 0x11 or 0x12) // valuetype/class followed by a TypeDefOrRef coded token
-        {
-            return blob.RemainingBytes > 0 ? ResolveTypeDefOrRef(reader, blob.ReadCompressedInteger()) : "object";
-        }
-
-        if (rawElement == 0x14) return ReadArraySignatureType(reader, ref blob, depth);
-
-        if (rawElement == 0x1d) // SZARRAY
-        {
-            return ReadSignatureType(reader, ref blob, depth + 1) + "[]";
-        }
-
-        if (rawElement == 0x10 && blob.RemainingBytes > 0) // BYREF
-        {
-            return ReadSignatureType(reader, ref blob, depth + 1) + "&";
-        }
-
-        if (rawElement == 0x0f) return ReadSignatureType(reader, ref blob, depth + 1) + "*";
-        if (rawElement == 0x13) return $"!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
-        if (rawElement == 0x1e) return $"!!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
-        if (rawElement is 0x1f or 0x20)
-        {
-            if (blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
-            return ReadSignatureType(reader, ref blob, depth + 1);
-        }
-        if (rawElement is 0x45 or 0x41) return ReadSignatureType(reader, ref blob, depth + 1);
-
-        var element = (SignatureTypeCode)rawElement;
-        return element switch
-        {
-            SignatureTypeCode.Void => "void",
-            SignatureTypeCode.Boolean => "bool",
-            SignatureTypeCode.Char => "char",
-            SignatureTypeCode.SByte => "sbyte",
-            SignatureTypeCode.Byte => "byte",
-            SignatureTypeCode.Int16 => "short",
-            SignatureTypeCode.UInt16 => "ushort",
-            SignatureTypeCode.Int32 => "int",
-            SignatureTypeCode.UInt32 => "uint",
-            SignatureTypeCode.Int64 => "long",
-            SignatureTypeCode.UInt64 => "ulong",
-            SignatureTypeCode.Single => "float",
-            SignatureTypeCode.Double => "double",
-            SignatureTypeCode.String => "string",
-            SignatureTypeCode.Object => "object",
-            _ => element.ToString()
-        };
-    }
-
-    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob, int depth)
-    {
-        var elementType = ReadSignatureType(reader, ref blob, depth + 1);
-        if (blob.RemainingBytes <= 0) return elementType + "[]";
-        var rank = blob.ReadCompressedInteger();
-        var sizes = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-        for (var i = 0; i < sizes && blob.RemainingBytes > 0; i++) _ = blob.ReadCompressedInteger();
-        var lowerBounds = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-        for (var i = 0; i < lowerBounds && blob.RemainingBytes > 0; i++) _ = blob.ReadCompressedSignedInteger();
-        return rank <= 1 ? elementType + "[]" : elementType + "[" + new string(',', rank - 1) + "]";
-    }
-
-    private static string ResolveTypeDefOrRef(MetadataReader reader, int codedIndex)
-    {
-        var tag = codedIndex & 0x3;
-        var row = codedIndex >> 2;
-        try
-        {
-            return tag switch
-            {
-                0 => GetFullTypeName(reader, reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(row))),
-                1 => GetFullTypeName(reader, reader.GetTypeReference(MetadataTokens.TypeReferenceHandle(row))),
-                _ => "object"
-            };
-        }
-        catch
-        {
-            return "object";
-        }
-    }
-
-    private static List<string> ReadMethodSpecificationArguments(MetadataReader reader, BlobHandle signatureHandle)
-    {
-        try
-        {
-            var blob = reader.GetBlobReader(signatureHandle);
-            if (blob.RemainingBytes == 0) return [];
-            _ = blob.ReadByte();
-            var count = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-            var arguments = new List<string>();
-            for (var i = 0; i < count && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob));
-            return arguments;
-        }
-        catch
-        {
-            return [];
-        }
-    }
+    private static List<string> ReadMethodSpecificationArguments(MetadataReader reader, BlobHandle signatureHandle) =>
+        IlSignatureTypes.MethodSpecificationArguments(reader, signatureHandle, SignatureStyle);
 
     private static IEnumerable<AssemblyInstruction> DecodeInstructions(BlobReader ilReader)
     {
@@ -5684,9 +5599,10 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     The method summaries a call site can find. Summaries are kept under their declaring
     ///     assembly and symbol (<c>assembly\u001fsymbol</c>); a call finds its callee's exact
-    ///     symbol in that assembly first, then the symbol opened over its generic arguments and
-    ///     arity markers (issue #158). The open indexes are kept up to date as summaries are
-    ///     added, first entry winning, which is the order a rebuild over the dictionary gives.
+    ///     symbol in that assembly first, then the symbol opened over its generic argument
+    ///     lists (issue #158), in that assembly and along its type forwarders. The bare and open
+    ///     indexes are kept up to date as summaries are added; a key two summaries claim is
+    ///     ambiguous and answers nothing, so no index depends on the order summaries arrive in.
     /// </summary>
     private sealed class AssemblySummaryLookup(Dictionary<string, AssemblyMethodSummary> summaries) : IReadOnlyDictionary<string, AssemblyMethodSummary>
     {

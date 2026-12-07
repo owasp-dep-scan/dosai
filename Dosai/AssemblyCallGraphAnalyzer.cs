@@ -971,6 +971,14 @@ internal static partial class AssemblyCallGraphAnalyzer
         return new AssemblyCallType(fullName, name, ns, ResolveTypeReferenceAssemblyName(reader, type.ResolutionScope));
     }
 
+    /// <summary>The <see cref="AssemblyCallType.FullName" /> of a type reference, without resolving its assembly (a signature names the type only).</summary>
+    private static string TypeReferenceFullName(MetadataReader reader, TypeReference type)
+    {
+        var ns = reader.GetString(type.Namespace);
+        var name = reader.GetString(type.Name).Replace('/', '.');
+        return string.IsNullOrWhiteSpace(ns) ? name : $"{ns}.{name}";
+    }
+
     private static AssemblyCallType GetFullTypeName(MetadataReader reader, TypeDefinition type)
     {
         var name = reader.GetString(type.Name).Replace('/', '.');
@@ -1044,113 +1052,22 @@ internal static partial class AssemblyCallGraphAnalyzer
     }
 
     /// <summary>
-    ///     Nesting levels a signature type read follows. Every recursive shape here consumes at
-    ///     least one byte per level, so a crafted blob could otherwise drive the recursion as
-    ///     deep as the blob heap is long and overflow the stack; real signatures nest a handful
-    ///     of levels. The same bound the qualified-name walks use.
+    ///     How the call graph renders signature types (<see cref="IlSignatureTypes" />): a type by
+    ///     the name its node ids use, an element type without a C# keyword as <c>?</c>, and a
+    ///     truncated class or by-reference element read strictly (the signature read's catch
+    ///     answers for it).
     /// </summary>
-    private const int MaxSignatureDepth = 64;
+    private static readonly IlSignatureTypes.Style SignatureStyle = new(
+        (reader, handle) => handle.Kind == HandleKind.TypeDefinition
+            ? GetFullTypeName(reader, reader.GetTypeDefinition((TypeDefinitionHandle)handle)).FullName
+            : TypeReferenceFullName(reader, reader.GetTypeReference((TypeReferenceHandle)handle)),
+        _ => "?",
+        Lenient: false);
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => ReadSignatureType(reader, ref blob, 0);
+    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob) => IlSignatureTypes.Read(reader, ref blob, SignatureStyle);
 
-    private static string ReadSignatureType(MetadataReader reader, ref BlobReader blob, int depth)
-    {
-        if (blob.RemainingBytes <= 0 || depth > MaxSignatureDepth) return string.Empty;
-        var raw = blob.ReadByte();
-        if (raw == 0x15) // GENERICINST
-        {
-            var genericType = ReadSignatureType(reader, ref blob, depth + 1);
-            var argumentCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-            var arguments = new List<string>();
-            for (var i = 0; i < argumentCount && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, depth + 1));
-            return $"{genericType}<{string.Join(',', arguments)}>";
-        }
-        if (raw is 0x11 or 0x12)
-        {
-            var coded = blob.ReadCompressedInteger();
-            return ResolveTypeDefOrRef(reader, coded);
-        }
-        if (raw == 0x14) return ReadArraySignatureType(reader, ref blob, depth);
-        if (raw == 0x1d) return ReadSignatureType(reader, ref blob, depth + 1) + "[]";
-        if (raw == 0x10) return ReadSignatureType(reader, ref blob, depth + 1) + "&";
-        if (raw == 0x0f) return ReadSignatureType(reader, ref blob, depth + 1) + "*";
-        if (raw == 0x13) return $"!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
-        if (raw == 0x1e) return $"!!{(blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0)}";
-        if (raw is 0x1f or 0x20)
-        {
-            if (blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
-            return ReadSignatureType(reader, ref blob, depth + 1);
-        }
-        if (raw is 0x45 or 0x41) return ReadSignatureType(reader, ref blob, depth + 1);
-        return ((SignatureTypeCode)raw) switch
-        {
-            SignatureTypeCode.Void => "void",
-            SignatureTypeCode.Boolean => "bool",
-            SignatureTypeCode.Char => "char",
-            SignatureTypeCode.SByte => "sbyte",
-            SignatureTypeCode.Byte => "byte",
-            SignatureTypeCode.Int16 => "short",
-            SignatureTypeCode.UInt16 => "ushort",
-            SignatureTypeCode.Int32 => "int",
-            SignatureTypeCode.UInt32 => "uint",
-            SignatureTypeCode.Int64 => "long",
-            SignatureTypeCode.UInt64 => "ulong",
-            SignatureTypeCode.Single => "float",
-            SignatureTypeCode.Double => "double",
-            SignatureTypeCode.String => "string",
-            SignatureTypeCode.Object => "object",
-            _ => "?"
-        };
-    }
-
-    private static string ReadArraySignatureType(MetadataReader reader, ref BlobReader blob, int depth)
-    {
-        var elementType = ReadSignatureType(reader, ref blob, depth + 1);
-        if (blob.RemainingBytes <= 0) return elementType + "[]";
-        var rank = blob.ReadCompressedInteger();
-        var sizes = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-        for (var i = 0; i < sizes && blob.RemainingBytes > 0; i++) _ = blob.ReadCompressedInteger();
-        var lowerBounds = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-        for (var i = 0; i < lowerBounds && blob.RemainingBytes > 0; i++) _ = blob.ReadCompressedSignedInteger();
-        return rank <= 1 ? elementType + "[]" : elementType + "[" + new string(',', rank - 1) + "]";
-    }
-
-    private static List<string> ReadMethodSpecificationArguments(MetadataReader reader, BlobHandle signatureHandle)
-    {
-        try
-        {
-            var blob = reader.GetBlobReader(signatureHandle);
-            if (blob.RemainingBytes == 0) return [];
-            _ = blob.ReadByte();
-            var count = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
-            var arguments = new List<string>();
-            for (var i = 0; i < count && blob.RemainingBytes > 0; i++) arguments.Add(ReadSignatureType(reader, ref blob, 0));
-            return arguments;
-        }
-        catch
-        {
-            return [];
-        }
-    }
-
-    private static string ResolveTypeDefOrRef(MetadataReader reader, int codedIndex)
-    {
-        var tag = codedIndex & 0x3;
-        var row = codedIndex >> 2;
-        try
-        {
-            return tag switch
-            {
-                0 => GetFullTypeName(reader, reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(row))).FullName,
-                1 => GetFullTypeName(reader, reader.GetTypeReference(MetadataTokens.TypeReferenceHandle(row))).FullName,
-                _ => "object"
-            };
-        }
-        catch
-        {
-            return "object";
-        }
-    }
+    private static List<string> ReadMethodSpecificationArguments(MetadataReader reader, BlobHandle signatureHandle) =>
+        IlSignatureTypes.MethodSpecificationArguments(reader, signatureHandle, SignatureStyle);
 
     /// <summary>An IL body's instructions (offset, opcode, operand) for the other IL passes.</summary>
     internal static IEnumerable<(int Offset, OpCode OpCode, object? Operand)> Decode(BlobReader ilReader) =>

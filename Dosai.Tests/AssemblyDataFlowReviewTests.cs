@@ -12,10 +12,9 @@ using Xunit;
 namespace Dosai.Tests;
 
 /// <summary>
-///     The post-merge review of the routing, binding and IL pull request: the defects the
-///     review and the reporter found in the IL data-flow pass, each against a fixture built at
-///     test time and, where the defect needs one, a byte edit over the emitted assembly (the
-///     review's patch programs did the same to the compiled DLLs). The report must survive
+///     The IL data-flow pass against fixtures built at test time: delegate shapes, generic
+///     arity, type forwarders for calls and fields, the summary lookup, and, where a case needs
+///     one, a byte edit over the emitted assembly. The report must survive
 ///     damaged metadata: an <c>ldftn</c> whose token resolves to no member and a TypeRef whose
 ///     ResolutionScope names the row itself are both shapes the runtime itself refuses, and
 ///     neither may take the scan down.
@@ -357,7 +356,7 @@ public sealed class AssemblyDataFlowReviewTests
     ///     An Invoke on a delegate this method built must keep the bound receiver: an instance
     ///     target's <c>this</c> is the display class the delegate was built over, and a captured
     ///     variable is a member of that class. The captured taint reaches the lambda body's sink
-    ///     through the receiver binding, which the rewrite used to drop along with the delegate
+    ///     through the receiver binding, which the rewrite must not drop along with the delegate
     ///     object itself.
     /// </summary>
     [Fact]
@@ -600,7 +599,7 @@ public sealed class AssemblyDataFlowReviewTests
             .Order()
             .ToList();
 
-    /// <summary>Byte edits over an emitted assembly, the way the review's patch programs prepared their fixtures.</summary>
+    /// <summary>Byte edits over an emitted assembly, for metadata shapes no compiler emits.</summary>
     private static class IlPatch
     {
         /// <summary>Every <c>ldftn</c> over a compiler-generated method takes a token that resolves to no member.</summary>
