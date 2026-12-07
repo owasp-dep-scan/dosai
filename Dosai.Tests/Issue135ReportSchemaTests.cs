@@ -93,13 +93,12 @@ public sealed class Issue135ReportSchemaTests
                      ("DOSAI_SCHEMA_VALIDATE_DATAFLOWS", ReportSchemaKind.DataFlows)
                  })
         {
-            var file = Environment.GetEnvironmentVariable(variable);
-            if (string.IsNullOrWhiteSpace(file))
+            var files = (Environment.GetEnvironmentVariable(variable) ?? string.Empty)
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var file in files)
             {
-                continue;
+                Assert.True(Validate(kind, File.ReadAllText(file)), $"{variable}={file}");
             }
-
-            Assert.True(Validate(kind, File.ReadAllText(file)), $"{variable}={file}");
         }
     }
 
