@@ -1,0 +1,1802 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-dataflows-5.1.0.schema.json",
+  "title": "Dosai dataflows report",
+  "description": "The report of the dataflows command: the taint graph, its slices, and the weaknesses, chains and reachability derived from them.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "Metadata": {
+      "title": "Report metadata",
+      "description": "The report\u0027s identity: schema and analyzer versions, when it was written, for which input, and which target frameworks governed conditional compilation.",
+      "type": "object",
+      "properties": {
+        "SchemaVersion": {
+          "type": "string",
+          "pattern": "^5\\.",
+          "description": "The schema major is 5; a report of another major version is not valid against this file."
+        },
+        "AnalyzerVersion": {
+          "type": "string"
+        },
+        "GeneratedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "InputPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "AnalyzerBuild": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "InputFullPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Tool": {
+          "type": "string"
+        },
+        "TargetFrameworks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "GuardTargetFramework": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ProjectGuardTargetFrameworks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "title": "Per-project guard target",
+            "description": "One project\u0027s detected target frameworks and the single one its files\u0027 conditional-compilation guards resolved against.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Project": {
+                "type": "string"
+              },
+              "TargetFrameworks": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "GuardTargetFramework": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Project",
+              "GuardTargetFramework"
+            ]
+          }
+        },
+        "OmittedSections": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "EntryPoints": {
+      "type": "array",
+      "items": {
+        "title": "Entry point",
+        "description": "One attacker-reachable entry point: an HTTP route, an RPC handler, a queue consumer, a CLI main, with its MethodId into the call graph.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "MethodId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MethodName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "HttpMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AuthorizationRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "AuthorizationPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Roles": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AllowAnonymous": {
+            "type": "boolean"
+          },
+          "AuthenticationSchemes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredClaims": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredScopes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "CorsPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AntiForgeryRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "RawUrls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "InputNames": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "Kind"
+        ]
+      }
+    },
+    "Nodes": {
+      "type": "array",
+      "items": {
+        "title": "Data-flow node",
+        "description": "One node of the taint graph: a source, sink, assignment or call, with its method, location and package purl.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Symbol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MethodName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "IsSource": {
+            "type": "boolean"
+          },
+          "IsSink": {
+            "type": "boolean"
+          },
+          "MatchedPatterns": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MethodIdentity": {
+            "title": "Method identity",
+            "description": "The stable identity of a method across passes and projects.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourceSignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblySignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblyName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ModuleName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ClassName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MethodName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MetadataToken": {
+                "type": "integer"
+              },
+              "Purl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Evidence": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "Unknown",
+                    "SourceRoslynDirect",
+                    "SourceRoslynSummary",
+                    "SourceRoslynVirtualCandidate",
+                    "SourceRoslynDelegateTarget",
+                    "SourceUnresolved",
+                    "AssemblyReflection",
+                    "AssemblyIlDirect",
+                    "AssemblyIlSummary",
+                    "AssemblyIlVirtualCandidate",
+                    "AssemblyIlDelegateTarget",
+                    "AssemblyIlGeneratedState",
+                    "ExternalSummary",
+                    "FrameworkModel",
+                    "ReflectionHeuristic",
+                    "LanguageFrontend",
+                    "SourceCandidate"
+                  ]
+                }
+              }
+            }
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "title": "Analysis evidence",
+              "description": "How one fact was derived: the kind of analysis, where in the tree, and with what confidence.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Kind": {
+                  "enum": [
+                    "Unknown",
+                    "SourceRoslynDirect",
+                    "SourceRoslynSummary",
+                    "SourceRoslynVirtualCandidate",
+                    "SourceRoslynDelegateTarget",
+                    "SourceUnresolved",
+                    "AssemblyReflection",
+                    "AssemblyIlDirect",
+                    "AssemblyIlSummary",
+                    "AssemblyIlVirtualCandidate",
+                    "AssemblyIlDelegateTarget",
+                    "AssemblyIlGeneratedState",
+                    "ExternalSummary",
+                    "FrameworkModel",
+                    "ReflectionHeuristic",
+                    "LanguageFrontend",
+                    "SourceCandidate"
+                  ]
+                },
+                "Source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Confidence": {
+                  "type": "string"
+                },
+                "FileName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "LineNumber": {
+                  "type": "integer"
+                },
+                "ColumnNumber": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "Properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "Kind",
+          "Name"
+        ]
+      }
+    },
+    "Edges": {
+      "type": "array",
+      "items": {
+        "title": "Data-flow edge",
+        "description": "One propagation of taint between two nodes, with its kind and the argument it flowed through.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "SourceId": {
+            "type": "string"
+          },
+          "TargetId": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourcePurl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "TargetPurl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "Id",
+          "SourceId",
+          "TargetId",
+          "Kind"
+        ]
+      }
+    },
+    "Slices": {
+      "type": "array",
+      "items": {
+        "title": "Data-flow slice",
+        "description": "One source-to-sink path through the taint graph, with its categories, evidence and severity.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "SourceId": {
+            "type": "string"
+          },
+          "SinkId": {
+            "type": "string"
+          },
+          "NodeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EdgeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SourceCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourcePurl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkPurl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SinkArgument": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkArgumentIndex": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "Summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "TaintKinds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "FieldPaths": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "Scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "dependency"
+            ]
+          },
+          "Packs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "SourceId",
+          "SinkId"
+        ]
+      }
+    },
+    "SanitizedFlows": {
+      "type": "array",
+      "items": {
+        "title": "Sanitized flow",
+        "description": "One taint path that a sanitizer stopped, with the sanitizer that stopped it.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "SourceIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SourceCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Expression": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SanitizerSymbol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SanitizerCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "RemovesTaintKinds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "Id",
+          "Kind"
+        ]
+      }
+    },
+    "ExploitChains": {
+      "type": "array",
+      "items": {
+        "title": "Exploit chain",
+        "description": "One concrete route an attacker takes: the entry point, the call path to the sink, and the entry point\u0027s exposure.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "EntryPointId": {
+            "type": "string"
+          },
+          "Exposure": {
+            "type": "string",
+            "enum": [
+              "anonymous-http",
+              "authenticated-http",
+              "anonymous-rpc",
+              "authenticated-rpc",
+              "queue",
+              "mcp",
+              "cli",
+              "internal",
+              "anonymous"
+            ]
+          },
+          "WeaknessId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SliceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceNodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkNodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "CallPath": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "HopCount": {
+            "type": "integer"
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "Id",
+          "EntryPointId",
+          "Exposure"
+        ]
+      }
+    },
+    "AttackSurface": {
+      "type": "array",
+      "items": {
+        "title": "Attack-surface group",
+        "description": "The entry points of one exposure class with per-group rollups of chains and weaknesses.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Exposure": {
+            "type": "string",
+            "enum": [
+              "anonymous-http",
+              "authenticated-http",
+              "anonymous-rpc",
+              "authenticated-rpc",
+              "queue",
+              "mcp",
+              "cli",
+              "internal",
+              "anonymous"
+            ]
+          },
+          "EntryPointCount": {
+            "type": "integer"
+          },
+          "ExploitChainCount": {
+            "type": "integer"
+          },
+          "WeaknessCount": {
+            "type": "integer"
+          },
+          "HighSeverityWeaknessCount": {
+            "type": "integer"
+          },
+          "EntryPointsTruncated": {
+            "type": "boolean"
+          },
+          "EntryPoints": {
+            "type": "array",
+            "items": {
+              "title": "Attack-surface entry",
+              "description": "One entry point\u0027s row in the attack-surface view.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "EntryPointId": {
+                  "type": "string"
+                },
+                "Exposure": {
+                  "type": "string",
+                  "enum": [
+                    "anonymous-http",
+                    "authenticated-http",
+                    "anonymous-rpc",
+                    "authenticated-rpc",
+                    "queue",
+                    "mcp",
+                    "cli",
+                    "internal",
+                    "anonymous"
+                  ]
+                },
+                "Kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "HttpMethod": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Route": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "FileName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "LineNumber": {
+                  "type": "integer"
+                },
+                "AllowAnonymous": {
+                  "type": "boolean"
+                },
+                "ExploitChainCount": {
+                  "type": "integer"
+                },
+                "WeaknessCount": {
+                  "type": "integer"
+                },
+                "HighSeverityWeaknessCount": {
+                  "type": "integer"
+                },
+                "WeaknessKinds": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "Cwes": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "SinkCategories": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "EntryPointId",
+                "Exposure"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Exposure"
+        ]
+      }
+    },
+    "PackageReachability": {
+      "type": "array",
+      "items": {
+        "title": "Package reachability",
+        "description": "What one package purl is reachable from: the nodes, edges and slices that carry it, the entry points that reach it, and the locations that evidence it.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Purl": {
+            "type": "string"
+          },
+          "Reachable": {
+            "type": "boolean"
+          },
+          "ReachabilityKind": {
+            "type": "string"
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "ConfidenceReasons": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EvidenceKinds": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "Unknown",
+                "SourceRoslynDirect",
+                "SourceRoslynSummary",
+                "SourceRoslynVirtualCandidate",
+                "SourceRoslynDelegateTarget",
+                "SourceUnresolved",
+                "AssemblyReflection",
+                "AssemblyIlDirect",
+                "AssemblyIlSummary",
+                "AssemblyIlVirtualCandidate",
+                "AssemblyIlDelegateTarget",
+                "AssemblyIlGeneratedState",
+                "ExternalSummary",
+                "FrameworkModel",
+                "ReflectionHeuristic",
+                "LanguageFrontend",
+                "SourceCandidate"
+              ]
+            }
+          },
+          "NodeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EdgeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SliceIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EntryPointIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Categories": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SourceLocations": {
+            "type": "array",
+            "items": {
+              "title": "Reachability location",
+              "description": "A file and line one reachability fact came from.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "FileName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "LineNumber": {
+                  "type": "integer"
+                },
+                "ColumnNumber": {
+                  "type": "integer"
+                },
+                "Kind": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "Purl"
+        ]
+      }
+    },
+    "DangerousApiReachability": {
+      "type": "array",
+      "items": {
+        "title": "Dangerous-API reachability",
+        "description": "Which entry points reach one dangerous API category, with the slices that evidence it.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Category": {
+            "type": "string"
+          },
+          "Symbol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "EntryPointIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SliceIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "NodeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "Category"
+        ]
+      }
+    },
+    "WeaknessCandidates": {
+      "type": "array",
+      "items": {
+        "title": "Weakness candidate",
+        "description": "One candidate weakness over a data-flow slice, with its CWE, confidence and severity.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Cwe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "ConfidenceReasons": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SliceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkCategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceLocation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SinkLocation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "EntryPointId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "dependency"
+            ]
+          }
+        },
+        "required": [
+          "Id",
+          "Kind"
+        ]
+      }
+    },
+    "Patterns": {
+      "type": "object",
+      "properties": {
+        "Sources": {
+          "type": "array",
+          "items": {
+            "title": "Data-flow pattern",
+            "description": "One source, sink, sanitizer or passthrough pattern, built in or user-supplied.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Target": {
+                "enum": [
+                  "Source",
+                  "Sink",
+                  "Passthrough",
+                  "Sanitizer"
+                ]
+              },
+              "Kind": {
+                "enum": [
+                  "Symbol",
+                  "Method",
+                  "Type",
+                  "Namespace",
+                  "Name",
+                  "Parameter",
+                  "Attribute",
+                  "Code"
+                ]
+              },
+              "Match": {
+                "enum": [
+                  "Contains",
+                  "Exact",
+                  "Prefix",
+                  "Suffix",
+                  "Regex"
+                ]
+              },
+              "Pattern": {
+                "type": "string"
+              },
+              "Category": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Purl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "TaintKinds": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "RemovesTaintKinds": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "SanitizesCategories": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "SinkParameters": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "Confidence": {
+                "type": "string"
+              },
+              "Severity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Pack": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "Pattern"
+            ]
+          }
+        },
+        "Sinks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/properties/Patterns/properties/Sources/items"
+          }
+        },
+        "Passthroughs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/properties/Patterns/properties/Sources/items"
+          }
+        },
+        "Sanitizers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/properties/Patterns/properties/Sources/items"
+          }
+        },
+        "PatternPacks": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "MethodSummaries": {
+      "type": "array",
+      "items": {
+        "title": "Method summary",
+        "description": "The interprocedural summary of one method: what it taints, sanitizes and sinks.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Method": {
+            "type": "string"
+          },
+          "ReturnParameterIndexes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "SinkParameterIndexes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "OutParameterIndexes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "OutSourceCategories": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "SinkCategories": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "TaintKinds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "FieldPaths": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SummaryKind": {
+            "type": "string"
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Identity": {
+            "title": "Method identity",
+            "description": "The stable identity of a method across passes and projects.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourceSignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblySignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblyName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ModuleName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ClassName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MethodName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MetadataToken": {
+                "type": "integer"
+              },
+              "Purl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Evidence": {
+                "$ref": "#/properties/Nodes/items/properties/MethodIdentity/properties/Evidence"
+              }
+            }
+          },
+          "EvidenceKind": {
+            "enum": [
+              "Unknown",
+              "SourceRoslynDirect",
+              "SourceRoslynSummary",
+              "SourceRoslynVirtualCandidate",
+              "SourceRoslynDelegateTarget",
+              "SourceUnresolved",
+              "AssemblyReflection",
+              "AssemblyIlDirect",
+              "AssemblyIlSummary",
+              "AssemblyIlVirtualCandidate",
+              "AssemblyIlDelegateTarget",
+              "AssemblyIlGeneratedState",
+              "ExternalSummary",
+              "FrameworkModel",
+              "ReflectionHeuristic",
+              "LanguageFrontend",
+              "SourceCandidate"
+            ]
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/properties/Nodes/items/properties/Evidence/items"
+            }
+          }
+        },
+        "required": [
+          "Method"
+        ]
+      }
+    },
+    "Statistics": {
+      "title": "Data-flow statistics",
+      "description": "Counts of the analyzed files, nodes, edges, slices and findings.",
+      "type": "object",
+      "properties": {
+        "SourceCount": {
+          "type": "integer"
+        },
+        "SinkCount": {
+          "type": "integer"
+        },
+        "SliceCount": {
+          "type": "integer"
+        },
+        "DependencySliceCount": {
+          "type": "integer"
+        },
+        "NodeCount": {
+          "type": "integer"
+        },
+        "EdgeCount": {
+          "type": "integer"
+        },
+        "FilesAnalyzed": {
+          "type": "integer"
+        }
+      }
+    },
+    "Diagnostics": {
+      "type": "array",
+      "items": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  }
+}

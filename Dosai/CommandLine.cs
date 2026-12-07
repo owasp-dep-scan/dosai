@@ -346,6 +346,35 @@ public class CommandLine
         rootCommand.Subcommands.Add(queryCommand);
         rootCommand.Subcommands.Add(mcpCommand);
 
+        // Not in the command map of docs/commands.md: this regenerates the checked-in schemas
+        // of schema/ (issue #135) and is a maintainer tool, not an analysis command.
+        var schemaReportOption = new Option<string>("--report")
+        {
+            Description = "Which report's schema to generate: methods or dataflows",
+            Arity = ArgumentArity.ExactlyOne,
+            DefaultValueFactory = _ => "methods"
+        };
+        var schemaCommand = new Command("schema", "Regenerate the JSON Schema of the methods or dataflows report (maintainer tool; the files are checked in under schema/)")
+        {
+            outputFileOption,
+            schemaReportOption
+        };
+        schemaCommand.SetAction(parseResult =>
+        {
+            var outputFile = parseResult.GetValue(outputFileOption) ?? "dosai.schema.json";
+            var report = parseResult.GetValue(schemaReportOption);
+            if (report is not ("methods" or "dataflows"))
+            {
+                Console.Error.WriteLine($"Unknown report: {report}. Supported reports: methods, dataflows.");
+                return 1;
+            }
+
+            File.WriteAllText(outputFile, ReportSchema.GenerateText(report));
+            Console.Error.WriteLine($"Wrote {outputFile} ({new FileInfo(outputFile).Length} bytes).");
+            return 0;
+        });
+        rootCommand.Subcommands.Add(schemaCommand);
+
         methodsCommand.SetAction(parseResult =>
             Guard("methods", () => parseResult.GetValue(outputFileOption), () =>
             {

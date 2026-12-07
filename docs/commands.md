@@ -741,3 +741,31 @@ dotnet run --project ./Dosai -- crypto \
 ```
 
 This sequence validates compilation, method inventory, graph export integrity, data-flow analysis, and CBOM generation. CI smoke scripts should additionally validate graph edge endpoints and any project-specific slice-count expectations directly against the JSON output.
+
+## Report schemas (issue #135)
+
+The `methods` and `dataflows` reports have JSON Schema files checked in under `schema/`:
+`dosai-methods-5.1.0.schema.json` and `dosai-dataflows-5.1.0.schema.json` (draft 2020-12),
+also attached to every GitHub release. A consumer such as dep-scan can validate a report
+before reading it and test its adapter against the schema instead of recorded samples:
+
+```python
+import jsonschema
+schema = jsonschema.validators.validator_for(json.load(open("dosai-methods-5.1.0.schema.json")))
+schema.validate(json.load(open("methods.json")))
+```
+
+The schemas are generated from the report types with the same serializer settings the writers
+use, so nullability, optional properties and the enum values are what the reports actually
+contain; `Metadata.SchemaVersion` is constrained to major 5, and the closed string sets Dosai
+controls (`EvidenceKind`, `Exposure`, `TrustZone`, severity, scope) are enums. Regenerate the
+files after changing a report type with the maintainer `schema` command, and the test suite
+fails until the checked-in copy matches:
+
+```shell
+dotnet run --project ./Dosai -- schema --report methods --o schema/dosai-methods-5.1.0.schema.json
+dotnet run --project ./Dosai -- schema --report dataflows --o schema/dosai-dataflows-5.1.0.schema.json
+```
+
+The schemas describe the reports; the reports do not reference them (no `$schema` property is
+written into the JSON, and adding one would change every output byte).

@@ -60,7 +60,7 @@ namespace %NAMESPACE%
 }
 """;
 
-    private const string RoutedHome = """
+    internal const string RoutedHome = """
 [Route("%ROUTE%")]
 public class HomeController : Controller
 {
@@ -98,12 +98,12 @@ public class HomeController : Controller
 """;
 
     private const string DefaultRegistration = "app.MapControllerRoute(name: \"default\", pattern: \"{controller=Home}/{action=Index}/{id?}\");";
-    private const string MapDefaultRegistration = "app.MapDefaultControllerRoute();";
+    internal const string MapDefaultRegistration = "app.MapDefaultControllerRoute();";
     private const string MapDefaultTwice = "app.MapDefaultControllerRoute();\n            app.MapDefaultControllerRoute();";
-    private const string AdminRegistration = "app.MapControllerRoute(\"default\", \"admin/{controller=Users}/{action=Index}/{id?}\");";
+    internal const string AdminRegistration = "app.MapControllerRoute(\"default\", \"admin/{controller=Users}/{action=Index}/{id?}\");";
     private const string MapControllersRegistration = "app.MapControllers();";
 
-    private sealed class TempDir : IDisposable
+    internal sealed class TempDir : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue173-" + Guid.NewGuid().ToString("N"));
 
@@ -124,7 +124,7 @@ public class HomeController : Controller
         }
     }
 
-    private static void WriteApp(TempDir fixture, string app, string registration, string home, string controller, string tfm = "net11.0", string? projectReference = null)
+    internal static void WriteApp(TempDir fixture, string app, string registration, string home, string controller, string tfm = "net11.0", string? projectReference = null)
     {
         var directory = System.IO.Path.Combine(fixture.Path, app);
         Directory.CreateDirectory(directory);

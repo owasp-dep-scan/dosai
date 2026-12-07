@@ -1262,3 +1262,15 @@ run. A named folder goes through the same checks as the configured ones (absolut
 never UNC, resolved before comparison) and must exist; a refused value is named in the
 report's `Diagnostics`, and the skip diagnostic for an untrusted `packageFolders` entry now
 names the option.
+
+## JSON Schema for the methods and dataflows reports (issue #135, additive)
+
+`schema/dosai-methods-5.1.0.schema.json` and `schema/dosai-dataflows-5.1.0.schema.json`
+describe the two reports (JSON Schema draft 2020-12) and ship with every GitHub release. The
+shapes are generated from the result types with the same serializer settings the writers use,
+so nullability, optional properties and the enum values are exactly what the reports contain;
+`Metadata.SchemaVersion` is constrained to major 5, and the closed string sets Dosai controls
+(`EvidenceKind`, `Exposure`, `TrustZone`, severity, scope) are enums. The files are
+regenerated with the maintainer `dosai schema` command, and a test fails when the checked-in
+copy differs from what the generator produces. The reports themselves are unchanged: no
+`$schema` property is written into the JSON.

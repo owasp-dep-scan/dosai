@@ -191,6 +191,12 @@ dotnet run --project ./Dosai -- query \
 
 Then validate graph edge integrity directly against `Nodes` and `Edges`, and apply project-specific gates to the queried JSON. Gate on the diff's `RiskDelta` counters (`NewHighSeveritySlices`, `NewAnonymousEndpoints`, `NewlyReachablePackages`) rather than raw flow counts, and carry reviewed-and-accepted findings in a `--suppress` file so the gate stays quiet until an entry expires.
 
+An automation step can also validate a report against the JSON Schema checked in under
+`schema/` (`dosai-methods-5.1.0.schema.json`, `dosai-dataflows-5.1.0.schema.json`, draft
+2020-12, attached to every GitHub release; see `docs/commands.md`): check
+`Metadata.SchemaVersion` against the schema before parsing, so a future major that renames a
+section you read fails loudly at the schema instead of silently at a missing field.
+
 ## Related docs
 
 - Command reference: `docs/commands.md`

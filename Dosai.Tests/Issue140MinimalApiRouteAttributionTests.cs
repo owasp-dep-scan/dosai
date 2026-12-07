@@ -27,7 +27,7 @@ public sealed class Issue140MinimalApiRouteAttributionTests
     private const string HealthEp = "ep:op:svc:minimal-api:_/Program.cs#GET:/health";
     private const string NewtonsoftPurl = "pkg:nuget/Newtonsoft.Json@12.0.3";
 
-    private const string PlainProgram = """
+    internal const string PlainProgram = """
 using Newtonsoft.Json;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -268,7 +268,7 @@ app.Run();
     ///     The build is emitted by Roslyn against minimal hosting stubs; the tree's own analysis
     ///     binds the real framework reference pack.
     /// </summary>
-    private sealed class MinimalApiFixture : IDisposable
+    internal sealed class MinimalApiFixture : IDisposable
     {
         public MinimalApiFixture(string program, bool emitBuild)
         {

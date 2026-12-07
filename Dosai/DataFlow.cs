@@ -344,7 +344,8 @@ public static partial class DataFlowAnalyzer
     /// <summary>Longest operation text rendered whole for code-sink matching; a longer node is matched on a window of this many characters.</summary>
     private const int MaxInvalidSinkTextLength = 1024;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    /// <summary>The options the dataflows report is written with; the schema generator uses the same ones.</summary>
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

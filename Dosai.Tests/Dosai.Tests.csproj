@@ -21,6 +21,11 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="Xunit.SkippableFact" Version="1.5.85" />
+    <!-- Draft 2020-12 validator for the checked-in report schemas (issue #135); test-only,
+         MIT-licensed (JsonSchema.Net by Greg Dennis). -->
+    <PackageReference Include="JsonSchema.Net" Version="7.3.4">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>
@@ -54,6 +59,11 @@
   <None Include="./../Dosai.TestData/FSharpScript.fsx" CopyToOutputDirectory="PreserveNewest" />
   <None Include="./../Dosai.TestData/FSharpModuleLayouts.fs" CopyToOutputDirectory="PreserveNewest" />
 
+  </ItemGroup>
+
+  <ItemGroup>
+  <!-- The checked-in report schemas (issue #135); the schema tests read them beside the binary. -->
+  <None Include="./../schema/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
