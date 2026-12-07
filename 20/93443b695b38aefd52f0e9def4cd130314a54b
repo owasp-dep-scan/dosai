@@ -1,0 +1,23 @@
+Dosai/Dosai.csproj
+  s_3bb5d7570fcca5::t_902b1dd539de86 7-9
+Dosai/SafeProcess.cs
+  s_3bb5d7570fcca5::t_dd4a83b5df0e19 53
+Dosai/Transparency.cs
+  s_3bb5d7570fcca5::t_fe721434ace597 409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2093443b695b38aefd52f0e9def4cd130314a54b",
+  "prompts": {},
+  "sessions": {
+    "s_3bb5d7570fcca5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_40f280c8-d561-431e-8ad0-c43cfb88936e",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
