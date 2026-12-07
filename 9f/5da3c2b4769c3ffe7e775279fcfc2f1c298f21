@@ -1,0 +1,33 @@
+Dosai/DataFlow.cs
+  s_2dcc86c95ef181::t_fc71bff7e70841 3289-3292,3297-3298,3300-3305,3307,3309-3313,3315-3325,3328-3333
+  s_2dcc86c95ef181::t_5a40a56dec9ddb 6088-6097
+  s_2dcc86c95ef181::t_a761eb2bd4b90b 6395-6401
+Dosai/Dosai.cs
+  s_2dcc86c95ef181::t_085b631d8e3d09 721-724
+Dosai/Transparency.cs
+  s_2dcc86c95ef181::t_dca0d7b0dc9d93 414-454
+  s_2dcc86c95ef181::t_7caf3bb613ad54 1065
+  s_2dcc86c95ef181::t_0742521b26521c 1174-1177,1179-1188,1190-1200
+  s_2dcc86c95ef181::t_31fd93a73a876e 1178,1189
+  s_2dcc86c95ef181::t_3a2a60e9dc0c97 1085-1090,1093-1098
+Dosai/Frameworks/Providers/MinimalApiProvider.cs
+  s_2dcc86c95ef181::t_cbbbce0c20e141 532-536,543-548
+docs/migration-5.1.0.md
+  s_2dcc86c95ef181::t_fa63d6dc03d81a 1191-1217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f5da3c2b4769c3ffe7e775279fcfc2f1c298f21",
+  "prompts": {},
+  "sessions": {
+    "s_2dcc86c95ef181": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_42baa5f9-a21c-42e6-a054-570e5f778af8",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
