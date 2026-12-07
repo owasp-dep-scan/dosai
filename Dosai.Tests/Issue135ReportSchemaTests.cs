@@ -97,7 +97,10 @@ public sealed class Issue135ReportSchemaTests
                 .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             foreach (var file in files)
             {
-                Assert.True(Validate(kind, File.ReadAllText(file)), $"{variable}={file}");
+                // A corpus report can hold more characters than File.ReadAllText can return
+                // (its StringBuilder overflows past int.MaxValue), so parse the stream.
+                using var stream = File.OpenRead(file);
+                Assert.True(Validate(kind, JsonNode.Parse(stream)), $"{variable}={file}");
             }
         }
     }
@@ -113,10 +116,12 @@ public sealed class Issue135ReportSchemaTests
         Assert.False(results.IsValid);
     }
 
-    private static bool Validate(ReportSchemaKind kind, string reportJson)
+    private static bool Validate(ReportSchemaKind kind, string reportJson) => Validate(kind, JsonNode.Parse(reportJson));
+
+    private static bool Validate(ReportSchemaKind kind, JsonNode report)
     {
         var schema = JsonSchema.FromText(File.ReadAllText(CheckedInSchemaPath(kind == ReportSchemaKind.Methods ? "methods" : "dataflows")));
-        var results = schema.Evaluate(JsonNode.Parse(reportJson), new EvaluationOptions { OutputFormat = OutputFormat.List });
+        var results = schema.Evaluate(report, new EvaluationOptions { OutputFormat = OutputFormat.List });
         if (results.IsValid)
         {
             return true;
