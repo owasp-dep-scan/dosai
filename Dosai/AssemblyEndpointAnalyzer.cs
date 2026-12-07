@@ -182,6 +182,7 @@ internal static class AssemblyEndpointAnalyzer
         var templates = new List<IlConventionalTemplate>();
         var typesByName = new Dictionary<string, (int File, TypeDefinitionHandle Type)>(StringComparer.Ordinal);
         var metadataReaders = readers.Select(peReader => peReader.GetMetadataReader()).ToList();
+        var anyArea = false;
         for (var index = 0; index < metadataReaders.Count; index++)
         {
             var reader = metadataReaders[index];
@@ -192,7 +193,7 @@ internal static class AssemblyEndpointAnalyzer
 
             foreach (var template in ConventionalTemplatesWithDefaults(readers[index]))
             {
-                if (!templates.Any(existing => existing.Template.Equals(template.Template, StringComparison.Ordinal)))
+                if (!templates.Any(existing => existing.SameRegistration(template)))
                 {
                     templates.Add(template);
                 }
@@ -205,6 +206,8 @@ internal static class AssemblyEndpointAnalyzer
                 {
                     typesByName[full] = (index, typeHandle);
                 }
+
+                anyArea |= Attributes(reader, reader.GetTypeDefinition(typeHandle).GetCustomAttributes()).Any(attribute => attribute.Name == "AreaAttribute");
             }
         }
 
@@ -212,6 +215,7 @@ internal static class AssemblyEndpointAnalyzer
         {
             Templates = templates,
             HostPresent = AnyHostAssembly(readers),
+            AreaIsRequiredValue = anyArea,
             TypesByName = typesByName,
             PeReaders = readers,
             Readers = metadataReaders,
@@ -372,7 +376,14 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>One conventional template with the defaults its registration fixes (issue #143's M16).</summary>
-    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults);
+    internal sealed record IlConventionalTemplate(string Template, Dictionary<string, string> Defaults)
+    {
+        /// <summary>Whether two registrations are one: the same template with the same defaults (two areas often share a pattern).</summary>
+        public bool SameRegistration(IlConventionalTemplate other) =>
+            Template.Equals(other.Template, StringComparison.Ordinal) &&
+            Defaults.Count == other.Defaults.Count &&
+            Defaults.All(pair => other.Defaults.TryGetValue(pair.Key, out var value) && value.Equals(pair.Value, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     ///     The conventional registrations of one assembly, with the defaults an anonymous object
@@ -432,9 +443,17 @@ internal static class AssemblyEndpointAnalyzer
                         defaults[property] = value;
                     }
 
-                    if (!templates.Any(existing => existing.Template.Equals(template, StringComparison.Ordinal)))
+                    // MapAreaControllerRoute(name, areaName, pattern, ...) records its area name
+                    // as a default, which pins the pattern to the controllers of that area.
+                    if (name == "MapAreaControllerRoute" && strings.Count >= 3)
                     {
-                        templates.Add(new IlConventionalTemplate(template, defaults));
+                        defaults["area"] = strings[1];
+                    }
+
+                    var registration = new IlConventionalTemplate(template, defaults);
+                    if (!templates.Any(existing => existing.SameRegistration(registration)))
+                    {
+                        templates.Add(registration);
                     }
                 }
 
@@ -512,6 +531,9 @@ internal static class AssemblyEndpointAnalyzer
     {
         public required List<IlConventionalTemplate> Templates { get; init; }
         public required bool HostPresent { get; init; }
+
+        /// <summary>Whether any type of the set declares an area, which makes the area a required route value of every action.</summary>
+        public required bool AreaIsRequiredValue { get; init; }
         public required Dictionary<string, (int File, TypeDefinitionHandle Type)> TypesByName { get; init; }
         public required IReadOnlyList<PEReader> PeReaders { get; init; }
         public required IReadOnlyList<MetadataReader> Readers { get; init; }
@@ -1041,39 +1063,7 @@ internal static class AssemblyEndpointAnalyzer
 
             foreach (var template in templates)
             {
-                if (area is null && Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area") && !template.Defaults.TryGetValue("area", out _))
-                {
-                    continue;
-                }
-
-                if (area is not null && !Frameworks.RouteTemplateResolver.HasParameter(template.Template, "area"))
-                {
-                    continue;
-                }
-
-                var viable = true;
-                foreach (var (key, value) in template.Defaults)
-                {
-                    if (Frameworks.RouteTemplateResolver.HasParameter(template.Template, key))
-                    {
-                        continue;
-                    }
-
-                    var actual = key switch
-                    {
-                        "controller" => controllerName,
-                        "action" => action.ActionName,
-                        "area" => area,
-                        _ => null
-                    };
-                    if (actual is null || !actual.Equals(value, StringComparison.OrdinalIgnoreCase))
-                    {
-                        viable = false;
-                        break;
-                    }
-                }
-
-                if (!viable)
+                if (!Frameworks.RouteTemplateResolver.ConventionalRouteAccepts(template.Template, template.Defaults, controllerName, action.ActionName, area, scan.AreaIsRequiredValue))
                 {
                     continue;
                 }

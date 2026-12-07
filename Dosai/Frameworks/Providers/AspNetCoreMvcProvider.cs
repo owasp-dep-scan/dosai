@@ -86,32 +86,29 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 var name = ProviderHelpers.InvocationName(invocation);
                 if (name.Equals("MapControllerRoute", StringComparison.Ordinal) || name.Equals("MapRoute", StringComparison.Ordinal))
                 {
-                    // MapControllerRoute(name, pattern[, defaults]) / MapRoute(name, pattern[, defaults])
-                    var arguments = invocation.ArgumentList.Arguments;
-                    var patternArgument = arguments.Count > 1 ? arguments[1].Expression : arguments.Count == 1 ? arguments[0].Expression : null;
-                    if (patternArgument is LiteralExpressionSyntax patternLiteral)
+                    // MapControllerRoute(name, pattern[, defaults]) / MapRoute(name, template[, defaults])
+                    var arguments = ArgumentsByParameter(invocation, MapControllerRouteParameters);
+                    if (ConstantString(arguments.GetValueOrDefault("pattern") ?? SinglePositional(invocation), model) is { } pattern)
                     {
-                        // A literal pattern implies at least one argument, so the name argument exists.
-                        var defaults = arguments.Count > 2 ? DefaultsOf(arguments[2].Expression, model) : null;
-                        conventionalPatterns.Add(new ConventionalPattern(arguments[0].Expression.ToString(), patternLiteral.Token.ValueText, defaults));
+                        var defaults = arguments.GetValueOrDefault("defaults") is { } defaultsArgument ? DefaultsOf(defaultsArgument, model) : null;
+                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, defaults));
                     }
                 }
                 else if (name.Equals("MapAreaControllerRoute", StringComparison.Ordinal))
                 {
                     // MapAreaControllerRoute(name, areaName, pattern[, defaults]): the area name
-                    // becomes a default that also constrains the match, so only the controllers
-                    // of that area expand under the pattern.
-                    var arguments = invocation.ArgumentList.Arguments;
-                    if (arguments.Count > 2 && arguments[2].Expression is LiteralExpressionSyntax areaPatternLiteral)
+                    // becomes a default, so only the controllers of that area expand under the
+                    // pattern. Arguments may be named and in any order, and the area name is
+                    // often a constant (AreaNames.Admin).
+                    var arguments = ArgumentsByParameter(invocation, MapAreaControllerRouteParameters);
+                    if (ConstantString(arguments.GetValueOrDefault("pattern"), model) is { } pattern && arguments.GetValueOrDefault("areaName") is { } areaArgument)
                     {
-                        var defaults = arguments.Count > 3 ? DefaultsOf(arguments[3].Expression, model) : null;
+                        var defaults = arguments.GetValueOrDefault("defaults") is { } defaultsArgument ? DefaultsOf(defaultsArgument, model) : null;
                         var withArea = defaults is null
-                            ? []
+                            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                             : new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
-                        withArea["area"] = arguments[1].Expression is LiteralExpressionSyntax areaNameLiteral
-                            ? areaNameLiteral.Token.ValueText
-                            : arguments[1].Expression.ToString();
-                        conventionalPatterns.Add(new ConventionalPattern(arguments[0].Expression.ToString(), areaPatternLiteral.Token.ValueText, withArea));
+                        withArea["area"] = ConstantString(areaArgument, model) ?? areaArgument.ToString();
+                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, withArea));
                     }
                 }
                 else if (name.Equals("MapDefaultControllerRoute", StringComparison.Ordinal))
@@ -131,6 +128,8 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             }
         }
 
+        // ASP.NET gives every action an area route value once any controller declares an area.
+        run.AreaIsRequiredValue = controllers.Any(controller => controller.Area is not null);
         foreach (var controller in controllers)
         {
             run.Services.TryAdd(controller.Service.Id, new ServiceEmissionState());
@@ -143,6 +142,50 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
     /// <summary>A pattern a controller's conventional actions expand under, with the defaults that constrain its parameters (issue #143).</summary>
     private sealed record ConventionalPattern(string Name, string Pattern, Dictionary<string, string>? Defaults);
+
+    private static readonly string[] MapControllerRouteParameters = ["name", "pattern", "defaults", "constraints", "dataTokens"];
+    private static readonly string[] MapAreaControllerRouteParameters = ["name", "areaName", "pattern", "defaults", "constraints", "dataTokens"];
+
+    /// <summary>
+    ///     The arguments of a route registration by parameter name: a named argument by its
+    ///     name (<c>template:</c> and <c>url:</c>, the IRouteBuilder and System.Web spellings,
+    ///     read as the pattern), a positional one by its place in the extension method's
+    ///     parameter list.
+    /// </summary>
+    private static Dictionary<string, ExpressionSyntax> ArgumentsByParameter(InvocationExpressionSyntax invocation, string[] parameters)
+    {
+        var byName = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
+        var arguments = invocation.ArgumentList.Arguments;
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var argument = arguments[index];
+            var parameter = argument.NameColon?.Name.Identifier.ValueText ?? (index < parameters.Length ? parameters[index] : null);
+            if (parameter is "template" or "url")
+            {
+                parameter = "pattern";
+            }
+
+            if (parameter is not null)
+            {
+                byName.TryAdd(parameter, argument.Expression);
+            }
+        }
+
+        return byName;
+    }
+
+    /// <summary>The only argument of a one-argument registration, read as its pattern.</summary>
+    private static ExpressionSyntax? SinglePositional(InvocationExpressionSyntax invocation) =>
+        invocation.ArgumentList.Arguments is [{ NameColon: null } only] ? only.Expression : null;
+
+    /// <summary>A string argument's value: a literal, or a constant the model resolves (<c>AreaNames.Admin</c>).</summary>
+    private static string? ConstantString(ExpressionSyntax? expression, SemanticModel model) =>
+        expression switch
+        {
+            null => null,
+            LiteralExpressionSyntax literal when literal.Token.Value is string text => text,
+            _ => model.GetConstantValue(expression) is { HasValue: true, Value: string value } ? value : null
+        };
 
     /// <summary>One (name, value) member of a <c>defaults:</c> initializer, of either initializer shape.</summary>
     private static IEnumerable<(string Name, ExpressionSyntax? Value)> InitializerMembers(ExpressionSyntax expression)
@@ -917,10 +960,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
     /// <summary>
     ///     The conventional endpoints of one action: one per mapped pattern the action's route
-    ///     values satisfy (issue #143's M16). A defaults entry for a key the pattern has no
-    ///     parameter for (`defaults: new { controller = "Blog" }`) constrains the pattern to the
-    ///     actions whose value matches, and an action without an [Area] satisfies no area
-    ///     parameter that carries no default.
+    ///     values satisfy (issue #143's M16), decided by
+    ///     <see cref="RouteTemplateResolver.ConventionalRouteAccepts" />, the rule the
+    ///     assembly-only pass applies too.
     /// </summary>
     private void EmitConventionalEndpoints(FrameworkContext ctx, FrameworkResults results, ControllerModel controller, ActionModel action, ServiceComponent service, List<ConventionalPattern> conventionalPatterns, RunState run)
     {
@@ -942,49 +984,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 return;
             }
 
-            // A controller with an [Area] carries the area as a required route value, so it
-            // satisfies no pattern without an {area} parameter (issue #143's M16: the fixture's
-            // ground truth lists no /Reports/... endpoint from the area-less default route).
-            // A pattern whose registration fixes the area (MapAreaControllerRoute) is that
-            // exception: it serves exactly the controllers of its own area.
-            var areaDefault = pattern.Defaults is { } patternDefaults && patternDefaults.TryGetValue("area", out var fixedArea) ? fixedArea : null;
-            if (controller.Area is not null && !RouteTemplateResolver.HasParameter(pattern.Pattern, "area") &&
-                (areaDefault is null || !controller.Area.Equals(areaDefault, StringComparison.OrdinalIgnoreCase)))
+            if (!RouteTemplateResolver.ConventionalRouteAccepts(pattern.Pattern, pattern.Defaults, controller.ControllerName, action.ActionName, controller.Area, run.AreaIsRequiredValue))
             {
                 continue;
-            }
-
-            var routeValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["controller"] = controller.ControllerName,
-                ["action"] = action.ActionName
-            };
-            if (controller.Area is { } area)
-            {
-                routeValues["area"] = area;
-            }
-
-            if (pattern.Defaults is { } defaults)
-            {
-                var viable = true;
-                foreach (var pair in defaults)
-                {
-                    if (RouteTemplateResolver.HasParameter(pattern.Pattern, pair.Key))
-                    {
-                        continue;
-                    }
-
-                    if (!routeValues.TryGetValue(pair.Key, out var value) || !value.Equals(pair.Value, StringComparison.OrdinalIgnoreCase))
-                    {
-                        viable = false;
-                        break;
-                    }
-                }
-
-                if (!viable)
-                {
-                    continue;
-                }
             }
 
             var resolved = RouteTemplateResolver.ExpandConventional(pattern.Pattern, controller.ControllerName, action.ActionName, controller.Area);
@@ -1479,6 +1481,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
         /// <summary>Every conventional operation id emitted this run: the set that keeps overloaded conventional actions on one row.</summary>
         public HashSet<string> ConventionalOperationIds { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Whether any controller declares an area, which makes the area a required route value of every action.</summary>
+        public bool AreaIsRequiredValue { get; set; }
 
         public int ConventionalEmitted { get; set; }
         public bool ConventionalCapReported { get; set; }

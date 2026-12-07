@@ -255,6 +255,39 @@ public static class RouteTemplateResolver
         };
     }
 
+    /// <summary>
+    ///     Whether a conventional pattern serves an action, the test ASP.NET's
+    ///     <c>RoutePatternTransformer.SubstituteRequiredValues</c> makes for each of the action's
+    ///     required route values (area, controller and action). A value the pattern has a
+    ///     parameter for is accepted; any other value must equal the registration's default
+    ///     for that key (case-insensitive), the way <c>defaults: new { controller = "Blog" }</c>
+    ///     pins a pattern to one controller and <c>MapAreaControllerRoute</c> pins one to its
+    ///     area. An empty value (an action without an area) is accepted only by a pattern with
+    ///     neither a parameter nor a non-empty default for the key. Defaults for other keys
+    ///     (<c>new { foo = "bar" }</c>) do not constrain the match. The area is a required value
+    ///     of every action once any controller of the application declares one
+    ///     (<paramref name="areaIsRequiredValue" />), and of none otherwise.
+    /// </summary>
+    public static bool ConventionalRouteAccepts(string? pattern, IReadOnlyDictionary<string, string>? defaults, string controller, string action, string? area, bool areaIsRequiredValue)
+    {
+        return Accepts("controller", controller) &&
+               Accepts("action", action) &&
+               (area is null && !areaIsRequiredValue || Accepts("area", area ?? string.Empty));
+
+        bool Accepts(string key, string value)
+        {
+            var hasParameter = HasParameter(pattern, key);
+            string? fixedValue = null;
+            var hasDefault = defaults is not null && defaults.TryGetValue(key, out fixedValue);
+            if (value.Length == 0)
+            {
+                return !hasParameter && (!hasDefault || string.IsNullOrEmpty(fixedValue));
+            }
+
+            return hasParameter || hasDefault && value.Equals(fixedValue, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>Whether the pattern carries a parameter of this name ({id:int}, {id?}, {*id} alike).</summary>
     public static bool HasParameter(string? pattern, string name)
     {
