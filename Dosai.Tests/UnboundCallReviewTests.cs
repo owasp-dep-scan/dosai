@@ -455,6 +455,8 @@ public static class Ext
 {
     public static void Ex(this int x, string s) { }
     public static void Ex(this int x, int s) { }
+    public static void Gx<T>(this T x, string s) { }
+    public static void Gx<T>(this T x, int s) { }
 }
 
 public class Lib
@@ -469,6 +471,10 @@ public static class Program
     {
         5.Ex(1);
         5.Ex(AppJson.Default.Order.Type.Name);
+        5.Gx(1);
+        5.Gx(AppJson.Default.Order.Type.Name);
+        var bound = new[] { 1 }.Where(x => x > 0);
+        var failed = new[] { 1 }.Where(x => AppJson.Default.Order.Type.Name == "a");
         var lib = new Lib();
         lib.P(1, 2, 3);
         lib.P(1, 2, AppJson.Default.Order.Type.Name);
@@ -481,11 +487,18 @@ public static class Program
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        // The same call renders the same argument list bound or candidate: the parameter list
-        // of the target, one entry for a params parameter.
-        var boundEx = Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && call.TargetId!.Contains("Ext.Ex", StringComparison.Ordinal));
-        var candidateEx = Assert.Single(slice.MethodCalls!, call => IsCandidate(call) && call.TargetId!.Contains("Ext.Ex", StringComparison.Ordinal));
-        Assert.Equal(boundEx.Arguments, candidateEx.Arguments);
+        // The same call renders the same row bound or candidate: the called method and the
+        // parameter list of the target as the static extension method with its type arguments
+        // (the receiver is its first parameter), one entry for a params parameter.
+        foreach (var member in new[] { "Ext.Ex", "Ext.Gx", "Enumerable.Where" })
+        {
+            var boundRow = Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && call.TargetId!.Contains(member, StringComparison.Ordinal));
+            var candidateRow = Assert.Single(slice.MethodCalls!, call => IsCandidate(call) && call.TargetId!.Contains(member, StringComparison.Ordinal));
+            Assert.Equal(boundRow.TargetId, candidateRow.TargetId);
+            Assert.Equal(boundRow.CalledMethod, candidateRow.CalledMethod);
+            Assert.Equal(boundRow.Arguments, candidateRow.Arguments);
+        }
+
         var boundP = Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && call.TargetId!.Contains("Lib.P(", StringComparison.Ordinal));
         var candidateP = Assert.Single(slice.MethodCalls!, call => IsCandidate(call) && call.TargetId!.Contains("Lib.P(", StringComparison.Ordinal));
         Assert.Equal(boundP.Arguments, candidateP.Arguments);

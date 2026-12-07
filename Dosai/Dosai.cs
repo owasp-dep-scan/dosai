@@ -5808,20 +5808,21 @@ public static partial class Dosai
                     continue;
                 }
 
-                // The bound row of the same call renders the parameter list of the reduced
-                // method (an extension call's receiver is its first parameter), so a row looks
-                // the same whichever way it was recorded.
-                var argumentList = target is null
+                // An extension call is rendered as its static method, constructed with the type
+                // arguments the receiver gave it: the receiver is the first parameter, as it is
+                // in the invocation operation of a call that binds.
+                var rendered = target?.GetConstructedReducedFrom() ?? target;
+                var argumentList = rendered is null
                     ? argumentExpressions
-                    : (target.ReducedFrom ?? target).Parameters.Select(parameter => renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
+                    : rendered.Parameters.Select(parameter => renderCache.NormalizedFullyQualified(parameter.Type)).ToList();
                 var isInMetadata = target?.Locations.Any(locationInfo => locationInfo.IsInMetadata) == true;
                 var isInSource = target?.Locations.Any(locationInfo => locationInfo.IsInSource) == true;
                 var isInternal = target is not null && (isInSource || SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, model.Compilation.Assembly)) && !isInMetadata;
-                var calledMethod = target is null
+                var calledMethod = rendered is null
                     ? call.MemberName
-                    : target.MethodKind == MethodKind.Constructor
-                        ? target.ContainingType?.Name ?? target.Name
-                        : IsNestedFunction(target) ? renderCache.MemberName(target) : renderCache.NormalizedErrorMessage(target);
+                    : rendered.MethodKind == MethodKind.Constructor
+                        ? rendered.ContainingType?.Name ?? rendered.Name
+                        : IsNestedFunction(rendered) ? renderCache.MemberName(rendered) : renderCache.NormalizedErrorMessage(rendered);
                 var siteKey = string.Create(CultureInfo.InvariantCulture, $"{location.Line}:{location.Character}:{syntax.FullSpan.End}");
                 foreach (var callerSymbol in callers)
                 {
