@@ -3573,12 +3573,13 @@ public static partial class Dosai
             }
         }
 
-        // A project whose references carry an extern alias compiles on its own (issue #157), against
-        // its family's base, the family's offers with its own directory's assemblies instead of
-        // other aliased projects', its aliases applied by assembly name, and the rest of the
-        // family as a compilation reference. A tree without aliases has no such plan.
+        // A project whose references carry an extern alias compiles on its own (issue #157),
+        // named as the project builds so an InternalsVisibleTo naming it keeps granting access,
+        // against its family's base, the family's offers with its own directory's assemblies
+        // instead of other aliased projects', its aliases applied by assembly name, and the rest
+        // of the family as a compilation reference. A tree without aliases has no such plan.
         var aliasReferenceSets = new List<(string? Family, CompilationReferenceSet Set)>();
-        AliasCompilations.Add(familyPartition, "Dosai.SourceAnalysis.CSharp", csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
+        AliasCompilations.Add(familyPartition, path, csharpCompilations, csharpHomeByPath, globalUsings.Tree?.FilePath, plan =>
         {
             var family = familyPartition.IsSingleFamily ? null : plan.Family;
             var familyBase = family is null ? FrameworkReferences.ForTree(path) : FrameworkReferences.ForFamily(path, family.Moniker);
@@ -4150,9 +4151,9 @@ public static partial class Dosai
                         {
                             Path = relativePath,
                             FileName = fileName,
-                            Assembly = model.Compilation.Assembly.ToDisplayString(),
-                            Module = model.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                            Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? model.Compilation.Assembly.Name,
+                            Assembly = SourceAssemblyDisplays.AssemblyDisplay(model.Compilation.Assembly),
+                            Module = SourceAssemblyDisplays.ModuleDisplay(model.Compilation.Assembly.Modules.FirstOrDefault()),
+                            Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? SourceAssemblyDisplays.Name(model.Compilation.Assembly),
                             ClassName = GetContainingTypeName(fieldDeclaration),
                             Attributes = TitleCase(string.Join(", ", modifiers)),
                             Name = variable.Identifier.Text,
@@ -4211,9 +4212,9 @@ public static partial class Dosai
                             {
                                 Path = relativePath,
                                 FileName = fileName,
-                                Assembly = model?.Compilation.Assembly.ToDisplayString(),
-                                Module = model?.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                                Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? model?.Compilation.Assembly.Name,
+                                Assembly = SourceAssemblyDisplays.AssemblyDisplay(model?.Compilation.Assembly),
+                                Module = SourceAssemblyDisplays.ModuleDisplay(model?.Compilation.Assembly.Modules.FirstOrDefault()),
+                                Namespace = containingTypeSymbol?.ContainingNamespace?.ToDisplayString() ?? SourceAssemblyDisplays.Name(model?.Compilation.Assembly),
                                 ClassName = GetContainingTypeNameVb(fieldDeclaration), // Use VB-specific method
                                 Attributes = TitleCase(string.Join(", ", modifiers)),
                                 Name = variable.Names.FirstOrDefault()?.Identifier.Text ?? "",
@@ -4320,9 +4321,9 @@ public static partial class Dosai
                         {
                             Path = relativePath,
                             FileName = fileName,
-                            Assembly = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingAssembly) : model?.Compilation.Assembly.ToDisplayString(),
-                            Module = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingModule) : model?.Compilation.Assembly.Modules.FirstOrDefault()?.ToDisplayString(),
-                            Namespace = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingNamespace) : model?.Compilation.Assembly.Name,
+                            Assembly = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingAssembly) : SourceAssemblyDisplays.AssemblyDisplay(model?.Compilation.Assembly),
+                            Module = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingModule) : SourceAssemblyDisplays.ModuleDisplay(model?.Compilation.Assembly.Modules.FirstOrDefault()),
+                            Namespace = eventSymbol is not null ? renderCache.Display(eventSymbol.ContainingNamespace) : SourceAssemblyDisplays.Name(model?.Compilation.Assembly),
                             ClassName = eventSymbol is null ? GetContainingTypeName(eventFieldDeclaration) : GetNamedContainingTypeName(eventSymbol),
                             Attributes = TitleCase(string.Join(", ", modifiers)),
                             Name = variable.Identifier.Text,

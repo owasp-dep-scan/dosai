@@ -622,7 +622,7 @@ public static partial class CryptoAnalyzer
         }
 
         // The projects whose references carry an extern alias (issue #157), each on its own.
-        AliasCompilations.Add(familyPartition, "Dosai.Crypto.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        AliasCompilations.Add(familyPartition, basePath, csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
         {
             if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
             {

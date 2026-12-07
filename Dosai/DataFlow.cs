@@ -530,7 +530,7 @@ public static partial class DataFlowAnalyzer
         }
 
         // The projects whose references carry an extern alias (issue #157), each on its own.
-        AliasCompilations.Add(familyPartition, "Dosai.DataFlow.CSharp", csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
+        AliasCompilations.Add(familyPartition, path, csharpCompilations, csharpHomeByPath, implicitUsingsTree?.FilePath, aliasReferences, diagnostic =>
         {
             if (!result.Diagnostics.Contains(diagnostic, StringComparer.Ordinal))
             {
@@ -3096,7 +3096,7 @@ public static partial class DataFlowAnalyzer
                 {
                     Method = key,
                     EvidenceKind = AnalysisEvidenceKind.SourceRoslynSummary,
-                    Identity = MethodIdentityFactory.FromParts(key, key, null, key, method.ContainingAssembly?.ToDisplayString(), method.ContainingModule?.ToDisplayString(), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynSummary),
+                    Identity = MethodIdentityFactory.FromParts(key, key, null, key, SourceAssemblyDisplays.AssemblyDisplay(method.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method.ContainingModule), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynSummary),
                     Evidence =
                     [
                         new AnalysisEvidence
@@ -6242,10 +6242,10 @@ public static partial class DataFlowAnalyzer
         {
             if (symbol is not null && FrameworkBoundCallee(syntax, model, symbol, sourceFilePath) is { } callee)
             {
-                return purlResolver.Resolve(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
+                return purlResolver.Resolve(SourceAssemblyDisplays.AssemblyDisplay(callee.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(callee.ContainingModule), symbol, callee.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath, boundToTreeAssembly: true);
             }
 
-            return purlResolver.Resolve(method?.ContainingAssembly?.ToDisplayString(), method?.ContainingModule?.ToDisplayString(), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
+            return purlResolver.Resolve(SourceAssemblyDisplays.AssemblyDisplay(method?.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method?.ContainingModule), symbol, method?.ContainingNamespace?.ToDisplayString(), typeName, sourceFilePath);
         }
 
         private ISymbol? FrameworkBoundCallee(SyntaxNode syntax, SemanticModel model, string symbol, string sourceFilePath)
@@ -6262,7 +6262,7 @@ public static partial class DataFlowAnalyzer
 
             if (callee is not { Kind: SymbolKind.Method or SymbolKind.Property or SymbolKind.Field or SymbolKind.Event, ContainingType: { } containingType }
                 || !callee.Locations.Any(location => location.IsInMetadata)
-                || !purlResolver.IsFrameworkBound(callee.ContainingAssembly?.ToDisplayString(), callee.ContainingModule?.ToDisplayString(), sourceFilePath))
+                || !purlResolver.IsFrameworkBound(SourceAssemblyDisplays.AssemblyDisplay(callee.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(callee.ContainingModule), sourceFilePath))
             {
                 return null;
             }
@@ -6297,7 +6297,7 @@ public static partial class DataFlowAnalyzer
                 IsSink = isSink,
                 MatchedPatterns = matchedPatterns.Select(p => p.Pattern).Distinct(StringComparer.Ordinal).ToList(),
                 Category = category,
-                MethodIdentity = method is null ? null : MethodIdentityFactory.FromParts(null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), method.ContainingAssembly?.ToDisplayString(), method.ContainingModule?.ToDisplayString(), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynDirect),
+                MethodIdentity = method is null ? null : MethodIdentityFactory.FromParts(null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), null, Normalize(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), SourceAssemblyDisplays.AssemblyDisplay(method.ContainingAssembly), SourceAssemblyDisplays.ModuleDisplay(method.ContainingModule), method.ContainingNamespace?.ToDisplayString(), method.ContainingType?.Name, method.Name, 0, null, AnalysisEvidenceKind.SourceRoslynDirect),
                 Evidence =
                 [
                     new AnalysisEvidence

@@ -145,8 +145,8 @@ public static class Gateway
     <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
 """, ("Clock", "Time"));
         Write(System.IO.Path.Combine(fixture.Path, "Lib"), "Catalogue.cs", """
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]
 extern alias Time;
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]
 namespace LibNs;
 public class Thing { }
 public static class Catalogue
@@ -184,7 +184,7 @@ public static class Checks
         EmitPackage(fixture.Path, "Clock", ClockSource);
         WriteProject(fixture.Path, "Core", string.Empty, []);
         Write(System.IO.Path.Combine(fixture.Path, "Core"), "Helper.cs", """
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("App1", PublicKey = "0024000004800000940000000602000000240000525341310004000001000100ed3fe46e0fc21b6d5c6a802c31e3e4f7f2872fb7ca6a7f24fdfbb6e5e0819c4d6a7f9d1aa1b1dd00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddee")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("App1, PublicKey=0024000004800000940000000602000000240000525341310004000001000100ed3fe46e0fc21b6d5c6a802c31e3e4f7f2872fb7ca6a7f24fdfbb6e5e0819c4d6a7f9d1aa1b1dd00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddee")]
 namespace Core;
 public static class Helper { public static int Do(int x) => x; internal static int Secret(int x) => x + 1; }
 """);
@@ -249,9 +249,9 @@ public static class Gateway
         // The DLL no alias names stays with the family, so the other project keeps binding.
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App2", "Vendor", 4).EvidenceKind);
         // The aliased DLL stays with its project: the other project cannot bind it.
-        Assert.NotEqual(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App2", "AliasedVendor", 5).EvidenceKind);
-        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Vendor", 6).EvidenceKind);
-        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Run", 7).EvidenceKind);
+        Assert.NotEqual(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App2", "Run", 5).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Vendor", 7).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Run", 8).EvidenceKind);
     }
 
     [Fact]
