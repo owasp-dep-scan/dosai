@@ -298,9 +298,10 @@ internal static partial class ExternAliases
         {
             var set = ImmutableHashSet<string>.Empty.WithComparer(SafeFileRead.PathComparer);
             if (SafeFileRead.TryReadAllText(projectFile, out var content)
-                && MsBuildImports.ExpandProject(root, Path.GetDirectoryName(projectFile)!, projectFile, content).Any(segment => segment.Content.Contains("ProjectReference", StringComparison.OrdinalIgnoreCase)))
+                && MsBuildImports.ExpandProject(root, Path.GetDirectoryName(projectFile)!, projectFile, content) is var segments
+                && segments.Any(segment => segment.Content.Contains("ProjectReference", StringComparison.OrdinalIgnoreCase)))
             {
-                foreach (var (file, match, _) in MsBuildImports.Items(MsBuildImports.ExpandProject(root, Path.GetDirectoryName(projectFile)!, projectFile, content), "ProjectReference"))
+                foreach (var (file, match, _) in MsBuildImports.Items(segments, "ProjectReference"))
                 {
                     var include = MsBuildImports.Attributes(match).GetValueOrDefault("Include");
                     if (string.IsNullOrWhiteSpace(include) || include.Contains("$(", StringComparison.Ordinal) || include.Contains('*', StringComparison.Ordinal))

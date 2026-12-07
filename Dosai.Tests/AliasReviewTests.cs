@@ -177,22 +177,29 @@ public static class Checks
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "Tests", "Now", 7).EvidenceKind);
     }
 
-    [Fact]
-    public void Methods_StrongNamedInternalsVisibleToWithoutAKey_ReportsADiagnostic()
+    /// <summary>
+    ///     A well-formed public key blob of a 1024-bit RSA key: the header the strong-name tools
+    ///     write, then a fixed modulus. Binding reads the key and never verifies a signature.
+    /// </summary>
+    private static string FriendPublicKey() =>
+        "0024000004800000940000000602000000240000525341310004000001000100"
+        + Convert.ToHexString(Enumerable.Range(0, 128).Select(index => (byte)((index * 37) + 11)).ToArray());
+
+    /// <summary>Core grants App1 its internals under <paramref name="friendDeclaration" />; App1 is an alias plan.</summary>
+    private static void WriteStrongNamedFriendTree(string root, string friendDeclaration)
     {
-        using var fixture = new TempDir();
-        EmitPackage(fixture.Path, "Clock", ClockSource);
-        WriteProject(fixture.Path, "Core", string.Empty, []);
-        Write(System.IO.Path.Combine(fixture.Path, "Core"), "Helper.cs", """
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("App1, PublicKey=0024000004800000940000000602000000240000525341310004000001000100ed3fe46e0fc21b6d5c6a802c31e3e4f7f2872fb7ca6a7f24fdfbb6e5e0819c4d6a7f9d1aa1b1dd00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddee")]
+        EmitPackage(root, "Clock", ClockSource);
+        WriteProject(root, "Core", string.Empty, []);
+        Write(System.IO.Path.Combine(root, "Core"), "Helper.cs", $$"""
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("{{friendDeclaration}}")]
 namespace Core;
 public static class Helper { public static int Do(int x) => x; internal static int Secret(int x) => x + 1; }
 """);
-        WriteProject(fixture.Path, "App1", """
+        WriteProject(root, "App1", """
     <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
     <ProjectReference Include="../Core/Core.csproj" />
 """, ("Clock", "Time"));
-        Write(System.IO.Path.Combine(fixture.Path, "App1"), "Program.cs", """
+        Write(System.IO.Path.Combine(root, "App1"), "Program.cs", """
 extern alias Time;
 namespace App1;
 public static class Gateway
@@ -202,12 +209,42 @@ public static class Gateway
     public static int InternalCall() => Core.Helper.Secret(3);
 }
 """);
+    }
+
+    [Fact]
+    public void Methods_StrongNamedInternalsVisibleTo_TakesTheKeyTheDeclarationNames()
+    {
+        using var fixture = new TempDir();
+        WriteStrongNamedFriendTree(fixture.Path, "App1, PublicKey=" + FriendPublicKey());
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Do", 6).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Secret", 7).EvidenceKind);
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("InternalsVisibleTo", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_StrongNamedInternalsVisibleToWithAnUnreadableKey_ReportsADiagnostic()
+    {
+        using var fixture = new TempDir();
+        WriteStrongNamedFriendTree(fixture.Path, "App1, PublicKey=00240000zz");
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Do", 6).EvidenceKind);
         Assert.NotEqual(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App1", "Secret", 7).EvidenceKind);
-        Assert.Contains(slice.Diagnostics!, diagnostic => diagnostic.Contains("InternalsVisibleTo", StringComparison.Ordinal) && diagnostic.Contains("strong-named", StringComparison.Ordinal));
+        Assert.Contains(slice.Diagnostics!, diagnostic => diagnostic.Contains("InternalsVisibleTo", StringComparison.Ordinal) && diagnostic.Contains("public key that could not be read", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("App1", "App1", false)]
+    [InlineData("Other, PublicKey=00", "App1", false)]
+    [InlineData("app1, PublicKey=0a0B", "App1", true)]
+    public void FriendKey_ReadsTheKeyOfTheNamedFriendOnly(string declaration, string friend, bool hasKey)
+    {
+        var key = AliasCompilations.FriendKey(declaration, friend);
+        Assert.Equal(hasKey, key is { IsDefaultOrEmpty: false });
     }
 
     [Fact]
@@ -396,5 +433,56 @@ public static class Gateway
             Assert.DoesNotContain($"\"{project}, Version=", json, StringComparison.Ordinal);
             Assert.DoesNotContain($"\"{project}.dll\"", json, StringComparison.Ordinal);
         }
+    }
+
+    // S and S2 are alias plans the family references, and S references S2. S's binding must
+    // reference S2's binding: S's signatures name S2's types, and a project that calls through
+    // them binds only when those types resolve.
+    [Fact]
+    public void Methods_SiblingPlansThatReferenceEachOther_BindThroughEachOthersBindings()
+    {
+        using var fixture = new TempDir();
+        EmitPackage(fixture.Path, "Clock", ClockSource);
+        WriteProject(fixture.Path, "S2", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Time" />
+""", ("Clock", "Time"));
+        Write(System.IO.Path.Combine(fixture.Path, "S2"), "Box.cs", """
+extern alias Time;
+namespace S2Ns;
+public class Box { public long V(Time::Clock.Instant i) => 1; }
+public static class Factory { public static Box Make() => new Box(); }
+""");
+        WriteProject(fixture.Path, "S", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Hour" />
+    <ProjectReference Include="../S2/S2.csproj" />
+""", ("Clock", "Hour"));
+        Write(System.IO.Path.Combine(fixture.Path, "S"), "Api.cs", """
+extern alias Hour;
+namespace SNs;
+public static class Api
+{
+    public static S2Ns.Box Get() => S2Ns.Factory.Make();
+    public static long H(Hour::Clock.Instant i) => 2;
+}
+""");
+        WriteProject(fixture.Path, "App", """
+    <PackageReference Include="Clock" Version="1.0.0" Aliases="Tick" />
+    <ProjectReference Include="../S/S.csproj" />
+""", ("Clock", "Tick"));
+        Write(System.IO.Path.Combine(fixture.Path, "App"), "Program.cs", """
+extern alias Tick;
+namespace App;
+public static class Gateway
+{
+    public static long A() => SNs.Api.Get().V(null);
+    public static long B() => SNs.Api.H(null);
+}
+""");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "Get", 5).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "V", 5).EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, CallIn(slice, "App", "H", 6).EvidenceKind);
     }
 }

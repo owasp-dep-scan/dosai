@@ -1,8 +1,5 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -17,49 +14,58 @@ namespace Depscan;
 /// <remarks>
 ///     <para>
 ///         A plan's compilation holds its own trees (the same instances as in its family's
-///         compilation, and the implicit-usings tree, plus the files outside every project its
-///         own <c>&lt;Compile Include&gt;</c> items link) and references the project's
-///         assemblies with the aliases its build gives them. The rest of the family, every
-///         other project's trees, is one compilation reference: the family's compilation with
-///         the plan's trees removed, so no type is declared twice. The family's compilation
-///         keeps the project's trees, so calls from other projects into it bind as before; the
-///         trees are analyzed only in the project's own compilation (the home map).
+///         compilation, and the implicit-usings tree, plus the files its own
+///         <c>&lt;Compile Include&gt;</c> items link) and references the project's assemblies
+///         with the aliases its build gives them. The rest of the family, every other project's
+///         trees, is one compilation reference: the family's compilation without the plan's trees
+///         and without the trees of the binding compilations the plan references, so no type is
+///         declared twice. The family's compilation keeps every tree, so calls from other projects
+///         into the plan's project bind as before; the trees are analyzed only in the project's
+///         own compilation (the home map).
 ///     </para>
 ///     <para>
-///         A <c>&lt;ProjectReference Aliases&gt;</c> needs the referenced project as an assembly of
-///         its own to put the alias on. Its trees become one more compilation, named as the
-///         project builds, which binds against its own references (the aliased project may
-///         itself carry an alias plan), the rest of the family, and its linked files; it is
-///         referenced under the aliases, and its trees leave the compilation reference of the
-///         rest. It is compiled for binding only and never analyzed. A third project of the
-///         family that references the aliased project without an alias binds against it the way
-///         the build's transitive reference does: the rest compilation takes the binding with
-///         the global alias, and the plan's own reference unions <c>global</c> into the
-///         aliases.
+///         A project needs a binding compilation, an assembly of its own named as the project
+///         builds, when a plan references it through <c>&lt;ProjectReference Aliases&gt;</c>, or
+///         when it is itself an alias plan that another project of the family references and its
+///         trees declare an extern alias (those aliases bind only in a compilation that carries
+///         the project's references). Each such project gets one binding per family, built on
+///         first use and shared by every plan: its own trees, its own references (the plan's,
+///         when it has one), the bindings of the projects it reaches through its project
+///         references (under the aliases it gives them, else <c>global</c>), and the rest of the
+///         family without those trees as a compilation reference that takes the same bindings
+///         with the <c>global</c> alias. A binding is compiled for binding only and never
+///         analyzed. A plan references the bindings of its aliased project references, of every
+///         sibling plan the family references, and of the projects those reach; its rest takes
+///         them with <c>global</c> as the build's transitive references do, except an aliased
+///         reference no other project of the family uses.
 ///     </para>
 ///     <para>
-///         The plan compilation carries the project's assembly name, so an
+///         Plan and binding compilations carry their project's assembly name, so an
 ///         <c>[assembly: InternalsVisibleTo]</c> naming the project keeps granting it access to
-///         the internals of the projects it references. Every output field renders the
-///         compilation under its family's shared name (<see cref="SourceAssemblyDisplays" />),
-///         as every compilation of the tree does. A strong-named friend needs the project's
-///         public key, read from its build output; when no build supplies one, a diagnostic
-///         names the declaration instead of failing the access silently.
+///         the internals of the projects it references. Every output field renders them under
+///         their family's shared name (<see cref="SourceAssemblyDisplays" />), as every
+///         compilation of the tree does. A strong-named friend declaration carries the public key
+///         the friend must have, so the compilation takes that key
+///         (<see cref="CompilationOptions.WithCryptoPublicKey" />); a key that cannot be read is
+///         named in a diagnostic.
 ///     </para>
 /// </remarks>
 internal static class AliasCompilations
 {
+    /// <summary>The longest public key, in bytes, read from a friend declaration (an RSA-16384 blob is under 2,100).</summary>
+    private const int MaxPublicKeyBytes = 4096;
+
     /// <summary>
     ///     Adds one compilation per alias plan to <paramref name="compilations" /> and makes it
     ///     the home of the plan's files in <paramref name="homeByPath" />.
     /// </summary>
     /// <param name="partition">The tree's partition.</param>
-    /// <param name="root">The scan root, which bounds the MSBuild import lookups of the plan's linked files.</param>
+    /// <param name="root">The scan root, which bounds the MSBuild lookups of the projects' linked files and references.</param>
     /// <param name="compilations">The family compilations, in order; the plans' compilations are appended.</param>
     /// <param name="homeByPath">Each analyzed file's compilation; a plan's files move to the plan's compilation.</param>
     /// <param name="implicitUsingsPath">The path of the implicit-usings tree, or null when there is none.</param>
-    /// <param name="ownReferences">The plan's metadata references, aliased by assembly name.</param>
-    /// <param name="diagnostic">Receives a note for an aliased project reference that could not be applied.</param>
+    /// <param name="ownReferences">The plan's metadata references, aliased by assembly name; called once per plan.</param>
+    /// <param name="diagnostic">Receives a note for an alias, link or friend key that could not be applied.</param>
     internal static void Add(
         SourceFamilies.PartitionPlan partition,
         string? root,
@@ -74,132 +80,20 @@ internal static class AliasCompilations
             return;
         }
 
-        var treesOf = new Dictionary<CSharpCompilation, Dictionary<string, SyntaxTree>>(ReferenceEqualityComparer.Instance);
+        var builder = new Builder(partition, root, implicitUsingsPath, ownReferences, diagnostic);
         foreach (var plan in partition.AliasPlans)
         {
-            var first = plan.CSharpFiles.FirstOrDefault(homeByPath.ContainsKey);
-            if (first is null)
+            if (plan.CSharpFiles.FirstOrDefault(homeByPath.ContainsKey) is not { } first
+                || builder.BuildPlan(plan, homeByPath[first]) is not var (compilation, own))
             {
                 continue;
             }
 
-            var shared = homeByPath[first];
-            if (!treesOf.TryGetValue(shared, out var sharedTrees))
-            {
-                sharedTrees = new Dictionary<string, SyntaxTree>(StringComparer.Ordinal);
-                foreach (var tree in shared.SyntaxTrees)
-                {
-                    sharedTrees.TryAdd(tree.FilePath, tree);
-                }
-
-                treesOf[shared] = sharedTrees;
-            }
-
-            var implicitTree = implicitUsingsPath is null ? null : sharedTrees.GetValueOrDefault(implicitUsingsPath);
-            var removed = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
-            var own = TreesOf(plan.CSharpFiles, sharedTrees, removed);
-            own.AddRange(LinkedTrees(partition, root, plan.Project, sharedTrees, removed));
-            var aliasedProjects = new List<(ExternAliases.ProjectReferenceAlias Reference, List<SyntaxTree> Trees)>();
-            foreach (var reference in plan.Project.ProjectReferences)
-            {
-                var trees = partition.AliasReferencedFiles.GetValueOrDefault(reference.ProjectDirectory) is { } files
-                    ? TreesOf(files, sharedTrees, removed)
-                    : [];
-                trees.AddRange(LinkedTrees(partition, root, ReferencedProjectAliases(partition, reference.ProjectDirectory), sharedTrees, removed));
-                if (trees.Count == 0)
-                {
-                    diagnostic(string.Create(CultureInfo.InvariantCulture,
-                        $"The extern alias(es) {string.Join(", ", reference.Aliases)} that {Path.GetFileName(plan.Project.ProjectFile)} gives its reference to {Path.GetFileName(reference.ProjectFile)} were not applied: no C# file of that project compiles beside it, so calls through those aliases stay unresolved."));
-                    continue;
-                }
-
-                aliasedProjects.Add((reference, trees));
-            }
-
-            // The trees of the family's other alias plans leave the rest compilation when a
-            // project of the family references them and they declare extern aliases: a project's
-            // own aliases bind only in its own compilation, so the referencing project binds
-            // against the binding compilation, the way it binds against the built assembly.
-            var siblingTrees = new List<(SourceFamilies.AliasPlan Plan, List<SyntaxTree> Trees)>();
-            foreach (var other in partition.AliasPlans)
-            {
-                if (ReferenceEquals(other, plan)
-                    || !partition.AliasDirectoriesReferencedByFamily.Contains(other.Project.ProjectDirectory)
-                    || aliasedProjects.Any(applied => SafeFileRead.PathComparer.Equals(applied.Reference.ProjectDirectory, other.Project.ProjectDirectory))
-                    || !other.CSharpFiles.Any(file => sharedTrees.GetValueOrDefault(file) is { } tree && !removed.Contains(tree) && DeclaresExternAlias(tree)))
-                {
-                    continue;
-                }
-
-                var trees = TreesOf(other.CSharpFiles, sharedTrees, removed);
-                trees.AddRange(LinkedTrees(partition, root, other.Project, sharedTrees, removed));
-                if (trees.Count > 0)
-                {
-                    siblingTrees.Add((other, trees));
-                }
-            }
-
-            var restBase = shared.RemoveSyntaxTrees(removed);
-            var references = new List<MetadataReference>(ownReferences(plan));
-            var bindings = aliasedProjects.Select(aliased => (aliased.Reference, Binding: CreateBinding(partition, shared, restBase, aliased.Reference.AssemblyName, aliased.Reference.ProjectDirectory, aliased.Trees, implicitTree, ownReferences))).ToList();
-            var siblingBindings = siblingTrees.Select(sibling => (sibling.Plan, Binding: CreateBinding(partition, shared, restBase, sibling.Plan.Project.AssemblyName, sibling.Plan.Project.ProjectDirectory, sibling.Trees, implicitTree, ownReferences))).ToList();
-            if (restBase.SyntaxTrees.Any(tree => !ReferenceEquals(tree, implicitTree)))
-            {
-                // The rest compilation takes the bindings another project of the family
-                // references, with the global alias the build's transitive reference gives, so
-                // that project's signatures resolve and its calls into the aliased project keep
-                // binding.
-                var globalBindings = bindings.Where(binding => plan.FamilySharedReferences.Contains(binding.Reference.ProjectDirectory)).Select(binding => binding.Binding)
-                    .Concat(siblingBindings.Select(sibling => sibling.Binding))
-                    .ToList();
-                var restReference = restBase.ToMetadataReference();
-                if (globalBindings.Count > 0)
-                {
-                    var rest = restBase.WithReferences([.. restBase.References, .. globalBindings.Select(binding => binding.ToMetadataReference(ImmutableArray.Create(ExternAliases.GlobalAlias)))]);
-                    restReference = rest.ToMetadataReference();
-                }
-
-                references.Add(restReference);
-            }
-
-            foreach (var (reference, binding) in bindings)
-            {
-                var aliases = plan.FamilySharedReferences.Contains(reference.ProjectDirectory) && !reference.Aliases.Contains(ExternAliases.GlobalAlias, StringComparer.Ordinal)
-                    ? reference.Aliases.Add(ExternAliases.GlobalAlias)
-                    : reference.Aliases;
-                references.Add(binding.ToMetadataReference(aliases));
-            }
-
-            foreach (var (_, binding) in siblingBindings)
-            {
-                references.Add(binding.ToMetadataReference(ImmutableArray.Create(ExternAliases.GlobalAlias)));
-            }
-
-            var compilation = CSharpCompilation.Create(
-                plan.Project.AssemblyName,
-                implicitTree is null ? own : [implicitTree, .. own],
-                references,
-                shared.Options);
-            if (StrongNamedFriend(compilation, references, plan) is { } friend)
-            {
-                // Roslyn grants a strong-named friend only when the compilation carries the key
-                // the declaration names; the project's build output supplies it when one exists.
-                if (TryClaimFriendKey(plan, friend, shared.Options, out var options))
-                {
-                    compilation = (CSharpCompilation)compilation.WithOptions(options);
-                }
-                else
-                {
-                    diagnostic(string.Create(CultureInfo.InvariantCulture,
-                        $"An InternalsVisibleTo declaration for '{friend}' in a project that {Path.GetFileName(plan.Project.ProjectFile)} references is strong-named, and the public key of {Path.GetFileName(plan.Project.ProjectFile)} could not be read from its build output, so the internals that declaration guards stay inaccessible from the project's compilation."));
-                }
-            }
-
-            SourceAssemblyDisplays.RenameToShared(compilation, shared, own);
             compilations.Add(compilation);
+            var ownPaths = new HashSet<string>(own.Select(tree => tree.FilePath), StringComparer.Ordinal);
             foreach (var file in plan.CSharpFiles)
             {
-                if (homeByPath.ContainsKey(file))
+                if (ownPaths.Contains(file) && homeByPath.ContainsKey(file))
                 {
                     homeByPath[file] = compilation;
                 }
@@ -207,91 +101,468 @@ internal static class AliasCompilations
         }
     }
 
-    /// <summary>The trees of <paramref name="files" /> that still compile beside the plan, marking them removed.</summary>
-    private static List<SyntaxTree> TreesOf(IEnumerable<string> files, Dictionary<string, SyntaxTree> sharedTrees, HashSet<SyntaxTree> removed)
+    /// <summary>One family compilation's trees and the binding compilations built against it.</summary>
+    private sealed class Family(CSharpCompilation shared, SyntaxTree? implicitTree)
     {
-        List<SyntaxTree> trees = [];
-        foreach (var file in files)
-        {
-            if (sharedTrees.GetValueOrDefault(file) is { } tree && !removed.Contains(tree))
-            {
-                removed.Add(tree);
-                trees.Add(tree);
-            }
-        }
+        public CSharpCompilation Shared { get; } = shared;
+        public SyntaxTree? ImplicitTree { get; } = implicitTree;
+        public Dictionary<string, SyntaxTree> TreesByPath { get; } = TreesOf(shared);
+        public Dictionary<string, List<SyntaxTree>> ProjectTrees { get; } = new(SafeFileRead.PathComparer);
+        public Dictionary<string, CSharpCompilation?> Bindings { get; } = new(SafeFileRead.PathComparer);
 
-        return trees;
+        private static Dictionary<string, SyntaxTree> TreesOf(CSharpCompilation compilation)
+        {
+            var trees = new Dictionary<string, SyntaxTree>(StringComparer.Ordinal);
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                trees.TryAdd(tree.FilePath, tree);
+            }
+
+            return trees;
+        }
     }
 
+    /// <summary>A binding a compilation references, with the aliases it gives it and whether its rest takes it too.</summary>
+    private readonly record struct UsedBinding(string ProjectDirectory, CSharpCompilation Binding, ImmutableArray<string> Aliases, bool InRest);
+
     /// <summary>
-    ///     The files outside every project that <paramref name="project" /> links with a
-    ///     <c>&lt;Compile Include&gt;</c> item, as trees: their <c>global using</c>s and
-    ///     internal members belong to the project's compilation, where the project's build puts
-    ///     them.
+    ///     Builds the plan compilations of one partition in three stages: the trees a project
+    ///     compiles (<see cref="OwnTrees" />), the binding compilations of the projects a plan
+    ///     uses (<see cref="Binding" />, one per project and family), and the friend key a
+    ///     strong-named <c>InternalsVisibleTo</c> asks for (<see cref="WithFriendKey" />).
     /// </summary>
-    private static List<SyntaxTree> LinkedTrees(SourceFamilies.PartitionPlan partition, string? root, ExternAliases.ProjectAliases? project, Dictionary<string, SyntaxTree> sharedTrees, HashSet<SyntaxTree> removed)
+    private sealed class Builder(
+        SourceFamilies.PartitionPlan partition,
+        string? root,
+        string? implicitUsingsPath,
+        Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> ownReferences,
+        Action<string> diagnostic)
     {
-        List<SyntaxTree> trees = [];
-        if (project is null
-            || partition.LooseCSharpFiles.Count == 0
-            || root is null
-            || !SafeFileRead.TryReadAllText(project.ProjectFile, out var content))
-        {
-            return trees;
-        }
+        private readonly Dictionary<CSharpCompilation, Family> _families = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> _ownReferences = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, SourceFamilies.AliasPlan> _planByDirectory = partition.AliasPlans
+            .GroupBy(plan => plan.Project.ProjectDirectory, SafeFileRead.PathComparer)
+            .ToDictionary(group => group.Key, group => group.First(), SafeFileRead.PathComparer);
+        private readonly Dictionary<string, string> _projectFileByDirectory = ProjectFiles(partition);
+        private readonly IReadOnlyDictionary<string, ImmutableHashSet<string>> _referenceTargets = ExternAliases.ProjectReferenceTargets(root);
+        private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
 
-        var segments = MsBuildImports.ExpandProject(root, project.ProjectDirectory, project.ProjectFile, content);
-        if (!segments.Any(segment => segment.Content.Contains("Compile", StringComparison.OrdinalIgnoreCase)))
+        /// <summary>The compilation of <paramref name="plan" /> and its own trees, or null when none of its trees compiles in <paramref name="shared" />.</summary>
+        public (CSharpCompilation Compilation, List<SyntaxTree> Own)? BuildPlan(SourceFamilies.AliasPlan plan, CSharpCompilation shared)
         {
-            return trees;
-        }
-
-        var linked = new HashSet<string>(SafeFileRead.PathComparer);
-        foreach (var (file, match, _) in MsBuildImports.Items(segments, "Compile"))
-        {
-            var include = MsBuildImports.Attributes(match).GetValueOrDefault("Include");
-            if (string.IsNullOrWhiteSpace(include) || include.Contains("$(", StringComparison.Ordinal))
+            var family = FamilyOf(shared);
+            var own = OwnTrees(family, plan.Project.ProjectDirectory);
+            var used = new List<UsedBinding>();
+            foreach (var reference in plan.Project.ProjectReferences)
             {
-                continue;
+                if (Binding(family, reference.ProjectDirectory, []) is not { } binding)
+                {
+                    Report(string.Create(CultureInfo.InvariantCulture,
+                        $"The extern alias(es) {string.Join(", ", reference.Aliases)} that {Path.GetFileName(plan.Project.ProjectFile)} gives its reference to {Path.GetFileName(reference.ProjectFile)} were not applied: no C# file of that project compiles beside it, so calls through those aliases stay unresolved."));
+                    continue;
+                }
+
+                var familyShared = plan.FamilySharedReferences.Contains(reference.ProjectDirectory);
+                var aliases = familyShared && !reference.Aliases.Contains(ExternAliases.GlobalAlias, StringComparer.Ordinal)
+                    ? reference.Aliases.Add(ExternAliases.GlobalAlias)
+                    : reference.Aliases;
+                Use(used, new UsedBinding(reference.ProjectDirectory, binding, aliases, familyShared));
             }
 
-            foreach (var pattern in include.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            // The family's other alias plans that a project of the family references and whose
+            // trees declare extern aliases: their aliases bind only in their own compilation, so
+            // the projects in the rest bind against the binding, as they bind against the built
+            // assembly.
+            foreach (var other in partition.AliasPlans)
             {
-                string full;
-                try
-                {
-                    full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, pattern.Replace('\\', '/')));
-                }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                var directory = other.Project.ProjectDirectory;
+                if (ReferenceEquals(other, plan)
+                    || !partition.AliasDirectoriesReferencedByFamily.Contains(directory)
+                    || Binding(family, directory, []) is not { } binding)
                 {
                     continue;
                 }
 
-                foreach (var candidate in partition.LooseCSharpFiles)
+                Use(used, new UsedBinding(directory, binding, ImmutableArray.Create(ExternAliases.GlobalAlias), InRest: true));
+            }
+
+            foreach (var reached in Reached(family, used.Select(binding => binding.ProjectDirectory).ToList(), plan.Project.ProjectDirectory))
+            {
+                Use(used, reached);
+            }
+
+            var references = new List<MetadataReference>(OwnReferences(plan));
+            if (Rest(family, own, used) is { } rest)
+            {
+                references.Add(rest);
+            }
+
+            references.AddRange(used.Select(binding => binding.Binding.ToMetadataReference(binding.Aliases)));
+            var compilation = CSharpCompilation.Create(plan.Project.AssemblyName, WithImplicit(family, own), references, shared.Options);
+            compilation = WithFriendKey(compilation, references, plan.Project.ProjectFile);
+            SourceAssemblyDisplays.RenameToShared(compilation, shared, own);
+            return (compilation, own);
+        }
+
+        private Family FamilyOf(CSharpCompilation shared)
+        {
+            if (!_families.TryGetValue(shared, out var family))
+            {
+                var implicitTree = implicitUsingsPath is null ? null : shared.SyntaxTrees.FirstOrDefault(tree => string.Equals(tree.FilePath, implicitUsingsPath, StringComparison.Ordinal));
+                family = new Family(shared, implicitTree);
+                _families[shared] = family;
+            }
+
+            return family;
+        }
+
+        private IReadOnlyList<MetadataReference> OwnReferences(SourceFamilies.AliasPlan plan)
+        {
+            if (!_ownReferences.TryGetValue(plan, out var references))
+            {
+                references = ownReferences(plan);
+                _ownReferences[plan] = references;
+            }
+
+            return references;
+        }
+
+        /// <summary>
+        ///     The binding compilation of the project in <paramref name="directory" />, built once
+        ///     per family, or null when the project needs none (it is no aliased reference target
+        ///     and no alias plan the family references whose trees declare an extern alias) or
+        ///     none of its C# files compiles in the family.
+        ///     <paramref name="building" /> holds the bindings under construction, so a cycle of
+        ///     project references (tree content, not a build that succeeded) ends instead of
+        ///     recursing.
+        /// </summary>
+        private CSharpCompilation? Binding(Family family, string directory, ImmutableHashSet<string> building)
+        {
+            if (family.Bindings.TryGetValue(directory, out var memo))
+            {
+                return memo;
+            }
+
+            if (building.Contains(directory))
+            {
+                return null;
+            }
+
+            var plan = _planByDirectory.GetValueOrDefault(directory);
+            var needed = IsReferencedAliasTarget(directory) || plan is not null && partition.AliasDirectoriesReferencedByFamily.Contains(directory);
+            var trees = needed ? OwnTrees(family, directory) : [];
+            if (trees.Count == 0 || !IsReferencedAliasTarget(directory) && !trees.Any(DeclaresExternAlias))
+            {
+                family.Bindings[directory] = null;
+                return null;
+            }
+
+            building = building.Count == 0 ? ImmutableHashSet.Create(SafeFileRead.PathComparer, directory) : building.Add(directory);
+            var used = Reached(family, [directory], directory, building);
+            var references = new List<MetadataReference>(plan is null ? family.Shared.References : OwnReferences(plan));
+            if (Rest(family, trees, used) is { } rest)
+            {
+                references.Add(rest);
+            }
+
+            references.AddRange(used.Select(binding => binding.Binding.ToMetadataReference(binding.Aliases)));
+            var name = plan?.Project.AssemblyName ?? AssemblyNameOf(directory);
+            var binding = CSharpCompilation.Create(name, WithImplicit(family, trees), references, family.Shared.Options);
+            binding = WithFriendKey(binding, references, _projectFileByDirectory.GetValueOrDefault(directory) ?? directory);
+            SourceAssemblyDisplays.RenameToShared(binding, family.Shared, trees);
+            family.Bindings[directory] = binding;
+            return binding;
+        }
+
+        /// <summary>Whether a plan of the partition names <paramref name="directory" /> in a <c>&lt;ProjectReference Aliases&gt;</c>.</summary>
+        private bool IsReferencedAliasTarget(string directory) =>
+            partition.AliasPlans.Any(plan => plan.Project.ProjectReferences.Any(reference => SafeFileRead.PathComparer.Equals(reference.ProjectDirectory, directory)));
+
+        /// <summary>
+        ///     The bindings of the projects that the projects in <paramref name="from" /> reach
+        ///     through their project references, in walk order, without <paramref name="self" />.
+        ///     A project reached directly from <paramref name="self" /> under aliases keeps those
+        ///     aliases; every other one is <c>global</c>, the way a transitive reference is.
+        /// </summary>
+        private List<UsedBinding> Reached(Family family, List<string> from, string self, ImmutableHashSet<string>? building = null)
+        {
+            var reached = new List<UsedBinding>();
+            var selfAliases = _planByDirectory.GetValueOrDefault(self)?.Project.ProjectReferences;
+            var visited = new HashSet<string>(SafeFileRead.PathComparer) { self };
+            var queue = new Queue<string>(from);
+            while (queue.Count > 0)
+            {
+                var directory = queue.Dequeue();
+                if (!_projectFileByDirectory.TryGetValue(directory, out var projectFile)
+                    || !_referenceTargets.TryGetValue(projectFile, out var targets))
                 {
-                    if (!linked.Contains(candidate) && MatchesLink(full, candidate))
+                    continue;
+                }
+
+                foreach (var target in targets.Order(StringComparer.Ordinal))
+                {
+                    var targetDirectory = Path.GetDirectoryName(target)!;
+                    if (!visited.Add(targetDirectory))
                     {
-                        linked.Add(candidate);
+                        continue;
+                    }
+
+                    queue.Enqueue(targetDirectory);
+                    _projectFileByDirectory.TryAdd(targetDirectory, target);
+                    if (Binding(family, targetDirectory, building ?? ImmutableHashSet.Create(SafeFileRead.PathComparer, self)) is not { } binding)
+                    {
+                        continue;
+                    }
+
+                    var aliases = SafeFileRead.PathComparer.Equals(directory, self)
+                                  && selfAliases?.FirstOrDefault(reference => SafeFileRead.PathComparer.Equals(reference.ProjectDirectory, targetDirectory)) is { } aliased
+                        ? aliased.Aliases
+                        : ImmutableArray.Create(ExternAliases.GlobalAlias);
+                    reached.Add(new UsedBinding(targetDirectory, binding, aliases, InRest: true));
+                }
+            }
+
+            return reached;
+        }
+
+        /// <summary>
+        ///     The family without <paramref name="own" /> and the trees of <paramref name="used" />,
+        ///     as a compilation reference that takes the bindings its projects use with the
+        ///     <c>global</c> alias, or null when only the implicit-usings tree would be left.
+        /// </summary>
+        private static MetadataReference? Rest(Family family, List<SyntaxTree> own, List<UsedBinding> used)
+        {
+            var removed = new HashSet<SyntaxTree>(own, ReferenceEqualityComparer.Instance);
+            foreach (var binding in used)
+            {
+                foreach (var tree in binding.Binding.SyntaxTrees)
+                {
+                    if (!ReferenceEquals(tree, family.ImplicitTree))
+                    {
+                        removed.Add(tree);
                     }
                 }
             }
+
+            var rest = family.Shared.RemoveSyntaxTrees(removed);
+            if (!rest.SyntaxTrees.Any(tree => !ReferenceEquals(tree, family.ImplicitTree)))
+            {
+                return null;
+            }
+
+            var global = used.Where(binding => binding.InRest).Select(binding => binding.Binding.ToMetadataReference(ImmutableArray.Create(ExternAliases.GlobalAlias))).ToList();
+            return (global.Count == 0 ? rest : rest.WithReferences([.. rest.References, .. global])).ToMetadataReference();
         }
 
-        foreach (var file in linked)
+        private static List<SyntaxTree> WithImplicit(Family family, List<SyntaxTree> trees) =>
+            family.ImplicitTree is null ? trees : [family.ImplicitTree, .. trees];
+
+        private static void Use(List<UsedBinding> used, UsedBinding binding)
         {
-            if (sharedTrees.GetValueOrDefault(file) is { } tree && !removed.Contains(tree))
+            if (!used.Exists(existing => SafeFileRead.PathComparer.Equals(existing.ProjectDirectory, binding.ProjectDirectory)))
             {
-                removed.Add(tree);
-                trees.Add(tree);
+                used.Add(binding);
             }
         }
 
-        return trees;
+        /// <summary>
+        ///     The trees the project in <paramref name="directory" /> compiles in the family: its
+        ///     own C# files (a plan's, else those an aliased reference names) and the files its
+        ///     <c>&lt;Compile Include&gt;</c> items link, each once, in that order.
+        /// </summary>
+        private List<SyntaxTree> OwnTrees(Family family, string directory)
+        {
+            if (family.ProjectTrees.TryGetValue(directory, out var memo))
+            {
+                return memo;
+            }
+
+            var plan = _planByDirectory.GetValueOrDefault(directory);
+            var files = plan?.CSharpFiles ?? partition.AliasReferencedFiles.GetValueOrDefault(directory) ?? [];
+            var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
+            var trees = new List<SyntaxTree>();
+            foreach (var file in files.Concat(LinkedFiles(family, directory)))
+            {
+                if (family.TreesByPath.GetValueOrDefault(file) is { } tree && !ReferenceEquals(tree, family.ImplicitTree) && seen.Add(tree))
+                {
+                    trees.Add(tree);
+                }
+            }
+
+            family.ProjectTrees[directory] = trees;
+            return trees;
+        }
+
+        /// <summary>
+        ///     The analyzed files outside every project that the project in
+        ///     <paramref name="directory" /> links with a <c>&lt;Compile Include&gt;</c> item:
+        ///     their <c>global using</c>s and internal members belong to the project's
+        ///     compilation, where the project's build puts them. Item paths are relative to the
+        ///     project's directory, as MSBuild evaluates them.
+        /// </summary>
+        private List<string> LinkedFiles(Family family, string directory)
+        {
+            List<string> linked = [];
+            if (partition.LooseCSharpFiles.Count == 0
+                || root is null
+                || _projectFileByDirectory.GetValueOrDefault(directory) is not { } projectFile
+                || !SafeFileRead.TryReadAllText(projectFile, out var content))
+            {
+                return linked;
+            }
+
+            var segments = MsBuildImports.ExpandProject(root, directory, projectFile, content);
+            if (!segments.Any(segment => segment.Content.Contains("Compile", StringComparison.OrdinalIgnoreCase)))
+            {
+                return linked;
+            }
+
+            var seen = new HashSet<string>(SafeFileRead.PathComparer);
+            foreach (var (_, match, _) in MsBuildImports.Items(segments, "Compile"))
+            {
+                var include = MsBuildImports.Attributes(match).GetValueOrDefault("Include");
+                if (string.IsNullOrWhiteSpace(include) || include.Contains("$(", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                foreach (var pattern in include.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (FullPattern(directory, pattern) is not { } full)
+                    {
+                        continue;
+                    }
+
+                    foreach (var candidate in partition.LooseCSharpFiles)
+                    {
+                        if (family.TreesByPath.ContainsKey(candidate) && !seen.Contains(candidate) && MatchesLink(full, candidate))
+                        {
+                            seen.Add(candidate);
+                            linked.Add(candidate);
+                        }
+                    }
+                }
+            }
+
+            return linked;
+        }
+
+        /// <summary>
+        ///     The compilation with the public key a strong-named <c>InternalsVisibleTo</c> of
+        ///     its source or tree references gives its assembly name, so Roslyn grants the friend
+        ///     access the way the signed build does. Framework and package references are not
+        ///     read: they grant nothing to a project of the tree.
+        /// </summary>
+        private CSharpCompilation WithFriendKey(CSharpCompilation compilation, IReadOnlyList<MetadataReference> references, string projectFile)
+        {
+            var friendName = compilation.AssemblyName;
+            foreach (var reference in references)
+            {
+                if (reference is not CompilationReference && !CompilationReferenceSet.IsBuildOutput(reference)
+                    || compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly)
+                {
+                    continue;
+                }
+
+                foreach (var attribute in assembly.GetAttributes())
+                {
+                    if (attribute.AttributeClass?.ToDisplayString() != "System.Runtime.CompilerServices.InternalsVisibleToAttribute"
+                        || attribute.ConstructorArguments.IsEmpty
+                        || attribute.ConstructorArguments[0].Value is not string declaration
+                        || FriendKey(declaration, friendName) is not { } key)
+                    {
+                        continue;
+                    }
+
+                    if (key.IsDefaultOrEmpty)
+                    {
+                        Report(string.Create(CultureInfo.InvariantCulture,
+                            $"An InternalsVisibleTo declaration for '{friendName}' in a project that {Path.GetFileName(projectFile)} references names a public key that could not be read, so the internals that declaration guards stay inaccessible from the project's compilation."));
+                        continue;
+                    }
+
+                    return compilation.WithOptions(compilation.Options.WithCryptoPublicKey(key));
+                }
+            }
+
+            return compilation;
+        }
+
+        private void Report(string message)
+        {
+            if (_reported.Add(message))
+            {
+                diagnostic(message);
+            }
+        }
+
+        private string AssemblyNameOf(string directory) =>
+            partition.AliasPlans.SelectMany(plan => plan.Project.ProjectReferences)
+                .FirstOrDefault(reference => SafeFileRead.PathComparer.Equals(reference.ProjectDirectory, directory))?.AssemblyName
+            ?? Path.GetFileNameWithoutExtension(_projectFileByDirectory.GetValueOrDefault(directory) ?? directory);
+
+        private static Dictionary<string, string> ProjectFiles(SourceFamilies.PartitionPlan partition)
+        {
+            var files = new Dictionary<string, string>(SafeFileRead.PathComparer);
+            foreach (var plan in partition.AliasPlans)
+            {
+                files.TryAdd(plan.Project.ProjectDirectory, plan.Project.ProjectFile);
+                foreach (var reference in plan.Project.ProjectReferences)
+                {
+                    files.TryAdd(reference.ProjectDirectory, reference.ProjectFile);
+                }
+            }
+
+            return files;
+        }
     }
 
-    /// <summary>The alias-shaped facts of a referenced project, when it carries an alias plan of its own.</summary>
-    private static ExternAliases.ProjectAliases? ReferencedProjectAliases(SourceFamilies.PartitionPlan partition, string projectDirectory) =>
-        partition.AliasPlans.FirstOrDefault(plan => SafeFileRead.PathComparer.Equals(plan.Project.ProjectDirectory, projectDirectory))?.Project;
+    /// <summary>
+    ///     The public key a friend declaration (<c>"Name, PublicKey=hex"</c>) gives
+    ///     <paramref name="friendName" />: null when the declaration names another assembly or no
+    ///     key, an empty array when its key is not an even run of hexadecimal digits within
+    ///     <see cref="MaxPublicKeyBytes" />.
+    /// </summary>
+    internal static ImmutableArray<byte>? FriendKey(string declaration, string? friendName)
+    {
+        var parts = declaration.Split(',', StringSplitOptions.TrimEntries);
+        if (friendName is null || !string.Equals(parts[0], friendName, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        const string Prefix = "PublicKey=";
+        foreach (var part in parts.Skip(1))
+        {
+            if (!part.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var hex = part[Prefix.Length..].Trim();
+            if (hex.Length == 0 || hex.Length % 2 != 0 || hex.Length > MaxPublicKeyBytes * 2 || !hex.All(char.IsAsciiHexDigit))
+            {
+                return ImmutableArray<byte>.Empty;
+            }
+
+            return ImmutableArray.Create(Convert.FromHexString(hex));
+        }
+
+        return null;
+    }
+
+    /// <summary>The absolute form of a <c>&lt;Compile&gt;</c> item path relative to the project directory, or null when it cannot be formed.</summary>
+    private static string? FullPattern(string projectDirectory, string pattern)
+    {
+        try
+        {
+            return Path.GetFullPath(Path.Combine(projectDirectory, pattern.Replace('\\', '/')));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     ///     Whether an analyzed file outside every project is compiled by a
@@ -408,33 +679,7 @@ internal static class AliasCompilations
             left == right || (ignoreCase && char.ToUpperInvariant(left) == char.ToUpperInvariant(right));
     }
 
-    /// <summary>
-    ///     The compilation of a project referenced through an alias, or of a sibling alias plan
-    ///     another project references: named as the project builds, binding against its own
-    ///     aliased references when it carries an alias plan of its own, and against the rest of
-    ///     the family.
-    /// </summary>
-    private static CSharpCompilation CreateBinding(
-        SourceFamilies.PartitionPlan partition,
-        CSharpCompilation shared,
-        CSharpCompilation restBase,
-        string assemblyName,
-        string? referencedProjectDirectory,
-        List<SyntaxTree> trees,
-        SyntaxTree? implicitTree,
-        Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> ownReferences)
-    {
-        var references = partition.AliasPlans.FirstOrDefault(plan => SafeFileRead.PathComparer.Equals(plan.Project.ProjectDirectory, referencedProjectDirectory)) is { } referencedPlan
-            ? ownReferences(referencedPlan)
-            : shared.References;
-        var binding = CSharpCompilation.Create(
-            assemblyName,
-            implicitTree is null ? trees : [implicitTree, .. trees],
-            [.. references, restBase.ToMetadataReference()],
-            shared.Options);
-        SourceAssemblyDisplays.RenameToShared(binding, shared, trees);
-        return binding;
-    }
+
 
     /// <summary>Whether the tree declares any <c>extern alias</c> directive, at the file or namespace level.</summary>
     private static bool DeclaresExternAlias(SyntaxTree tree)
@@ -459,151 +704,6 @@ internal static class AliasCompilations
 
         return false;
     }
-
-    /// <summary>
-    ///     The name of a strong-named friend that an <c>InternalsVisibleTo</c> declaration of
-    ///     the plan's references gives the project's assembly, or null when no declaration
-    ///     strong-names the compilation.
-    /// </summary>
-    private static string? StrongNamedFriend(CSharpCompilation compilation, List<MetadataReference> references, SourceFamilies.AliasPlan plan)
-    {
-        var friendName = plan.Project.AssemblyName;
-        foreach (var reference in references)
-        {
-            if (compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly)
-            {
-                continue;
-            }
-
-            foreach (var attribute in assembly.GetAttributes())
-            {
-                if (attribute.AttributeClass is not { } attributeClass
-                    || attributeClass.ToDisplayString() != "System.Runtime.CompilerServices.InternalsVisibleToAttribute"
-                    || attribute.ConstructorArguments.IsEmpty
-                    || attribute.ConstructorArguments[0].Value is not string named)
-                {
-                    continue;
-                }
-
-                // The friend declaration is one string: the name, optionally followed by the
-                // public key that makes it strong-named.
-                var comma = named.IndexOf(',', StringComparison.Ordinal);
-                var friend = (comma < 0 ? named : named[..comma]).Trim();
-                var rest = comma < 0 ? string.Empty : named[(comma + 1)..];
-                if (!string.Equals(friend, friendName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (rest.Contains("PublicKey=", StringComparison.OrdinalIgnoreCase)
-                    || attribute.NamedArguments.Any(pair => pair.Key == "PublicKey" && pair.Value.Value is string key && key.Length > 0))
-                {
-                    return friendName;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    ///     Claims the project's public key for the friend check, read from its build output
-    ///     (a strong-named assembly carries it in its assembly definition). Returns false when
-    ///     no build supplies a key, which the caller reports as a diagnostic.
-    /// </summary>
-    private static bool TryClaimFriendKey(SourceFamilies.AliasPlan plan, string friend, CompilationOptions sharedOptions, out CompilationOptions options)
-    {
-        options = sharedOptions;
-        var binDirectory = Path.Combine(plan.Project.ProjectDirectory, "bin");
-        foreach (var configuration in new[] { "Release", "Debug" })
-        {
-            var directory = Path.Combine(binDirectory, configuration);
-            if (!Directory.Exists(directory))
-            {
-                continue;
-            }
-
-            foreach (var candidate in SafeFileRead.EnumerateAllFilesSafe(directory, $"{friend}.dll"))
-            {
-                if (TryReadPublicKey(candidate, out var publicKey))
-                {
-                    options = WithCryptoPublicKey((CSharpCompilationOptions)options, publicKey);
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>Whether the file carries the assembly definition's public key blob.</summary>
-    private static bool TryReadPublicKey(string path, out ImmutableArray<byte> publicKey)
-    {
-        publicKey = [];
-        if (SafeFileRead.TryReadAllBytes(path) is not { } bytes)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var pe = new PEReader(bytes.ToImmutableArray());
-            if (!pe.HasMetadata)
-            {
-                return false;
-            }
-
-            var reader = pe.GetMetadataReader();
-            var definition = reader.GetAssemblyDefinition();
-            if ((definition.Flags & AssemblyFlags.PublicKey) == 0)
-            {
-                return false;
-            }
-
-            var blob = reader.GetBlobBytes(definition.PublicKey);
-            if (blob is null || blob.Length == 0)
-            {
-                return false;
-            }
-
-            publicKey = blob.ToImmutableArray();
-            return true;
-        }
-        catch (Exception ex) when (ex is BadImageFormatException or IOException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>The plan's options with the project's public key claimed for the friend check.</summary>
-    private static CSharpCompilationOptions WithCryptoPublicKey(CSharpCompilationOptions options, ImmutableArray<byte> publicKey) => new(
-        options.OutputKind,
-        options.ReportSuppressedDiagnostics,
-        options.ModuleName,
-        options.MainTypeName,
-        options.ScriptClassName,
-        options.Usings,
-        options.OptimizationLevel,
-        options.CheckOverflow,
-        options.AllowUnsafe,
-        null,
-        null,
-        publicKey,
-        options.DelaySign,
-        options.Platform,
-        options.GeneralDiagnosticOption,
-        options.WarningLevel,
-        options.SpecificDiagnosticOptions,
-        options.ConcurrentBuild,
-        options.Deterministic,
-        options.XmlReferenceResolver,
-        options.SourceReferenceResolver,
-        options.MetadataReferenceResolver,
-        options.AssemblyIdentityComparer,
-        options.StrongNameProvider,
-        options.PublicSign,
-        options.MetadataImportOptions,
-        options.NullableContextOptions);
 
     /// <summary>
     ///     The references of a set with the aliases <paramref name="aliasesByName" /> gives each

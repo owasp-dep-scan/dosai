@@ -168,8 +168,30 @@ internal sealed class CompilationReferenceSet
     ///     The references in claim order with a project's extern aliases applied by assembly simple
     ///     name (issue #157): the kept copy of a name takes the aliases whichever origin supplied it.
     /// </summary>
-    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName) =>
-        AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+    public List<MetadataReference> References(IReadOnlyDictionary<string, System.Collections.Immutable.ImmutableArray<string>> aliasesByName)
+    {
+        var references = AliasCompilations.WithAliases(_slots.Select(entry => (SimpleName(entry.Key), entry.Reference)), aliasesByName);
+        for (var index = 0; index < references.Count; index++)
+        {
+            if (_slots[index].Origin == Origin.BuildOutput)
+            {
+                BuildOutputReferences.AddOrUpdate(references[index], BuildOutputMarker);
+            }
+        }
+
+        return references;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MetadataReference, object> BuildOutputReferences = new();
+    private static readonly object BuildOutputMarker = new();
+
+    /// <summary>
+    ///     Whether <paramref name="reference" /> is a kept build-output file of an aliased set
+    ///     (<see cref="References(IReadOnlyDictionary{string, System.Collections.Immutable.ImmutableArray{string}})" />):
+    ///     the alias plans read friend declarations from these and from source, never from the
+    ///     framework or the restore cache.
+    /// </summary>
+    internal static bool IsBuildOutput(MetadataReference reference) => BuildOutputReferences.TryGetValue(reference, out _);
 
     /// <summary>
     ///     The kept references the tree's build or restore output gave, by simple name with their
