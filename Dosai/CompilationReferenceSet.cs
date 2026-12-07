@@ -69,6 +69,7 @@ internal sealed class CompilationReferenceSet
     // tree in discovery order, then the cache), and a replaced reference keeps its slot.
     private readonly List<Entry> _slots = [];
     private readonly string? _root;
+    private readonly string? _scanRoot;
     private readonly Dictionary<string, Entry> _byName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _offered = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _replacedFramework = new(StringComparer.OrdinalIgnoreCase);
@@ -87,9 +88,10 @@ internal sealed class CompilationReferenceSet
 
     /// <summary>
     ///     The paths the tree's restore output offers, set before any build output is added. A
-    ///     build-output file inside a restored package folder is skipped only when these offers
-    ///     name a file in the same package folder: on a tree with no restore output, a
-    ///     <c>HintPath</c> into an in-tree package folder is the only way its assembly binds.
+    ///     build-output file inside a restored package folder is skipped only when these are set
+    ///     and the tree's restore output names that folder (<see cref="IsOfferedByRestore" />):
+    ///     on a tree with no restore output, a <c>HintPath</c> into an in-tree package folder is
+    ///     the only way its assembly binds.
     /// </summary>
     public IReadOnlyCollection<string>? RestoreOffers { get; set; }
 
@@ -101,6 +103,7 @@ internal sealed class CompilationReferenceSet
     public CompilationReferenceSet(IEnumerable<(string Key, PortableExecutableReference Reference)> framework, string? root = null)
     {
         _root = SourceDocumentPaths.Root(root ?? string.Empty);
+        _scanRoot = root;
         foreach (var (key, reference) in framework)
         {
             if (!_offered.Add(key))
@@ -432,12 +435,15 @@ internal sealed class CompilationReferenceSet
     }
 
     /// <summary>
-    ///     Whether the tree's restore output names a file inside <paramref name="packageFolder" />:
-    ///     only then is the folder a restore cache whose files the restore offers again.
+    ///     Whether the tree's restore output names <paramref name="packageFolder" />: a
+    ///     <c>project.assets.json</c> of the tree lists that library under one of its package
+    ///     folders, or the restore offers name a file inside it. Only then is the folder a
+    ///     restore cache; any version of a package the restore names counts, not only the one
+    ///     whose files the deduplicated offers kept.
     /// </summary>
     private bool IsOfferedByRestore(string packageFolder)
     {
-        if (RestoreOffers is null || RestoreOffers.Count == 0)
+        if (RestoreOffers is null)
         {
             return false;
         }
@@ -447,7 +453,8 @@ internal sealed class CompilationReferenceSet
             return offers;
         }
 
-        offers = RestoreOffers.Any(offer => SafeFileRead.IsWithinRoot(offer, packageFolder));
+        offers = NuGetRestoreCache.GetRestoredLibraryDirectories(_scanRoot).Contains(packageFolder)
+                 || RestoreOffers.Any(offer => SafeFileRead.IsWithinRoot(offer, packageFolder));
         _restoreOffersByPackageFolder[packageFolder] = offers;
         return offers;
     }

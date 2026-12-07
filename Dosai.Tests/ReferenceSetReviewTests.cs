@@ -162,4 +162,108 @@ public static class Gateway
         // The version folder is not a packages.config composite: the id is the folder above it.
         Assert.Equal("pkg:nuget/clock@1.0.0", NowCall(slice).Purl);
     }
+
+    [Fact]
+    public void Methods_AnalyzersLayoutOfAnUnrestoredInTreePackageFolder_KeepsBinding()
+    {
+        using var fixture = new TempDir();
+        WriteApp(fixture.Path, "analyzers/dotnet/roslyn4.x/cs/Clock.dll", restored: false);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        var call = NowCall(slice);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, call.EvidenceKind);
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("inside a restored NuGet package folder", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReferenceSet_AnalyzersLayoutOfARestoredPackageFolder_IsRestoreCache()
+    {
+        using var fixture = new TempDir();
+        WriteClockPackage(fixture.Path, "lib/net11.0/Clock.dll", restored: true, "App");
+        var analyzerDirectory = System.IO.Path.Combine(fixture.Path, "packages", "clock", "1.0.0", "analyzers", "dotnet", "roslyn4.x", "cs");
+        Directory.CreateDirectory(analyzerDirectory);
+        var analyzer = global::Dosai.Tests.EmitFixture.Emit(analyzerDirectory, "Clock.Analyzers", "namespace Clock.Analyzers { public class A { } }", "A.cs");
+
+        var set = new CompilationReferenceSet([], fixture.Path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(fixture.Path) };
+        set.AddBuildOutput(analyzer, path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+
+        Assert.Empty(set.References());
+        Assert.Contains(set.Diagnostics(), diagnostic => diagnostic.Contains("inside a restored NuGet package folder", StringComparison.Ordinal));
+    }
+
+    // Two projects restore two versions of one package into an in-tree folder (Hangfire's
+    // %USERPROFILE% folder holds several). The merged restore offers keep one file per name, so
+    // the second version's folder is named only by its own project's assets file; it is restore
+    // cache all the same, and none of its target frameworks may compete as build output.
+    [Fact]
+    public void ReferenceSet_SecondVersionOfARestoredPackage_IsRestoreCache()
+    {
+        using var fixture = new TempDir();
+        var packages = System.IO.Path.Combine(fixture.Path, "pkgs");
+        string EmitVersion(string version, string tfm)
+        {
+            var directory = System.IO.Path.Combine(packages, "clock", version, "lib", tfm);
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(System.IO.Path.Combine(packages, "clock", version, ".nupkg.metadata"), "{}");
+            return global::Dosai.Tests.EmitFixture.Emit(directory, "Clock", ClockSource, "Clock.cs");
+        }
+
+        EmitVersion("1.0.0", "net11.0");
+        EmitVersion("2.0.0", "net11.0");
+        var older = EmitVersion("2.0.0", "net45");
+        foreach (var (project, version) in new[] { ("A", "1.0.0"), ("B", "2.0.0") })
+        {
+            Write(System.IO.Path.Combine(fixture.Path, project), project + ".csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            Write(System.IO.Path.Combine(fixture.Path, project, "obj"), "project.assets.json", $$"""
+{
+  "version": 3,
+  "targets": { "net11.0": { "Clock/{{version}}": { "type": "package", "compile": { "lib/net11.0/Clock.dll": {} } } } },
+  "libraries": { "Clock/{{version}}": { "type": "package", "path": "clock/{{version}}" } },
+  "packageFolders": { "{{Escape(packages + System.IO.Path.DirectorySeparatorChar)}}": {} },
+  "project": { "restore": { "projectPath": "{{Escape(System.IO.Path.Combine(fixture.Path, project, project + ".csproj"))}}" }, "frameworks": { "net11.0": {} } }
+}
+""");
+        }
+
+        var offers = NuGetRestoreCache.GetReferencePaths(fixture.Path);
+        Assert.DoesNotContain(offers, offer => offer.Contains("2.0.0", StringComparison.Ordinal));
+        var set = new CompilationReferenceSet([], fixture.Path) { RestoreOffers = offers };
+        set.AddBuildOutput(older, path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+
+        Assert.Empty(set.References());
+    }
+
+    // A project that targets an older .NET downloads that version's reference pack into the
+    // same folder. The pack is no library of the assets file, only a download dependency, and
+    // its System.Runtime beside the analyzed pack's made every predefined type CS0518.
+    [Fact]
+    public void ReferenceSet_DownloadedReferencePackInATreePackageFolder_IsRestoreCache()
+    {
+        using var fixture = new TempDir();
+        var packages = System.IO.Path.Combine(fixture.Path, "pkgs");
+        var pack = System.IO.Path.Combine(packages, "microsoft.netcore.app.ref", "3.0.0");
+        var refDirectory = System.IO.Path.Combine(pack, "ref", "netcoreapp3.0");
+        Directory.CreateDirectory(refDirectory);
+        File.WriteAllText(System.IO.Path.Combine(pack, ".nupkg.metadata"), "{}");
+        var runtime = global::Dosai.Tests.EmitFixture.Emit(refDirectory, "Sample.Runtime", "namespace Sample { public class R { } }", "R.cs");
+        Write(System.IO.Path.Combine(fixture.Path, "A"), "A.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write(System.IO.Path.Combine(fixture.Path, "A", "obj"), "project.assets.json", $$"""
+{
+  "version": 3,
+  "targets": { "netcoreapp3.0": { } },
+  "libraries": { },
+  "packageFolders": { "{{Escape(packages + System.IO.Path.DirectorySeparatorChar)}}": {} },
+  "project": {
+    "restore": { "projectPath": "{{Escape(System.IO.Path.Combine(fixture.Path, "A", "A.csproj"))}}" },
+    "frameworks": { "netcoreapp3.0": { "downloadDependencies": [ { "name": "Microsoft.NETCore.App.Ref", "version": "[3.0.0, 3.0.0]" } ] } }
+  }
+}
+""");
+
+        var set = new CompilationReferenceSet([], fixture.Path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(fixture.Path) };
+        set.AddBuildOutput(runtime, path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+
+        Assert.Empty(set.References());
+    }
 }
