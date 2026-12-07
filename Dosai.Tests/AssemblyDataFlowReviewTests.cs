@@ -299,6 +299,47 @@ public sealed class AssemblyDataFlowReviewTests
         Assert.Contains(("Box`1<int>.Open(string):string", "Box`1.Open(string):string"), SummarySinkPairs(first));
     }
 
+    /// <summary>
+    ///     An Invoke on a delegate this method built must keep the bound receiver: an instance
+    ///     target's <c>this</c> is the display class the delegate was built over, and a captured
+    ///     variable is a member of that class. The captured taint reaches the lambda body's sink
+    ///     through the receiver binding, which the rewrite used to drop along with the delegate
+    ///     object itself.
+    /// </summary>
+    [Fact]
+    public void DataFlows_InvokeOnCapturedDelegate_BindsTheBoundReceiver()
+    {
+        using var fixture = new IlFixture();
+        fixture.Emit("Captured", """
+            using System;
+            using System.Diagnostics;
+            public static class Captured
+            {
+                public static void Run()
+                {
+                    var input = Console.ReadLine();
+                    Func<string> f = () => "x" + Process.Start(input ?? "").ProcessName;
+                    Console.WriteLine(f());
+                }
+            }
+            """, OptimizationLevel.Debug);
+
+        DataFlowResult result;
+        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
+        {
+            result = DataFlowAnalyzer.Analyze(fixture.Output);
+        }
+
+        var receiverMemberSinks = result.Slices
+            .Select(slice => result.Nodes.FirstOrDefault(node => node.Id == slice.SinkId))
+            .Where(node => node is not null && node.Properties.ContainsKey("receiverMember"))
+            .Select(node => (Symbol: node.Symbol ?? string.Empty, Member: node.Properties["receiverMember"]))
+            .Distinct()
+            .Order()
+            .ToList();
+        Assert.Contains(receiverMemberSinks, pair => pair.Symbol.Contains("<Run>b__0", StringComparison.Ordinal) && pair.Member.Contains("input", StringComparison.Ordinal));
+    }
+
     /// <summary>The sink call sites a report reaches through a callee summary: (call symbol, summarized callee).</summary>
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices
