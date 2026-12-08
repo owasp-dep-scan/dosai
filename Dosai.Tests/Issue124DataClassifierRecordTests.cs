@@ -126,4 +126,38 @@ namespace System.Shop { public class Contact { public string Email { get; set; }
 """);
         Assert.Equal(["credential", "financial", "pii"], classifications);
     }
+
+    [Fact]
+    public void FrameworkGenerics_AreWalkedThroughTheirTypeArguments()
+    {
+        // Task<T> and List<T> are framework types whose own members are skipped, but the data
+        // they carry is the type argument: an async action's answer and a collection body keep
+        // their classification.
+        using var fixture = new TempDir();
+        File.WriteAllText(Path.Combine(fixture.Path, "UsersController.cs"), $$"""
+{{Stubs}}
+
+[ApiController]
+[Route("api/users")]
+public class UsersController : ControllerBase
+{
+    [HttpPost]
+    public System.Threading.Tasks.Task<UserDto> Bulk(System.Collections.Generic.List<UserDto> users) => null;
+}
+
+public class UserDto
+{
+    public string Email { get; set; }
+    public string CardNumber { get; set; }
+}
+""");
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var service = Assert.Single(slice.Services!, existing => existing.Id == "svc:aspnetcore-mvc:<global namespace>/Users");
+        foreach (var flow in new[] { "inbound", "outbound" })
+        {
+            var classifications = service.Data!.Where(entry => entry.Flow == flow).Select(entry => entry.Classification).Order(StringComparer.Ordinal).ToList();
+            Assert.Equal(["financial", "pii"], classifications);
+        }
+    }
 }

@@ -152,8 +152,24 @@ public static class DataClassifier
 
     private static void Collect(ITypeSymbol? type, HashSet<string> seen, HashSet<INamedTypeSymbol> visited, List<(string, string?)> results, int depth)
     {
-        if (type is null or ITypeParameterSymbol || depth > 3 || IsFrameworkType(type))
+        if (type is null or ITypeParameterSymbol || depth > 3)
         {
+            return;
+        }
+
+        if (IsFrameworkType(type))
+        {
+            // A framework generic carries the request or response data in its type arguments
+            // (Task<UserDto>, ActionResult<T>, List<T>, Nullable<T>): the walk enters those,
+            // never the framework type's own members.
+            if (type is INamedTypeSymbol { IsGenericType: true } generic)
+            {
+                foreach (var argument in generic.TypeArguments)
+                {
+                    Collect(argument, seen, visited, results, depth);
+                }
+            }
+
             return;
         }
 
