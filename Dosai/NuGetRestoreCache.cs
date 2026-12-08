@@ -38,13 +38,15 @@ public static class NuGetRestoreCache
     private static readonly Dictionary<string, RootResult> ResultsByRoot = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object ResultsLock = new();
 
-    /// <summary>Additional trusted package folder roots for the current execution context (a test hook).</summary>
+    /// <summary>Analyst-named trusted package folder roots for the current execution context (the --trust-package-folder option and tests).</summary>
     private static readonly AsyncLocal<string[]?> TrustedPackageFoldersOverride = new();
 
     /// <summary>
-    ///     Test hook: package folders the caller configures for the current execution context
-    ///     and the threads it starts, the way an operator's environment configures
-    ///     NUGET_PACKAGES. Restores the previous roots on dispose.
+    ///     Package folders the caller configures for the current execution context and the
+    ///     threads it starts, the way an operator's environment configures NUGET_PACKAGES: the
+    ///     <c>--trust-package-folder</c> option writes here (through
+    ///     <see cref="ApplyTrustedPackageFolders" />), and tests model an outside-tree cache
+    ///     with it. Restores the previous roots on dispose.
     /// </summary>
     internal static IDisposable OverrideTrustedPackageFoldersForTesting(params string[] folders)
     {
@@ -547,6 +549,17 @@ public static class NuGetRestoreCache
             // that does not exist (issue #67).
             diagnostics.Add("Found project.assets.json but no package assemblies were resolved; the NuGet packages cache may be missing (run dotnet restore).");
         }
+
+        // An analyst-named folder the checks refused is named once per root: the value was an
+        // explicit decision, so its refusal must reach the report (issue #138).
+        foreach (var refusal in AnalystTrustedPackageFolders().Refusals)
+        {
+            if (reportedRefusals.Add(refusal))
+            {
+                diagnostics.Add(refusal);
+            }
+        }
+
         return new RootResult(referencePaths, new NuGetRestoreSummary(assetsFiles, referencePaths.Count), diagnostics, libraryDirectories);
     }
 
@@ -975,7 +988,7 @@ public static class NuGetRestoreCache
         PackageFolderRefusal.UncPath => $"packageFolders entry '{entry}' in project.assets.json was skipped: UNC network paths are not accepted as package folders.",
         PackageFolderRefusal.NotAbsolute => $"packageFolders entry '{entry}' in project.assets.json was skipped: the path is not absolute.",
         PackageFolderRefusal.UnresolvablePath => $"packageFolders entry '{entry}' in project.assets.json was skipped: the path could not be resolved.",
-        _ => $"packageFolders entry '{entry}' in project.assets.json was skipped: the folder is outside the scanned tree and is not a packages folder this machine configures (NUGET_PACKAGES, NUGET_FALLBACK_PACKAGES, the default global packages folder, or the user-level NuGet.Config).",
+        _ => $"packageFolders entry '{entry}' in project.assets.json was skipped: the folder is outside the scanned tree and is not a packages folder this machine configures (NUGET_PACKAGES, NUGET_FALLBACK_PACKAGES, the default global packages folder, or the user-level NuGet.Config); name it with --trust-package-folder or DOSAI_TRUSTED_PACKAGE_FOLDERS to trust it for this run (issue #138).",
     };
 
     /// <summary>
@@ -1031,11 +1044,13 @@ public static class NuGetRestoreCache
     ///     The package folder roots the analyst's own machine configures: <c>NUGET_PACKAGES</c>,
     ///     the folders of <c>NUGET_FALLBACK_PACKAGES</c>, NuGet's default global packages
     ///     folder, the <c>globalPackagesFolder</c> and <c>fallbackPackageFolders</c> of the
-    ///     user-level NuGet.Config, the Visual Studio shared offline folder on Windows, and the
-    ///     test override. Nothing here is read from the scanned tree: a NuGet.config inside it
-    ///     is tree content and could name any folder, so a tree's own fallback folders count
-    ///     only when they sit under the scan root, which the caller already accepts.
-    ///     Comparison-ready absolute paths; entries that cannot be resolved are dropped.
+    ///     user-level NuGet.Config, the Visual Studio shared offline folder on Windows, and
+    ///     the analyst-named folders of <c>--trust-package-folder</c> and
+    ///     <c>DOSAI_TRUSTED_PACKAGE_FOLDERS</c> (issue #138). Nothing here is read from the
+    ///     scanned tree: a NuGet.config inside it is tree content and could name any folder, so
+    ///     a tree's own fallback folders count only when they sit under the scan root, which
+    ///     the caller already accepts. Comparison-ready absolute paths; entries that cannot be
+    ///     resolved are dropped.
     /// </summary>
     private static IReadOnlyList<string> ConfiguredPackageFolderRoots()
     {
@@ -1067,10 +1082,7 @@ public static class NuGetRestoreCache
             candidates.Add(Path.Combine(programFilesX86, "Microsoft Visual Studio", "Shared", "NuGetPackages"));
         }
 
-        if (TrustedPackageFoldersOverride.Value is { Length: > 0 } overridden)
-        {
-            candidates.AddRange(overridden);
-        }
+        candidates.AddRange(AnalystTrustedPackageFolders().Roots);
 
         var roots = new List<string>();
         foreach (var candidate in candidates)
@@ -1082,6 +1094,68 @@ public static class NuGetRestoreCache
         }
 
         return roots;
+    }
+
+    /// <summary>
+    ///     Applies analyst-named trusted package folders to this execution context: the
+    ///     <c>--trust-package-folder</c> option writes here, over the same storage the tests
+    ///     override. The values are validated the way <see cref="AnalystTrustedPackageFolders" />
+    ///     validates them, and refused values are named in the diagnostics of every root
+    ///     resolved under the scope.
+    /// </summary>
+    internal static IDisposable ApplyTrustedPackageFolders(params string[] folders) => OverrideTrustedPackageFoldersForTesting(folders);
+
+    /// <summary>
+    ///     The analyst-named package folders of this execution context (the
+    ///     <c>--trust-package-folder</c> option and <c>DOSAI_TRUSTED_PACKAGE_FOLDERS</c>,
+    ///     path-list separated), validated one by one: absolute, local, existing (issue #138).
+    ///     A refused value is named in a diagnostic; valid values are comparison-ready roots.
+    /// </summary>
+    private static (List<string> Roots, List<string> Refusals) AnalystTrustedPackageFolders()
+    {
+        var roots = new List<string>();
+        var refusals = new List<string>();
+        var environmentFolders = Environment.GetEnvironmentVariable("DOSAI_TRUSTED_PACKAGE_FOLDERS") is { Length: > 0 } environmentList
+            ? environmentList.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : [];
+        foreach (var value in (TrustedPackageFoldersOverride.Value ?? []).Concat(environmentFolders))
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            if (IsUncShaped(value))
+            {
+                refusals.Add($"trusted package folder '{value}' was refused: network (UNC) and device paths are not accepted.");
+                continue;
+            }
+
+            if (!Path.IsPathFullyQualified(value))
+            {
+                refusals.Add($"trusted package folder '{value}' was refused: the path is not absolute.");
+                continue;
+            }
+
+            if (NormalizeFolder(value) is not { } normalized)
+            {
+                refusals.Add($"trusted package folder '{value}' was refused: the path could not be resolved.");
+                continue;
+            }
+
+            if (!Directory.Exists(normalized))
+            {
+                refusals.Add($"trusted package folder '{value}' was refused: the folder does not exist.");
+                continue;
+            }
+
+            if (!roots.Contains(normalized, StringComparer.Ordinal))
+            {
+                roots.Add(normalized);
+            }
+        }
+
+        return (roots, refusals);
     }
 
     /// <summary>The user-level NuGet.Config NuGet itself reads, or null when there is none.</summary>

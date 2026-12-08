@@ -1,0 +1,3333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-methods-5.1.0.schema.json",
+  "title": "Dosai methods report",
+  "description": "The report of the methods command: the tree\u0027s methods, calls, endpoints, reachability facts and derived review sections.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "Metadata": {
+      "title": "Report metadata",
+      "description": "The report\u0027s identity: schema and analyzer versions, when it was written, for which input, and which target frameworks governed conditional compilation.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "SchemaVersion": {
+          "type": "string",
+          "pattern": "^5\\.",
+          "description": "The schema major is 5; a report of another major version is not valid against this file."
+        },
+        "AnalyzerVersion": {
+          "type": "string"
+        },
+        "GeneratedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "InputPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "AnalyzerBuild": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "InputFullPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "Tool": {
+          "type": "string"
+        },
+        "TargetFrameworks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "GuardTargetFramework": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ProjectGuardTargetFrameworks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "title": "Per-project guard target",
+            "description": "One project\u0027s detected target frameworks and the single one its files\u0027 conditional-compilation guards resolved against.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Project": {
+                "type": "string"
+              },
+              "TargetFrameworks": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "GuardTargetFramework": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Project",
+              "GuardTargetFramework"
+            ]
+          }
+        },
+        "OmittedSections": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "Dependencies": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Dependency",
+        "description": "A namespace or assembly the tree uses, with the package purl when one is known.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "NamespaceMembers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "Methods": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Method",
+        "description": "One method or constructor of the tree, with its signature, parameters and attributes.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Attributes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ReturnType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "Parameters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "title": "Parameter",
+              "description": "One parameter of a method.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "TypeFullName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "IsGenericParameter": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "CustomAttributes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "title": "Custom attribute",
+              "description": "One attribute applied to a member, with its constructor and named arguments.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "FullName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ConstructorArguments": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "title": "Attribute constructor argument",
+                    "description": "One constructor argument of an attribute in the structured form of schema 5.1.0: a scalar carries its value, an array sets IsArray and lists Elements, a null constant sets IsNull.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "Type": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "IsArray": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "IsNull": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "Value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "Elements": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "items": {
+                          "$ref": "#/properties/Methods/items/properties/CustomAttributes/items/properties/ConstructorArguments/items"
+                        }
+                      }
+                    }
+                  }
+                },
+                "NamedArguments": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "title": "Attribute named argument",
+                    "description": "One named argument of an attribute; Value is null when the argument is null.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "Name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "Value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "BaseType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ImplementedInterfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MetadataToken": {
+            "type": "integer"
+          },
+          "SourceSignature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AssemblySignature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Identity": {
+            "title": "Method identity",
+            "description": "The stable identity of a method across passes and projects.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourceSignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblySignature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "AssemblyName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ModuleName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ClassName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MethodName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "MetadataToken": {
+                "type": "integer"
+              },
+              "Purl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Evidence": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "Unknown",
+                    "SourceRoslynDirect",
+                    "SourceRoslynSummary",
+                    "SourceRoslynVirtualCandidate",
+                    "SourceRoslynDelegateTarget",
+                    "SourceUnresolved",
+                    "AssemblyReflection",
+                    "AssemblyIlDirect",
+                    "AssemblyIlSummary",
+                    "AssemblyIlVirtualCandidate",
+                    "AssemblyIlDelegateTarget",
+                    "AssemblyIlGeneratedState",
+                    "ExternalSummary",
+                    "FrameworkModel",
+                    "ReflectionHeuristic",
+                    "LanguageFrontend",
+                    "SourceCandidate"
+                  ]
+                }
+              }
+            }
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "title": "Analysis evidence",
+              "description": "How one fact was derived: the kind of analysis, where in the tree, and with what confidence.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Kind": {
+                  "enum": [
+                    "Unknown",
+                    "SourceRoslynDirect",
+                    "SourceRoslynSummary",
+                    "SourceRoslynVirtualCandidate",
+                    "SourceRoslynDelegateTarget",
+                    "SourceUnresolved",
+                    "AssemblyReflection",
+                    "AssemblyIlDirect",
+                    "AssemblyIlSummary",
+                    "AssemblyIlVirtualCandidate",
+                    "AssemblyIlDelegateTarget",
+                    "AssemblyIlGeneratedState",
+                    "ExternalSummary",
+                    "FrameworkModel",
+                    "ReflectionHeuristic",
+                    "LanguageFrontend",
+                    "SourceCandidate"
+                  ]
+                },
+                "Source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Confidence": {
+                  "type": "string"
+                },
+                "FileName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "LineNumber": {
+                  "type": "integer"
+                },
+                "ColumnNumber": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "IsGenericMethod": {
+            "type": "boolean"
+          },
+          "GenericParameters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "IsGenericMethodDefinition": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "MethodCalls": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Call site",
+        "description": "One call site: caller, callee, the call\u0027s kind and the evidence it was found by.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "CalledMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "Arguments": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "ArgumentExpressions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "CallType": {
+            "enum": [
+              "Unknown",
+              "MethodCall",
+              "PropertyGet",
+              "PropertySet",
+              "EventSubscribe",
+              "EventUnsubscribe",
+              "DelegateInvoke",
+              "IndexerGet",
+              "IndexerSet",
+              "ConstructorCall"
+            ]
+          },
+          "SourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "TargetId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "CallerMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "CallerNamespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "CallerClass": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "IsInternal": {
+            "type": "boolean"
+          },
+          "EvidenceKind": {
+            "enum": [
+              "Unknown",
+              "SourceRoslynDirect",
+              "SourceRoslynSummary",
+              "SourceRoslynVirtualCandidate",
+              "SourceRoslynDelegateTarget",
+              "SourceUnresolved",
+              "AssemblyReflection",
+              "AssemblyIlDirect",
+              "AssemblyIlSummary",
+              "AssemblyIlVirtualCandidate",
+              "AssemblyIlDelegateTarget",
+              "AssemblyIlGeneratedState",
+              "ExternalSummary",
+              "FrameworkModel",
+              "ReflectionHeuristic",
+              "LanguageFrontend",
+              "SourceCandidate"
+            ]
+          },
+          "DispatchConfidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/Evidence/items"
+            }
+          }
+        }
+      }
+    },
+    "AssemblyInformation": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Assembly information",
+        "description": "One inspected assembly\u0027s identity, target framework and references.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "Properties": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Property",
+        "description": "One property of the tree with its type and attributes.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Attributes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "CustomAttributes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/CustomAttributes/items"
+            }
+          },
+          "HasGetter": {
+            "type": "boolean"
+          },
+          "HasSetter": {
+            "type": "boolean"
+          },
+          "Implements": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "BaseType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ImplementedInterfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MetadataToken": {
+            "type": "integer"
+          },
+          "TypeFullName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "Fields": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Field",
+        "description": "One field of the tree with its type and attributes.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Attributes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "CustomAttributes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/CustomAttributes/items"
+            }
+          },
+          "BaseType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ImplementedInterfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MetadataToken": {
+            "type": "integer"
+          },
+          "TypeFullName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "Events": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Event",
+        "description": "One event of the tree with its handler type and attributes.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Attributes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "CustomAttributes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/CustomAttributes/items"
+            }
+          },
+          "BaseType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ImplementedInterfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MetadataToken": {
+            "type": "integer"
+          },
+          "TypeFullName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "Constructors": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Constructor",
+        "description": "One constructor of the tree with its parameters and attributes.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Assembly": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Attributes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ReturnType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "Parameters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/Parameters/items"
+            }
+          },
+          "CustomAttributes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/properties/Methods/items/properties/CustomAttributes/items"
+            }
+          },
+          "IsStatic": {
+            "type": "boolean"
+          },
+          "BaseType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ImplementedInterfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MetadataToken": {
+            "type": "integer"
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "IsGenericMethod": {
+            "type": "boolean"
+          },
+          "GenericParameters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "CallGraph": {
+      "title": "Call graph",
+      "description": "The merged source and assembly call graph: every method node and every call edge.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "Edges": {
+          "type": "array",
+          "items": {
+            "title": "Call-graph edge",
+            "description": "One call edge: source and target method ids, the call type, and the evidence kind that produced it.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourceId": {
+                "type": "string"
+              },
+              "TargetId": {
+                "type": "string"
+              },
+              "CallLocation": {
+                "title": "Call location",
+                "description": "Where a call site sits: file, line, column and the member\u0027s own location.",
+                "type": "object",
+                "properties": {
+                  "FileName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "LineNumber": {
+                    "type": "integer"
+                  },
+                  "ColumnNumber": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "Path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "IsInternal": {
+                "type": "boolean"
+              },
+              "CalledMethodName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourceName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "TargetName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "SourcePurl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "TargetPurl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Arguments": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "ArgumentExpressions": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "CallType": {
+                "enum": [
+                  "Unknown",
+                  "MethodCall",
+                  "PropertyGet",
+                  "PropertySet",
+                  "EventSubscribe",
+                  "EventUnsubscribe",
+                  "DelegateInvoke",
+                  "IndexerGet",
+                  "IndexerSet",
+                  "ConstructorCall"
+                ]
+              },
+              "EvidenceKind": {
+                "enum": [
+                  "Unknown",
+                  "SourceRoslynDirect",
+                  "SourceRoslynSummary",
+                  "SourceRoslynVirtualCandidate",
+                  "SourceRoslynDelegateTarget",
+                  "SourceUnresolved",
+                  "AssemblyReflection",
+                  "AssemblyIlDirect",
+                  "AssemblyIlSummary",
+                  "AssemblyIlVirtualCandidate",
+                  "AssemblyIlDelegateTarget",
+                  "AssemblyIlGeneratedState",
+                  "ExternalSummary",
+                  "FrameworkModel",
+                  "ReflectionHeuristic",
+                  "LanguageFrontend",
+                  "SourceCandidate"
+                ]
+              },
+              "Evidence": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/properties/Methods/items/properties/Evidence/items"
+                }
+              },
+              "CallSiteCount": {
+                "type": "integer"
+              },
+              "DispatchConfidence": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "SourceId",
+              "TargetId",
+              "CallLocation"
+            ]
+          }
+        },
+        "Nodes": {
+          "type": "array",
+          "items": {
+            "title": "Call-graph node",
+            "description": "One method in the call graph, with its signature, location and package purl.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Id": {
+                "type": "string"
+              },
+              "Name": {
+                "type": "string"
+              },
+              "Label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ClassName": {
+                "type": "string"
+              },
+              "Namespace": {
+                "type": "string"
+              },
+              "Assembly": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Module": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Purl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "FileName": {
+                "type": "string"
+              },
+              "Kind": {
+                "type": "string"
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              },
+              "IsExternal": {
+                "type": "boolean"
+              },
+              "GenericInstantiation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Identity": {
+                "title": "Method identity",
+                "description": "The stable identity of a method across passes and projects.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "Id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "SourceSignature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "AssemblySignature": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "Symbol": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "AssemblyName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "ModuleName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "Namespace": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "ClassName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "MethodName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "MetadataToken": {
+                    "type": "integer"
+                  },
+                  "Purl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "Evidence": {
+                    "$ref": "#/properties/Methods/items/properties/Identity/properties/Evidence"
+                  }
+                }
+              },
+              "Evidence": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/properties/Methods/items/properties/Evidence/items"
+                }
+              }
+            },
+            "required": [
+              "Id",
+              "Name",
+              "ClassName",
+              "Namespace",
+              "FileName"
+            ]
+          }
+        }
+      }
+    },
+    "ApiEndpoints": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "API endpoint",
+        "description": "One HTTP endpoint the tree serves: path, verb, route template, authorization and the framework that mapped it.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FilePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "DeclaringType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MethodName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "HttpMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "EndpointKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AuthorizationRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "AuthorizationPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Roles": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AllowAnonymous": {
+            "type": "boolean"
+          },
+          "AuthenticationSchemes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredClaims": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredScopes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "CorsPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AntiForgeryRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "RawUrls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RouteParameters": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Name": {
+                  "type": "string"
+                },
+                "Constraints": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "Optional": {
+                  "type": "boolean"
+                },
+                "DefaultValue": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "CatchAll": {
+                  "type": "boolean"
+                },
+                "BindingSource": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ClrType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "ServiceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "OperationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Framework": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ContentTypes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "ApiVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "RoutingKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Evidence": {
+            "title": "Analysis evidence",
+            "description": "How one fact was derived: the kind of analysis, where in the tree, and with what confidence.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "Kind": {
+                "enum": [
+                  "Unknown",
+                  "SourceRoslynDirect",
+                  "SourceRoslynSummary",
+                  "SourceRoslynVirtualCandidate",
+                  "SourceRoslynDelegateTarget",
+                  "SourceUnresolved",
+                  "AssemblyReflection",
+                  "AssemblyIlDirect",
+                  "AssemblyIlSummary",
+                  "AssemblyIlVirtualCandidate",
+                  "AssemblyIlDelegateTarget",
+                  "AssemblyIlGeneratedState",
+                  "ExternalSummary",
+                  "FrameworkModel",
+                  "ReflectionHeuristic",
+                  "LanguageFrontend",
+                  "SourceCandidate"
+                ]
+              },
+              "Source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Confidence": {
+                "type": "string"
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "EntryPoints": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Entry point",
+        "description": "One attacker-reachable entry point: an HTTP route, an RPC handler, a queue consumer, a CLI main, with its MethodId into the call graph.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "MethodId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MethodName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          },
+          "HttpMethod": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AuthorizationRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "AuthorizationPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Roles": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AllowAnonymous": {
+            "type": "boolean"
+          },
+          "AuthenticationSchemes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredClaims": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "RequiredScopes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "CorsPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AntiForgeryRequired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "RawUrls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "InputNames": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "Kind"
+        ]
+      }
+    },
+    "Reachability": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Node reachability",
+        "description": "Which entry points reach one call-graph node, how deep it sits and its cycle membership. ReachableEntryPoints is bounded to 16; Reachable is exact.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "NodeId": {
+            "type": "string"
+          },
+          "ReachableEntryPoints": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "ReachableNodeBucket": {
+            "type": "integer"
+          },
+          "DepthFromEntryPoint": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "FanIn": {
+            "type": "integer"
+          },
+          "FanOut": {
+            "type": "integer"
+          },
+          "Reachable": {
+            "type": "boolean"
+          },
+          "KeepAlive": {
+            "type": "boolean"
+          },
+          "KeepAliveReasons": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SccId": {
+            "type": "integer"
+          },
+          "InRecursiveCycle": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "NodeId"
+        ]
+      }
+    },
+    "RecursionClusters": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Recursion cluster",
+        "description": "A strongly-connected component with more than one member, or a self-recursive method.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Size": {
+            "type": "integer"
+          },
+          "MemberIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id"
+        ]
+      }
+    },
+    "DeadCode": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Dead code",
+        "description": "A method no entry point reaches and no reflection or DI evidence keeps alive.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "NodeId": {
+            "type": "string"
+          },
+          "Name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ColumnNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "NodeId"
+        ]
+      }
+    },
+    "SecurityFindings": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Security finding",
+        "description": "One rule-based security finding of the framework analyzers, with severity and evidence.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Title": {
+            "type": "string"
+          },
+          "Severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "Cwe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "EndpointId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "Evidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Remediation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "Id",
+          "Kind",
+          "Title"
+        ]
+      }
+    },
+    "PackageReachability": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Package reachability",
+        "description": "What one package purl is reachable from: the nodes, edges and slices that carry it, the entry points that reach it, and the locations that evidence it.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Purl": {
+            "type": "string"
+          },
+          "Reachable": {
+            "type": "boolean"
+          },
+          "ReachabilityKind": {
+            "type": "string"
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "ConfidenceReasons": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EvidenceKinds": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "Unknown",
+                "SourceRoslynDirect",
+                "SourceRoslynSummary",
+                "SourceRoslynVirtualCandidate",
+                "SourceRoslynDelegateTarget",
+                "SourceUnresolved",
+                "AssemblyReflection",
+                "AssemblyIlDirect",
+                "AssemblyIlSummary",
+                "AssemblyIlVirtualCandidate",
+                "AssemblyIlDelegateTarget",
+                "AssemblyIlGeneratedState",
+                "ExternalSummary",
+                "FrameworkModel",
+                "ReflectionHeuristic",
+                "LanguageFrontend",
+                "SourceCandidate"
+              ]
+            }
+          },
+          "NodeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EdgeIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SliceIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EntryPointIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Categories": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "SourceLocations": {
+            "type": "array",
+            "items": {
+              "title": "Reachability location",
+              "description": "A file and line one reachability fact came from.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "FileName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "LineNumber": {
+                  "type": "integer"
+                },
+                "ColumnNumber": {
+                  "type": "integer"
+                },
+                "Kind": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "Purl"
+        ]
+      }
+    },
+    "SourceAssemblyMapping": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Source-assembly mapping",
+        "description": "Which assembly a source file\u0027s members lowered into, for joining the two passes\u0027 rows.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "SourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourcePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceLineNumber": {
+            "type": "integer"
+          },
+          "SourceColumnNumber": {
+            "type": "integer"
+          },
+          "SourceSignature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "SourceMetadataToken": {
+            "type": "integer"
+          },
+          "AssemblyMetadataToken": {
+            "type": "integer"
+          },
+          "AssemblyName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ModuleName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AssemblyId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "AssemblySignature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MemberType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "MemberName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ClassName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "IsMapped": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "Services": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Service",
+        "description": "One service of the tree (an HTTP service, a hub, a job host) with its operations and trust zone.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ServiceKind": {
+            "type": "string"
+          },
+          "Direction": {
+            "type": "string"
+          },
+          "Framework": {
+            "type": "string"
+          },
+          "FrameworkVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Operations": {
+            "type": "array",
+            "items": {
+              "title": "Service operation",
+              "description": "One operation of a service: verb, path, route template, authentication and the method that implements it.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Id": {
+                  "type": "string"
+                },
+                "Name": {
+                  "type": "string"
+                },
+                "HttpMethod": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "RouteTemplate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "RouteParameters": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/properties/ApiEndpoints/items/properties/RouteParameters/items"
+                  }
+                },
+                "StreamingMode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "RequestType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ResponseType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ContentTypes": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "MethodId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Authenticated": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "Deprecated": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Confidence": {
+                  "type": "string"
+                },
+                "Location": {
+                  "type": "object",
+                  "properties": {
+                    "Path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "FileName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "LineNumber": {
+                      "type": "integer"
+                    },
+                    "ColumnNumber": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "Properties": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "Endpoints": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Authenticated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "AuthenticationSchemes": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AuthorizationPolicies": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Roles": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "AllowAnonymous": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "TrustZone": {
+            "type": "string",
+            "enum": [
+              "public",
+              "authenticated",
+              "internal",
+              "external",
+              "unknown"
+            ]
+          },
+          "CrossesTrustBoundary": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "Data": {
+            "type": "array",
+            "items": {
+              "title": "Service data classification",
+              "description": "One classification of the data a service takes in or returns, with the member that triggered it.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "Flow": {
+                  "type": "string"
+                },
+                "Classification": {
+                  "type": "string"
+                },
+                "Name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "Source": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "Destination": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "Confidence": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Evidence": {
+            "title": "Analysis evidence",
+            "description": "How one fact was derived: the kind of analysis, where in the tree, and with what confidence.",
+            "type": "object",
+            "properties": {
+              "Kind": {
+                "enum": [
+                  "Unknown",
+                  "SourceRoslynDirect",
+                  "SourceRoslynSummary",
+                  "SourceRoslynVirtualCandidate",
+                  "SourceRoslynDelegateTarget",
+                  "SourceUnresolved",
+                  "AssemblyReflection",
+                  "AssemblyIlDirect",
+                  "AssemblyIlSummary",
+                  "AssemblyIlVirtualCandidate",
+                  "AssemblyIlDelegateTarget",
+                  "AssemblyIlGeneratedState",
+                  "ExternalSummary",
+                  "FrameworkModel",
+                  "ReflectionHeuristic",
+                  "LanguageFrontend",
+                  "SourceCandidate"
+                ]
+              },
+              "Source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Confidence": {
+                "type": "string"
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              }
+            }
+          },
+          "Location": {
+            "type": "object",
+            "properties": {
+              "Path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              }
+            }
+          },
+          "Tags": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "EntryPointIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "MethodIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "AiComponents": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "AI component",
+        "description": "One AI model or agent integration the tree uses.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ArchitectureFamily": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ModelArchitecture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "InputFormats": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "OutputFormats": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Deployment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "FilePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ToolSchema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "PromptText": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ServiceIds": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "Confidence": {
+            "type": "string"
+          },
+          "Evidence": {
+            "title": "Analysis evidence",
+            "description": "How one fact was derived: the kind of analysis, where in the tree, and with what confidence.",
+            "type": "object",
+            "properties": {
+              "Kind": {
+                "enum": [
+                  "Unknown",
+                  "SourceRoslynDirect",
+                  "SourceRoslynSummary",
+                  "SourceRoslynVirtualCandidate",
+                  "SourceRoslynDelegateTarget",
+                  "SourceUnresolved",
+                  "AssemblyReflection",
+                  "AssemblyIlDirect",
+                  "AssemblyIlSummary",
+                  "AssemblyIlVirtualCandidate",
+                  "AssemblyIlDelegateTarget",
+                  "AssemblyIlGeneratedState",
+                  "ExternalSummary",
+                  "FrameworkModel",
+                  "ReflectionHeuristic",
+                  "LanguageFrontend",
+                  "SourceCandidate"
+                ]
+              },
+              "Source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "Confidence": {
+                "type": "string"
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              }
+            }
+          },
+          "Location": {
+            "type": "object",
+            "properties": {
+              "Path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "FileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "LineNumber": {
+                "type": "integer"
+              },
+              "ColumnNumber": {
+                "type": "integer"
+              }
+            }
+          },
+          "Properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "Frameworks": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "title": "Detected framework",
+        "description": "One framework detected in the tree, with version and evidence.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "Id": {
+            "type": "string"
+          },
+          "DisplayName": {
+            "type": "string"
+          },
+          "Version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "Purl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "DetectionKind": {
+            "type": "string"
+          },
+          "Confidence": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Id",
+          "DetectionKind"
+        ]
+      }
+    },
+    "Diagnostics": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  }
+}

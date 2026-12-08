@@ -117,6 +117,13 @@ public class CommandLine
             Arity = ArgumentArity.ExactlyOne
         };
 
+        var trustPackageFolderOption = new Option<string[]>("--trust-package-folder")
+        {
+            Description = "An extra package folder to trust for reading restored package assemblies (repeatable), for caches another account or environment restored: absolute, local, never a UNC path, and it must exist. The same decision can be made for hosts such as the MCP server with DOSAI_TRUSTED_PACKAGE_FOLDERS (path-list separated). An explicit trust decision by the analyst; see docs/THREAT_MODEL.md.",
+            Arity = ArgumentArity.OneOrMore,
+            AllowMultipleArgumentsPerToken = true
+        };
+
         var cryptoGraphOutputFileOption = new Option<string?>("--graph-out")
         {
             Description = "Crypto data-flow graph sidecar output file. Only valid with a single --graph-format value; otherwise sidecars default to --o plus -dataflows and the format extension.",
@@ -238,6 +245,7 @@ public class CommandLine
             mcpAllowlistOption,
             restoreOption,
             buildOption,
+            trustPackageFolderOption,
             debugOption
         };
 
@@ -256,6 +264,7 @@ public class CommandLine
             suppressionsFileOption,
             restoreOption,
             buildOption,
+            trustPackageFolderOption,
             debugOption
         };
 
@@ -273,6 +282,7 @@ public class CommandLine
             cryptoGraphOutputFileOption,
             restoreOption,
             buildOption,
+            trustPackageFolderOption,
             debugOption
         };
 
@@ -287,6 +297,7 @@ public class CommandLine
             suppressionsFileOption,
             restoreOption,
             buildOption,
+            trustPackageFolderOption,
             debugOption
         };
 
@@ -335,6 +346,35 @@ public class CommandLine
         rootCommand.Subcommands.Add(queryCommand);
         rootCommand.Subcommands.Add(mcpCommand);
 
+        // Not in the command map of docs/commands.md: this regenerates the checked-in schemas
+        // of schema/ (issue #135) and is a maintainer tool, not an analysis command.
+        var schemaReportOption = new Option<string>("--report")
+        {
+            Description = "Which report's schema to generate: methods or dataflows",
+            Arity = ArgumentArity.ExactlyOne,
+            DefaultValueFactory = _ => "methods"
+        };
+        var schemaCommand = new Command("schema", "Regenerate the JSON Schema of the methods or dataflows report (maintainer tool; the files are checked in under schema/)")
+        {
+            outputFileOption,
+            schemaReportOption
+        };
+        schemaCommand.SetAction(parseResult =>
+        {
+            var outputFile = parseResult.GetValue(outputFileOption) ?? "dosai.schema.json";
+            var report = parseResult.GetValue(schemaReportOption);
+            if (report is not ("methods" or "dataflows"))
+            {
+                Console.Error.WriteLine($"Unknown report: {report}. Supported reports: methods, dataflows.");
+                return 1;
+            }
+
+            File.WriteAllText(outputFile, ReportSchema.GenerateText(report));
+            Console.Error.WriteLine($"Wrote {outputFile} ({new FileInfo(outputFile).Length} bytes).");
+            return 0;
+        });
+        rootCommand.Subcommands.Add(schemaCommand);
+
         methodsCommand.SetAction(parseResult =>
             Guard("methods", () => parseResult.GetValue(outputFileOption), () =>
             {
@@ -348,6 +388,7 @@ public class CommandLine
                 var maxConventionalRoutes = parseResult.GetValue(maxConventionalRoutesOption);
                 var includePromptText = parseResult.GetValue(includePromptTextOption);
                 var mcpAllowlist = parseResult.GetValue(mcpAllowlistOption);
+                using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
                 var sections = MethodsSections.Parse(parseResult.GetValue(sectionsOption));
                 var buildPreparation = ParseBuildPreparation(parseResult.GetValue(restoreOption), parseResult.GetValue(buildOption));
                 LogScanInput(path!, excludePatterns, outputFile!);
@@ -398,6 +439,7 @@ public class CommandLine
             var excludePatterns = parseResult.GetValue(excludeOption);
             using var exclusions = PathExclusions.Apply(path!, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
+            using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
             var outputFile = parseResult.GetValue(outputFileOption);
             var patternsFile = parseResult.GetValue(patternsFileOption);
             var patternPacks = parseResult.GetValue(patternPacksOption);
@@ -448,6 +490,7 @@ public class CommandLine
             var excludePatterns = parseResult.GetValue(excludeOption);
             using var exclusions = PathExclusions.Apply(path, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
+            using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
             var outputFile = parseResult.GetValue(outputFileOption)!;
             var format = parseResult.GetValue(cryptoFormatOption);
             var dataFlowDetailOption = parseResult.GetValue(cryptoDataFlowsOption);
@@ -496,6 +539,7 @@ public class CommandLine
             var excludePatterns = parseResult.GetValue(excludeOption);
             using var exclusions = PathExclusions.Apply(path, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
+            using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
             var outputFile = parseResult.GetValue(outputFileOption)!;
             var patternsFile = parseResult.GetValue(patternsFileOption);
             var patternPacks = parseResult.GetValue(patternPacksOption);
@@ -658,7 +702,14 @@ public class CommandLine
         }
     }
 
-    /// <summary>Build wins when both flags are given (build implies restore).</summary>
+    /// <summary>
+    ///     Applies the analyst's --trust-package-folder values for the command's run; refused
+    ///     values (relative, UNC, missing) are named in the report's Diagnostics by the restore
+    ///     reader's own validation (issue #138).
+    /// </summary>
+    private static IDisposable? ApplyTrustedPackageFolders(string[]? folders) =>
+        folders is { Length: > 0 } ? NuGetRestoreCache.ApplyTrustedPackageFolders(folders) : null;
+
     private static IDisposable ApplyDependencyFlows(string? value)
     {
         if (value is null)

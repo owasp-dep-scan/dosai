@@ -157,8 +157,32 @@ public static class DataClassifier
             return;
         }
 
+        if (IsFrameworkType(type))
+        {
+            // A framework generic carries the request or response data in its type arguments
+            // (Task<UserDto>, ActionResult<T>, List<T>, Nullable<T>): the walk enters those,
+            // never the framework type's own members.
+            if (type is INamedTypeSymbol { IsGenericType: true } generic)
+            {
+                foreach (var argument in generic.TypeArguments)
+                {
+                    Collect(argument, seen, visited, results, depth);
+                }
+            }
+
+            return;
+        }
+
         foreach (var member in type.GetMembers())
         {
+            // Compiler-generated members (a record's EqualityContract) are not request data
+            // (issue #124): their names and types say what the compiler made, not what the
+            // request carries.
+            if (member.IsImplicitlyDeclared)
+            {
+                continue;
+            }
+
             string? name = null;
             string? memberType = null;
             switch (member)
@@ -256,4 +280,25 @@ public static class DataClassifier
     /// <summary>System.Text.Json closed-type polymorphism and union serialization markers, matched by name so analyzing older targets stays safe.</summary>
     private static bool HasJsonSerializationAttribute(INamedTypeSymbol type) =>
         type.GetAttributes().Any(attribute => attribute.AttributeClass?.Name is "JsonPolymorphicAttribute" or "JsonUnionAttribute");
+
+    /// <summary>
+    ///     A framework type: one read from metadata whose namespace is <c>System</c> or under it
+    ///     (System.Type, System.Reflection.*). Its members are runtime surface, never request
+    ///     data, so the walk does not enter it (issue #124: a record's EqualityContract is a
+    ///     System.Type, and Type.FullName matched the fullname pii keyword). A type declared in
+    ///     the analyzed source is always walked, whatever its namespace: application code lives
+    ///     under <c>Microsoft.*</c> namespaces too (eShopOnWeb's
+    ///     <c>Microsoft.eShopWeb.PublicApi.AuthenticateRequest</c>).
+    /// </summary>
+    private static bool IsFrameworkType(ITypeSymbol type)
+    {
+        if (type.Locations.Any(static location => location.IsInSource))
+        {
+            return false;
+        }
+
+        var namespaceName = type.ContainingNamespace?.ToDisplayString();
+        return namespaceName is "System" ||
+               namespaceName is not null && namespaceName.StartsWith("System.", StringComparison.Ordinal);
+    }
 }

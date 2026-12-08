@@ -529,15 +529,23 @@ public sealed class MinimalApiProvider : IFrameworkProvider
                     var name = argument.Expression is IdentifierNameSyntax identifier ? identifier.Identifier.Text : ((MemberAccessExpressionSyntax)argument.Expression).Name.Identifier.Text;
                     var method = symbolInfo.Symbol as IMethodSymbol ??
                                  symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().Where(candidate => candidate.Name == name).GroupBy(candidate => candidate.ToDisplayString()).Select(group => group.First()).FirstOrDefault();
-                    if (method is null || method.MethodKind != MethodKind.Ordinary)
+                    // A handler is a method or a local function: a local function handed to
+                    // Map* is a handler of its own (`MapPost("/x", Import)`), and its entry
+                    // point must carry its MethodId or the flow lands on the file's first
+                    // entry point (issue #140).
+                    if (method is null || method.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction))
                     {
                         continue;
                     }
 
                     var attributes = method.DeclaringSyntaxReferences
                         .Select(reference => reference.GetSyntax())
-                        .OfType<MethodDeclarationSyntax>()
-                        .SelectMany(declaration => ProviderHelpers.AttributesOf(declaration.AttributeLists))
+                        .SelectMany(declaration => declaration switch
+                        {
+                            MethodDeclarationSyntax methodDeclaration => ProviderHelpers.AttributesOf(methodDeclaration.AttributeLists),
+                            LocalFunctionStatementSyntax localFunction => ProviderHelpers.AttributesOf(localFunction.AttributeLists),
+                            _ => []
+                        })
                         .ToList();
                     return (method, attributes);
                 }

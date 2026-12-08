@@ -136,6 +136,31 @@ Mitigations when the flags are used:
   no target code: it only locates already-restored assemblies in the NuGet packages cache and
   opens them read-only, unpinned, with delete-sharing.
 
+## Analyst-named trusted package folders (--trust-package-folder / DOSAI_TRUSTED_PACKAGE_FOLDERS)
+
+By default a `packageFolders` entry from the tree is followed only when it sits under the scan
+root or matches a packages folder the analyst's machine configures through NuGet itself, so a
+hostile tree cannot point the resolver at arbitrary machine locations. The repeatable
+`--trust-package-folder <dir>` option (accepted by `methods`, `dataflows`, `crypto` and
+`agent-context`) and the `DOSAI_TRUSTED_PACKAGE_FOLDERS` environment variable (path-list
+separated, read the same way for hosts such as the MCP server) widen that set for one run:
+a cache restored by another account or environment, for example a CI service running as
+`SYSTEM` on Windows, a cache mounted read-only from a build container, or a shared offline
+folder.
+
+This is an explicit trust decision by the analyst and it re-opens the dependency load
+confusion the default rule closes: a folder named this way is treated like the analyst's own
+`NUGET_PACKAGES`, so anything planted there becomes a metadata reference for the scan. The
+mechanics stay the same as for configured folders: the value must be an absolute local path,
+never a network (UNC) or device path, and it is compared with the `packageFolders` entry by
+full path, so it must name the folder the way the assets file does (a symbolic link such as
+`/tmp` for `/private/tmp` does not match). A folder that fails the checks (relative, UNC,
+or not existing) is refused with a `Diagnostics` entry naming the value; the skip diagnostic
+for an untrusted `packageFolders` entry names the option so the analyst can find it. Changing
+NuGet's own configuration instead (`NUGET_FALLBACK_PACKAGES`, the user-level `NuGet.Config`)
+keeps working without this option and affects what NuGet itself does on later restores, which
+the option deliberately does not.
+
 ## Security objectives
 
 - Do not execute analyzed code.

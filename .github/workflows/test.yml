@@ -80,6 +80,10 @@ jobs:
         assert all(edge['SourceId'] in node_ids and edge['TargetId'] in node_ids for edge in callgraph['Edges'])
         ET.parse('/tmp/dosai-callgraph.graphml')
         PY
+    - name: Validate the methods smoke output against the report schema
+      env:
+        DOSAI_SCHEMA_VALIDATE_METHODS: /tmp/dosai-methods.json
+      run: dotnet test ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
 
   smoke-dataflows:
     runs-on: ubuntu-latest
@@ -123,6 +127,10 @@ jobs:
         assert open('/tmp/dosai-report.md').read().startswith('# Dosai Analysis Report')
         ET.parse('/tmp/dosai-dataflows.gexf')
         PY
+    - name: Validate the dataflows smoke output against the report schema
+      env:
+        DOSAI_SCHEMA_VALIDATE_DATAFLOWS: /tmp/dosai-dataflows.json
+      run: dotnet test ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
     - name: Assembly-only dataflow smoke
       run: |
         set -euo pipefail
@@ -447,6 +455,8 @@ jobs:
           Dosai/dosai-linux-arm64-full/Dosai-linux-arm64-full
           Dosai/dosai-linux-musl-x64-full/Dosai-linux-musl-x64-full
           Dosai/dosai-linux-musl-arm64-full/Dosai-linux-musl-arm64-full
+          schema/dosai-methods-5.1.0.schema.json
+          schema/dosai-dataflows-5.1.0.schema.json
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

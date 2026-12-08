@@ -411,6 +411,47 @@ public static class TransparencyBuilder
         }
     }
 
+    /// <summary>
+    ///     Records on each package reachability fact of a <c>methods</c> report the entry points
+    ///     its call-graph nodes are reachable from. The facts are built before the reachability
+    ///     walk, so the ids join here (issue #140). <see cref="NodeReachability.ReachableEntryPoints" />
+    ///     is a bounded set (at most 16 entry points per node), so a package shared by many
+    ///     routes can list fewer entry points than reach it; <see cref="NodeReachability.Reachable" />
+    ///     stays the exact flag.
+    /// </summary>
+    public static void FillPackageReachabilityEntryPoints(List<PackageReachability> reachability, CallGraph callGraph, IReadOnlyList<NodeReachability> facts)
+    {
+        if (reachability.Count == 0 || facts.Count == 0)
+        {
+            return;
+        }
+
+        var packageByPurl = reachability.ToDictionaryFirstWins(entry => entry.Purl, StringComparer.Ordinal);
+        var nodesById = callGraph.Nodes.ToDictionaryFirstWins(node => node.Id, StringComparer.Ordinal);
+        // Membership sets beside each list, per the accumulator rule: a purl whose nodes sit
+        // under hundreds of entry points must not pay a list scan per id.
+        var knownEntryPointIdsByPurl = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var fact in facts)
+        {
+            if (fact.ReachableEntryPoints.Count == 0 ||
+                !nodesById.TryGetValue(fact.NodeId, out var node) ||
+                string.IsNullOrWhiteSpace(node.Purl) ||
+                !packageByPurl.TryGetValue(node.Purl, out var package))
+            {
+                continue;
+            }
+
+            var known = knownEntryPointIdsByPurl.TryGetValue(node.Purl, out var ids) ? ids : knownEntryPointIdsByPurl[node.Purl] = new HashSet<string>(package.EntryPointIds, StringComparer.Ordinal);
+            foreach (var entryPointId in fact.ReachableEntryPoints)
+            {
+                if (known.Add(entryPointId))
+                {
+                    package.EntryPointIds.Add(entryPointId);
+                }
+            }
+        }
+    }
+
     public static List<PackageReachability> BuildPackageReachability(DataFlowResult result)
     {
         var byPurl = new Dictionary<string, PackageReachabilityAccumulator>(StringComparer.Ordinal);
@@ -1021,6 +1062,7 @@ public static class TransparencyBuilder
         }
 
         var nodesById = result.Nodes.ToDictionaryFirstWins(node => node.Id, StringComparer.Ordinal);
+        var slicesById = result.Slices.ToDictionaryFirstWins(slice => slice.Id, StringComparer.Ordinal);
         var weaknessesBySliceId = result.WeaknessCandidates
             .Where(weakness => !string.IsNullOrWhiteSpace(weakness.SliceId))
             .GroupBy(weakness => weakness.SliceId!, StringComparer.Ordinal)
@@ -1040,13 +1082,18 @@ public static class TransparencyBuilder
             // itself let any other caller of that API win, so a minimal-API lambda's
             // Process.Start was attributed to the program's own top-level Process.Start (CLI).
             // The sink API stays the last frame of the path.
-            // A source seeded in an entry point's own frame (a minimal-API lambda's parameter,
-            // whose body nodes carry the enclosing `<Main>$`) names that entry point directly.
+            // A source seeded in an entry point's own frame (a minimal-API lambda's parameter)
+            // names that entry point directly. The lambda's own id wins first (issue #140): a
+            // route handler's flow belongs to the route's entry point, not to the enclosing
+            // top-level method the Cli entry point shares its id with; where the innermost
+            // function is no entry point (a query or Task.Run lambda), the enclosing method's
+            // chain stands as before.
             var sinkMethodId = sinkNode?.Properties.GetValueOrDefault("sinkMethodId") as string;
             var sourceMethodId = sourceNode?.Properties.GetValueOrDefault("methodId") as string;
-            var holderMethodId = sourceMethodId is not null && entryPointsByMethodId.ContainsKey(sourceMethodId)
-                ? sourceMethodId
-                : sinkNode?.Properties.GetValueOrDefault("methodId") as string ?? sourceMethodId;
+            var holderMethodId = EnclosingEntryPointFunction(sourceNode, entryPointsByMethodId) ??
+                                 (sourceMethodId is not null && entryPointsByMethodId.ContainsKey(sourceMethodId)
+                                     ? sourceMethodId
+                                     : sinkNode?.Properties.GetValueOrDefault("methodId") as string ?? sourceMethodId);
             EntryPoint entryPoint;
             List<string> callPath;
             if (!string.IsNullOrWhiteSpace(holderMethodId) && TryFindReversePath(reverseEdges, entryPointsByMethodId, holderMethodId, out entryPoint, out callPath))
@@ -1121,6 +1168,65 @@ public static class TransparencyBuilder
                     }
                 }
             }
+        }
+
+        // A slice's purls are reachable from the entry point its chain resolved to; the
+        // package facts were built before the chains, so the ids join here (issue #140). The
+        // membership set beside each list keeps a purl that many chains name linear.
+        var packageByPurl = result.PackageReachability.ToDictionaryFirstWins(entry => entry.Purl, StringComparer.Ordinal);
+        var knownEntryPointIdsByPurl = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var chainEntry in chains)
+        {
+            if (chainEntry.SliceId is null || !slicesById.TryGetValue(chainEntry.SliceId, out var chainSlice))
+            {
+                continue;
+            }
+
+            foreach (var purl in chainSlice.Purls)
+            {
+                if (string.IsNullOrWhiteSpace(purl) || !packageByPurl.TryGetValue(purl, out var package))
+                {
+                    continue;
+                }
+
+                var known = knownEntryPointIdsByPurl.TryGetValue(purl, out var ids) ? ids : knownEntryPointIdsByPurl[purl] = new HashSet<string>(package.EntryPointIds, StringComparer.Ordinal);
+                if (known.Add(chainEntry.EntryPointId))
+                {
+                    package.EntryPointIds.Add(chainEntry.EntryPointId);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The nearest anonymous or local function around a source node that is itself an entry
+    ///     point (a route lambda), from the node's <c>functionId</c> and
+    ///     <c>enclosingFunctionIds</c>; null when none is.
+    /// </summary>
+    private static string? EnclosingEntryPointFunction<T>(DataFlowNode? node, Dictionary<string, T> entryPointsByMethodId)
+    {
+        if (node?.Properties.GetValueOrDefault("functionId") is not { } innermost)
+        {
+            return null;
+        }
+
+        if (entryPointsByMethodId.ContainsKey(innermost))
+        {
+            return innermost;
+        }
+
+        if (node.Properties.GetValueOrDefault("enclosingFunctionIds") is not { } enclosing)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(enclosing)?.FirstOrDefault(entryPointsByMethodId.ContainsKey);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

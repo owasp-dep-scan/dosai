@@ -344,7 +344,8 @@ public static partial class DataFlowAnalyzer
     /// <summary>Longest operation text rendered whole for code-sink matching; a longer node is matched on a window of this many characters.</summary>
     private const int MaxInvalidSinkTextLength = 1024;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    /// <summary>The options the dataflows report is written with; the schema generator uses the same ones.</summary>
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -3286,34 +3287,51 @@ public static partial class DataFlowAnalyzer
         ///     parameter's own (file, name, line), so query lambdas and LINQ projections stay
         ///     untouched: pattern matching stays off lambda parameters entirely, keeping the
         ///     phantom-source behavior documented there.
+        ///     While the lambda's body runs it is the innermost function of every node the walk
+        ///     creates: the graph records it beside the enclosing method's id (a minimal-API route
+        ///     handler is a lambda, and its flow belongs to the route's entry point, not to the
+        ///     program's top-level method, issue #140).
         /// </summary>
         public override void VisitAnonymousFunction(IAnonymousFunctionOperation operation)
         {
             var lambda = operation.Symbol;
-            if (lambda is not null && _frameworkSeeds is not null)
+            var previousFunction = graph.CurrentFunction;
+            if (lambda is not null)
             {
-                foreach (var parameter in lambda.Parameters)
-                {
-                    var parameterLine = parameter.Locations.FirstOrDefault()?.GetLineSpan().StartLinePosition.Line + 1;
-                    if (parameterLine is not { } line || _frameworkSeeds.FindAtLine(Path.GetFileName(sourceFilePath), parameter.Name, line) is not { } seed)
-                    {
-                        continue;
-                    }
-
-                    var parameterSyntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-                    var seedNode = graph.AddNode("Source", parameter.Name, parameterSyntax ?? operation.Syntax, model, basePath, sourceFilePath, lambda,
-                        isSource: true,
-                        isSink: false,
-                        matchedPatterns: [],
-                        category: seed.TaintKind,
-                        symbol: parameter.ToDisplayString(),
-                        typeName: Normalize(parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
-                        code: parameter.Name);
-                    _taintedSymbols[SymbolKey(parameter)] = new TaintTrace([seedNode.Id], [seed.TaintKind, seed.BindingSource], []);
-                }
+                graph.CurrentFunction = lambda;
             }
 
-            base.VisitAnonymousFunction(operation);
+            try
+            {
+                if (lambda is not null && _frameworkSeeds is not null)
+                {
+                    foreach (var parameter in lambda.Parameters)
+                    {
+                        var parameterLine = parameter.Locations.FirstOrDefault()?.GetLineSpan().StartLinePosition.Line + 1;
+                        if (parameterLine is not { } line || _frameworkSeeds.FindAtLine(Path.GetFileName(sourceFilePath), parameter.Name, line) is not { } seed)
+                        {
+                            continue;
+                        }
+
+                        var parameterSyntax = parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+                        var seedNode = graph.AddNode("Source", parameter.Name, parameterSyntax ?? operation.Syntax, model, basePath, sourceFilePath, lambda,
+                            isSource: true,
+                            isSink: false,
+                            matchedPatterns: [],
+                            category: seed.TaintKind,
+                            symbol: parameter.ToDisplayString(),
+                            typeName: Normalize(parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+                            code: parameter.Name);
+                        _taintedSymbols[SymbolKey(parameter)] = new TaintTrace([seedNode.Id], [seed.TaintKind, seed.BindingSource], []);
+                    }
+                }
+
+                base.VisitAnonymousFunction(operation);
+            }
+            finally
+            {
+                graph.CurrentFunction = previousFunction;
+            }
         }
 
         public override void VisitBlock(IBlockOperation operation)
@@ -6068,6 +6086,53 @@ public static partial class DataFlowAnalyzer
         /// <summary>"file|methodName" → method id, for resolving entry points without a MethodId.</summary>
         public IReadOnlyDictionary<string, string> MethodIdsByFileMethod => _methodIdsByFileMethod;
 
+        /// <summary>
+        ///     The innermost anonymous or local function whose body the current walk is inside,
+        ///     set by the operation walker around lambda bodies. The graph walk is sequential, so
+        ///     one slot serves every node it creates; nodes inside the function record its id
+        ///     beside the enclosing method's, so a flow can name the function's own entry point
+        ///     (a minimal-API route handler, issue #140) while its summary context stays the
+        ///     enclosing member's.
+        /// </summary>
+        public IMethodSymbol? CurrentFunction { get; set; }
+
+        /// <summary>How many enclosing functions a node records; deeper nesting keeps the innermost ones.</summary>
+        private const int MaxEnclosingFunctions = 8;
+
+        /// <summary>
+        ///     Writes <c>functionId</c> (the innermost anonymous or local function around the node,
+        ///     other than <paramref name="method" /> itself) and, when that function is nested in
+        ///     further ones, <c>enclosingFunctionIds</c>: a JSON array of their ids, nearest first.
+        ///     A local function analyzed as its own root has no <see cref="CurrentFunction" />, so
+        ///     the walk starts from the method and records the functions it is declared in.
+        /// </summary>
+        private void RecordEnclosingFunctions(DataFlowNode node, IMethodSymbol method)
+        {
+            List<string>? ids = null;
+            ISymbol? current = CurrentFunction ?? method;
+            while (current is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } function &&
+                   (ids?.Count ?? 0) < MaxEnclosingFunctions)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(function, method))
+                {
+                    (ids ??= []).Add(Dosai.FormatMethodSignature(function));
+                }
+
+                current = function.ContainingSymbol;
+            }
+
+            if (ids is null)
+            {
+                return;
+            }
+
+            node.Properties["functionId"] = ids[0];
+            if (ids.Count > 1)
+            {
+                node.Properties["enclosingFunctionIds"] = JsonSerializer.Serialize(ids.GetRange(1, ids.Count - 1));
+            }
+        }
+
         public void RecordDiagnostic(string message)
         {
             if (!result.Diagnostics.Contains(message, StringComparer.Ordinal))
@@ -6365,6 +6430,12 @@ public static partial class DataFlowAnalyzer
                 // The GenerateMethodSignature-form id matches entry-point MethodIds so exploit
                 // chains can link taint nodes to concrete graph paths.
                 node.Properties["methodId"] = Dosai.FormatMethodSignature(method);
+                // Inside an anonymous or local function the node keeps the enclosing method's
+                // id and carries the functions around it beside it, innermost first, so a chain
+                // can name the nearest one that is an entry point (issue #140): a route lambda
+                // whose sink sits in a nested lambda or local function still belongs to its
+                // route, and so does a route lambda registered inside a UseEndpoints callback.
+                RecordEnclosingFunctions(node, method);
             }
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;

@@ -32,7 +32,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     public void Analyze(FrameworkContext ctx, FrameworkResults results)
     {
         var run = new RunState();
-        var candidates = new Dictionary<INamedTypeSymbol, CandidateParts>(SymbolEqualityComparer.Default);
+        // Conventional patterns and controllers are scoped by project (issue #173): a pattern
+        // reaches the controllers of the project that registers it and of every project that
+        // project references, never the controllers of a sibling app in the same tree.
+        var scope = new RouteScope(ctx.BasePath);
+        var candidates = new Dictionary<(INamedTypeSymbol Symbol, string? Project), CandidateParts>(ControllerKeyComparer.Instance);
         var conventionalPatterns = new List<ConventionalPattern>();
 
         foreach (var tree in ctx.CSharpTrees)
@@ -48,35 +52,40 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     ctx.HandledTypeIds.Add($"{tree.FilePath}:{typeDeclaration.Identifier.Text}");
                     // The parts of one partial controller are one controller (issue #142): the
                     // symbol merges them, and the service's location is the first part in path
-                    // order.
+                    // order. Two same-named controllers of different projects stay two
+                    // controllers (issue #173), so the key carries the project of the part.
                     var symbol = model.GetDeclaredSymbol(typeDeclaration)?.OriginalDefinition;
                     if (symbol is null)
                     {
                         continue;
                     }
 
+                    var project = scope.ProjectOf(tree.FilePath);
+                    var key = (symbol, project);
                     var parts = new CandidateParts(typeDeclaration, tree.FilePath, rawUrls, confidence);
-                    if (!candidates.TryAdd(symbol, parts))
+                    if (candidates.TryGetValue(key, out var existing))
                     {
                         // The parts of one partial controller share one candidate: the raw URLs
                         // of every part merge in tree order, and the earliest part carries the
                         // location (issue #142). The first part's list is the per-file list
                         // FrameworkContext caches for every controller of that file, so the
                         // merge goes into a copy.
-                        var existing = candidates[symbol];
                         var merged = new List<string>(existing.RawUrls);
                         foreach (var url in rawUrls)
                         {
                             ProviderHelpers.AddDistinct(merged, url);
                         }
 
-                        existing = existing with { RawUrls = merged };
-                        candidates[symbol] = existing;
-
                         if (string.CompareOrdinal(tree.FilePath, existing.FilePath) < 0)
                         {
-                            candidates[symbol] = existing with { Syntax = typeDeclaration, FilePath = tree.FilePath, Confidence = confidence };
+                            existing = existing with { Syntax = typeDeclaration, FilePath = tree.FilePath, Confidence = confidence };
                         }
+
+                        candidates[key] = existing with { RawUrls = merged };
+                    }
+                    else
+                    {
+                        candidates.Add(key, parts);
                     }
                 }
             }
@@ -91,7 +100,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     if (ConstantString(arguments.GetValueOrDefault("pattern") ?? SinglePositional(invocation), model) is { } pattern)
                     {
                         var defaults = arguments.GetValueOrDefault("defaults") is { } defaultsArgument ? DefaultsOf(defaultsArgument, model) : null;
-                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, defaults));
+                        AddPattern(conventionalPatterns, scope.ProjectOf(tree.FilePath), arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, defaults);
                     }
                 }
                 else if (name.Equals("MapAreaControllerRoute", StringComparison.Ordinal))
@@ -108,21 +117,21 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                             : new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
                         withArea["area"] = ConstantString(areaArgument, model) ?? areaArgument.ToString();
-                        conventionalPatterns.Add(new ConventionalPattern(arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, withArea));
+                        AddPattern(conventionalPatterns, scope.ProjectOf(tree.FilePath), arguments.GetValueOrDefault("name")?.ToString() ?? string.Empty, pattern, withArea);
                     }
                 }
                 else if (name.Equals("MapDefaultControllerRoute", StringComparison.Ordinal))
                 {
                     // MapDefaultControllerRoute() takes no arguments; its pattern is fixed.
-                    conventionalPatterns.Add(new ConventionalPattern("default", "{controller=Home}/{action=Index}/{id?}", null));
+                    AddPattern(conventionalPatterns, scope.ProjectOf(tree.FilePath), "default", "{controller=Home}/{action=Index}/{id?}", null);
                 }
             }
         }
 
         var controllers = new List<ControllerModel>();
-        foreach (var (symbol, parts) in candidates)
+        foreach (var ((symbol, project), parts) in candidates)
         {
-            if (ControllerModelOf(ctx, symbol, parts) is { } controller)
+            if (ControllerModelOf(ctx, symbol, project, parts, scope) is { } controller)
             {
                 controllers.Add(controller);
             }
@@ -132,16 +141,192 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         run.AreaIsRequiredValue = controllers.Any(controller => controller.Area is not null);
         foreach (var controller in controllers)
         {
-            run.Services.TryAdd(controller.Service.Id, new ServiceEmissionState());
-            results.Services.Add(controller.Service);
-            AnalyzeController(ctx, results, controller, conventionalPatterns, run);
+            // Two same-named controllers of different projects share one service id (the id is
+            // the controller's full name); they are one service with the routes of both, and
+            // each keeps its own endpoints and entry points.
+            if (!run.Services.TryGetValue(controller.Service.Id, out var serviceState))
+            {
+                serviceState = new ServiceEmissionState { Service = controller.Service };
+                run.Services.Add(controller.Service.Id, serviceState);
+                results.Services.Add(controller.Service);
+            }
+            else if (serviceState.Service is { } shared)
+            {
+                controller.Service = shared;
+            }
+
+            AnalyzeController(ctx, results, controller, scope.PatternsFor(conventionalPatterns, controller.Project), scope, run);
         }
+    }
+
+    /// <summary>One registration, with the project that made it and its ordinal among that project's identical registrations.</summary>
+    private static void AddPattern(List<ConventionalPattern> patterns, string? project, string name, string pattern, Dictionary<string, string>? defaults)
+    {
+        var ordinal = patterns.Count(existing => existing.Project == project && existing.Name == name && existing.Pattern == pattern && DefaultsEqual(existing.Defaults, defaults));
+        patterns.Add(new ConventionalPattern(project, ordinal, name, pattern, defaults));
+    }
+
+    private static bool DefaultsEqual(Dictionary<string, string>? left, Dictionary<string, string>? right)
+    {
+        if (left is null || right is null)
+        {
+            return left is null && right is null;
+        }
+
+        return left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out var value) && string.Equals(value, pair.Value, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    ///     The project directory of a tree file, or null for a file no project of the scan root
+    ///     owns. Two same-named controllers in different projects stay apart under this key, and
+    ///     a null project (a loose file) keeps the historical project-less behaviour. One scope
+    ///     serves one provider run on one thread, so its memo tables need no locking.
+    /// </summary>
+    private sealed class RouteScope(string? basePath)
+    {
+        private readonly Dictionary<string, string?> projectByFile = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> relatedProjects = new(SafeFileRead.PathComparer);
+        private Dictionary<string, List<string>>? forwardReferences;
+        private Dictionary<string, List<string>>? reverseReferences;
+
+        /// <summary>The project of a file, looked up once per file path: every controller, action and registration of one file asks for it.</summary>
+        public string? ProjectOf(string filePath)
+        {
+            if (basePath is null)
+            {
+                return null;
+            }
+
+            if (!projectByFile.TryGetValue(filePath, out var project))
+            {
+                project = TargetFrameworkDetection.ProjectDirectoryOf(basePath, filePath, ".csproj");
+                projectByFile.Add(filePath, project);
+            }
+
+            return project;
+        }
+
+        /// <summary>
+        ///     The projects whose registrations can map one project's controllers, the project
+        ///     itself included: every project that reaches it through ProjectReference edges
+        ///     (an app registering routes for its own controllers and for those of the
+        ///     libraries it loads, transitively) and every project it reaches (a library whose
+        ///     extension method registers routes that the referencing app calls). Two sibling
+        ///     apps reach neither way, so their registrations stay apart (issue #173).
+        /// </summary>
+        private HashSet<string> RelatedProjects(string project)
+        {
+            if (relatedProjects.TryGetValue(project, out var cached))
+            {
+                return cached;
+            }
+
+            if (forwardReferences is null || reverseReferences is null)
+            {
+                (forwardReferences, reverseReferences) = BuildReferences();
+            }
+
+            var related = new HashSet<string>(SafeFileRead.PathComparer) { project };
+            Walk(project, reverseReferences, related);
+            Walk(project, forwardReferences, related);
+            relatedProjects.Add(project, related);
+            return related;
+        }
+
+        private static void Walk(string start, Dictionary<string, List<string>> edges, HashSet<string> into)
+        {
+            var seen = new HashSet<string>(SafeFileRead.PathComparer) { start };
+            var queue = new Queue<string>();
+            queue.Enqueue(start);
+            while (queue.Count > 0)
+            {
+                foreach (var next in edges.GetValueOrDefault(queue.Dequeue()) ?? [])
+                {
+                    if (seen.Add(next))
+                    {
+                        into.Add(next);
+                        queue.Enqueue(next);
+                    }
+                }
+            }
+        }
+
+        private (Dictionary<string, List<string>> Forward, Dictionary<string, List<string>> Reverse) BuildReferences()
+        {
+            var forward = new Dictionary<string, List<string>>(SafeFileRead.PathComparer);
+            var reverse = new Dictionary<string, List<string>>(SafeFileRead.PathComparer);
+            foreach (var (projectFile, targets) in ExternAliases.ProjectReferenceTargets(basePath))
+            {
+                var referencing = Path.GetDirectoryName(projectFile);
+                if (referencing is null)
+                {
+                    continue;
+                }
+
+                // The targets are a hash set: sort them so the edge lists do not depend on hash order.
+                foreach (var target in targets.Order(StringComparer.Ordinal))
+                {
+                    var referenced = Path.GetDirectoryName(target);
+                    if (referenced is null)
+                    {
+                        continue;
+                    }
+
+                    AddEdge(forward, referencing, referenced);
+                    AddEdge(reverse, referenced, referencing);
+                }
+            }
+
+            return (forward, reverse);
+
+            static void AddEdge(Dictionary<string, List<string>> edges, string from, string to)
+            {
+                if (!edges.TryGetValue(from, out var list))
+                {
+                    list = [];
+                    edges.Add(from, list);
+                }
+
+                if (!list.Contains(to, SafeFileRead.PathComparer))
+                {
+                    list.Add(to);
+                }
+            }
+        }
+
+        /// <summary>
+        ///     The patterns that reach one project's controllers: those registered by the
+        ///     project itself, by every project that references it and by every project it
+        ///     references. A controller or a registration with no project is scoped to nothing,
+        ///     so every pattern applies as before (a file-based app in a bare directory).
+        /// </summary>
+        public List<ConventionalPattern> PatternsFor(List<ConventionalPattern> patterns, string? project)
+        {
+            if (project is null || patterns.Count == 0)
+            {
+                return patterns;
+            }
+
+            var related = RelatedProjects(project);
+            return patterns.Where(pattern => pattern.Project is null || related.Contains(pattern.Project)).ToList();
+        }
+    }
+
+    private sealed class ControllerKeyComparer : IEqualityComparer<(INamedTypeSymbol Symbol, string? Project)>
+    {
+        public static readonly ControllerKeyComparer Instance = new();
+
+        public bool Equals((INamedTypeSymbol Symbol, string? Project) x, (INamedTypeSymbol Symbol, string? Project) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Symbol, y.Symbol) && SafeFileRead.PathComparer.Equals(x.Project, y.Project);
+
+        public int GetHashCode((INamedTypeSymbol Symbol, string? Project) obj) =>
+            SymbolEqualityComparer.Default.GetHashCode(obj.Symbol) ^ (obj.Project is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Project));
     }
 
     private sealed record CandidateParts(TypeDeclarationSyntax Syntax, string FilePath, List<string> RawUrls, string Confidence);
 
     /// <summary>A pattern a controller's conventional actions expand under, with the defaults that constrain its parameters (issue #143).</summary>
-    private sealed record ConventionalPattern(string Name, string Pattern, Dictionary<string, string>? Defaults);
+    private sealed record ConventionalPattern(string? Project, int Ordinal, string Name, string Pattern, Dictionary<string, string>? Defaults);
 
     private static readonly string[] MapControllerRouteParameters = ["name", "pattern", "defaults", "constraints", "dataTokens"];
     private static readonly string[] MapAreaControllerRouteParameters = ["name", "areaName", "pattern", "defaults", "constraints", "dataTokens"];
@@ -333,6 +518,10 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     private sealed class ControllerModel
     {
         public required INamedTypeSymbol Symbol { get; init; }
+
+        /// <summary>The project whose declaration this model was built from: two same-named controllers of different projects are two models (issue #173).</summary>
+        public required string? Project { get; init; }
+
         public required string FilePath { get; init; }
         public required List<string> RawUrls { get; init; }
         public required string Confidence { get; init; }
@@ -344,7 +533,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         public required List<MvcAttribute> AuthorizationAttributes { get; init; }
         public required string ControllerName { get; init; }
         public List<ActionModel> Actions { get; set; } = [];
-        public required ServiceComponent Service { get; init; }
+
+        /// <summary>Settable because two same-named controllers share one service id and reuse the first service (issue #173).</summary>
+        public required ServiceComponent Service { get; set; }
     }
 
     private sealed class ActionModel
@@ -385,7 +576,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     ///     controller is public, non-abstract, non-static, non-generic, named *Controller or
     ///     carrying an inherited [Controller] or deriving from ControllerBase/Controller.
     /// </summary>
-    private ControllerModel? ControllerModelOf(FrameworkContext ctx, INamedTypeSymbol symbol, CandidateParts parts)
+    private ControllerModel? ControllerModelOf(FrameworkContext ctx, INamedTypeSymbol symbol, string? project, CandidateParts parts, RouteScope scope)
     {
         var chain = new List<INamedTypeSymbol>();
         for (var type = symbol; type is not null && type.SpecialType != SpecialType.System_Object && chain.Count < 16; type = type.BaseType)
@@ -393,7 +584,21 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             chain.Add(type);
         }
 
-        var chainAttributes = chain.SelectMany(type => type.GetAttributes()).Select(attribute => ReadAttribute(attribute, ctx)).ToList();
+        // The controller's own attributes are those written in this project: two same-named
+        // controllers of different projects are one symbol to Roslyn, and the symbol's
+        // attributes would give each the other's [Route], [Area], [ApiController],
+        // [NonController], [Authorize] and [AllowAnonymous] (issue #173). Every part of one
+        // partial controller in one project counts (issue #142), including a part that is no
+        // candidate itself, such as the one carrying [NonController]. An attribute without
+        // syntax (from metadata) belongs to every project. Bases keep their symbol's attributes.
+        var ownAttributes = symbol.GetAttributes()
+            .Where(attribute => attribute.ApplicationSyntaxReference is not { } reference ||
+                                SafeFileRead.PathComparer.Equals(scope.ProjectOf(reference.SyntaxTree.FilePath), project))
+            .Select(attribute => ReadAttribute(attribute, ctx))
+            .ToList();
+        var chainAttributes = ownAttributes
+            .Concat(chain.Skip(1).SelectMany(type => type.GetAttributes()).Select(attribute => ReadAttribute(attribute, ctx)))
+            .ToList();
         if (chainAttributes.Any(attribute => attribute.Name.Equals("NonController", StringComparison.OrdinalIgnoreCase)))
         {
             return null;
@@ -417,16 +622,25 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
         var model = ctx.GetSemanticModel(parts.Syntax.SyntaxTree);
         var confidence = derivesFromControllerBase ? ConfidenceTiers.Semantic : parts.Confidence;
-        var ownAttributes = symbol.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).ToList();
 
         // The nearest type of the chain that declares routes gives the class route, at any
         // depth (issue #142's matrix); [controller] still names the derived controller. An
         // empty template is a route to the root, not no route, so it is kept verbatim and
-        // only an attribute with no template argument is skipped.
-        var classRoutes = chain
-            .Select(type => type.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(attribute => attribute.Name.Equals("Route", StringComparison.OrdinalIgnoreCase))
-                .Select(attribute => attribute.Positional.FirstOrDefault()).OfType<string>().ToList())
-            .FirstOrDefault(routes => routes.Count > 0) ?? [];
+        // only an attribute with no template argument is skipped. The controller's own
+        // routes come from the attributes of this project's parts (issue #173), positional or
+        // named (`template:`), and through an alias of RouteAttribute.
+        var ownRoutes = ownAttributes
+            .Where(attribute => attribute.Name.Equals("Route", StringComparison.OrdinalIgnoreCase))
+            .Select(attribute => attribute.Positional.FirstOrDefault() ?? UnboundRouteTemplate(ctx, attribute))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var classRoutes = ownRoutes.Count > 0
+            ? ownRoutes
+            : chain.Skip(1)
+                .Select(type => type.GetAttributes().Select(attribute => ReadAttribute(attribute, ctx)).Where(attribute => attribute.Name.Equals("Route", StringComparison.OrdinalIgnoreCase))
+                    .Select(attribute => attribute.Positional.FirstOrDefault()).OfType<string>().ToList())
+                .FirstOrDefault(routes => routes.Count > 0) ?? [];
 
         // Only [Area] (own or inherited) confers an area: a namespace shaped
         // MyApp.Areas.Admin.Controllers without the attribute gives none, as the fixture's
@@ -470,6 +684,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         return new ControllerModel
         {
             Symbol = symbol,
+            Project = project,
             FilePath = parts.FilePath,
             RawUrls = parts.RawUrls,
             Confidence = confidence,
@@ -483,6 +698,25 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             Actions = [],
             Service = service
         };
+    }
+
+    /// <summary>
+    ///     The template of a [Route] whose attribute class did not bind (an unrestored project):
+    ///     Roslyn then gives no constructor arguments, so the first positional or the
+    ///     <c>template:</c> argument is read from the syntax.
+    /// </summary>
+    private static string? UnboundRouteTemplate(FrameworkContext ctx, MvcAttribute attribute)
+    {
+        if (attribute.Data.AttributeClass is not { TypeKind: TypeKind.Error } ||
+            attribute.Data.ApplicationSyntaxReference?.GetSyntax() is not AttributeSyntax syntax ||
+            syntax.ArgumentList is not { } arguments)
+        {
+            return null;
+        }
+
+        var template = arguments.Arguments.FirstOrDefault(argument => argument.NameEquals is null &&
+                                                                      (argument.NameColon is null || argument.NameColon.Name.Identifier.ValueText == "template"))?.Expression;
+        return template is not null && ctx.GetSemanticModel(syntax.SyntaxTree) is { } model ? ConstantString(template, model) : null;
     }
 
     /// <summary>
@@ -890,11 +1124,22 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         return (declaration.SyntaxTree.FilePath, lineSpan.Line + 1, lineSpan.Character + 1);
     }
 
-    private void AnalyzeController(FrameworkContext ctx, FrameworkResults results, ControllerModel controller, List<ConventionalPattern> conventionalPatterns, RunState run)
+    private void AnalyzeController(FrameworkContext ctx, FrameworkResults results, ControllerModel controller, List<ConventionalPattern> conventionalPatterns, RouteScope scope, RunState run)
     {
         var service = controller.Service;
         foreach (var action in ActionsOf(ctx, controller.Symbol))
         {
+            // A member the controller symbol declares belongs to the project whose parts this
+            // model holds; two same-named controllers of different projects keep their own
+            // actions apart (issue #173). A member inherited from a base type belongs to every
+            // controller of the symbol.
+            if (controller.Project is not null &&
+                SymbolEqualityComparer.Default.Equals(action.Symbol.ContainingType, controller.Symbol) &&
+                !action.Symbol.DeclaringSyntaxReferences.Any(reference => SafeFileRead.PathComparer.Equals(scope.ProjectOf(reference.SyntaxTree.FilePath), controller.Project)))
+            {
+                continue;
+            }
+
             // Per-action routing, the way DefaultApplicationModelProvider decides it (issue
             // #143's M7): an action is attribute-routed when the controller carries a class
             // [Route] or any of its routing attributes carries a template, and conventional
@@ -1013,7 +1258,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 }
 
                 run.ConventionalEmitted++;
-                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", run, resolved, pattern.Pattern);
+                EmitEndpoint(ctx, results, controller, action, service, verb, null, null, "Conventional", run, resolved, pattern.Pattern, pattern.Ordinal);
             }
         }
     }
@@ -1046,7 +1291,8 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         string routingKind,
         RunState run,
         ResolvedRouteTemplate? conventional = null,
-        string? conventionalPattern = null)
+        string? conventionalPattern = null,
+        int registrationOrdinal = 0)
     {
         var emission = new Emission(controller, action, service, httpMethod, routingKind, conventional, conventionalPattern);
         var (resolved, verbatim) = ResolveRoute(emission, classRoute, actionTemplate);
@@ -1059,10 +1305,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             var declaredVersion = apiVersion ?? (apiVersions.Count == 1 ? apiVersions[0] : null);
             var operationId = FrameworkIds.Operation(service.Id, httpMethod, expanded.Path, action.ActionName);
             // Two conventional patterns can expand one method to the same verb and path; that
-            // is one row. Overloads on one path are separate methods and keep their own rows
-            // and entry points, as ASP.NET maps one endpoint per method, so a later one takes
-            // its parameter list into the id.
-            if (conventional is not null && !run.ConventionalRows.Add((operationId, methodId)))
+            // is one row. The same registration made twice by one app is two endpoints, the
+            // way ASP.NET maps it, so the row carries the registration's ordinal among its
+            // project's identical registrations, and two same-named controllers of two apps
+            // are each mapped by their own app, so the row carries the controller's project
+            // too (issue #173). Overloads on one path are
+            // separate methods and keep their own rows and entry points, as ASP.NET maps one
+            // endpoint per method, so a later one takes its parameter list into the id.
+            if (conventional is not null && !run.ConventionalRows.Add((operationId, methodId, controller.Project ?? string.Empty, registrationOrdinal)))
             {
                 continue;
             }
@@ -1500,6 +1750,9 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     /// <summary>Per-service aggregates kept beside the service so no endpoint pass rescans its operation list (issue #142's M20).</summary>
     private sealed class ServiceEmissionState
     {
+        /// <summary>The service the aggregates describe, so a second controller of the same full name reuses the first service (issue #173).</summary>
+        public ServiceComponent? Service { get; set; }
+
         public HashSet<string> MethodIds { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Paths { get; } = new(StringComparer.Ordinal);
         public bool AnyAnonymous { get; set; }
@@ -1515,8 +1768,13 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     {
         public Dictionary<string, ServiceEmissionState> Services { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Every (operation id, method id) pair the conventional expansion emitted: one method under two patterns that expand alike is one row.</summary>
-        public HashSet<(string OperationId, string MethodId)> ConventionalRows { get; } = [];
+        /// <summary>
+        ///     Every (operation id, method id, controller project, registration ordinal) the
+        ///     conventional expansion emitted: one method under two patterns that expand alike
+        ///     is one row, while one registration made twice by one app keeps its two rows and
+        ///     the same-named controllers of two projects keep one row each (issue #173).
+        /// </summary>
+        public HashSet<(string OperationId, string MethodId, string Project, int Ordinal)> ConventionalRows { get; } = [];
 
         /// <summary>Every operation id emitted this run, so a later method on the same verb and path gets an id of its own.</summary>
         public HashSet<string> OperationIds { get; } = new(StringComparer.Ordinal);

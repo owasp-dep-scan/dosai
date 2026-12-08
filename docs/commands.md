@@ -83,6 +83,18 @@ Build-preparation options (also accepted by `dataflows`, `crypto`, and `agent-co
 
 Both flags are opt-in because they execute MSBuild from the target repository (props/targets imports, source generators); see `docs/THREAT_MODEL.md`. Analysis continues as-is when the invocation fails or times out. Trees that carry `obj/project.assets.json` but no build output do not need either flag: the analysis resolves package assemblies from the NuGet packages cache named by the assets file.
 
+Trust option (also accepted by `dataflows`, `crypto`, and `agent-context`):
+
+| Flag                        | Effect                                                                                                                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--trust-package-folder <dir>` | An extra package folder to trust for reading restored package assemblies (repeatable). Absolute, local, never UNC, and it must exist; a refused value is named in `Diagnostics` |
+
+The restore reader follows a `packageFolders` entry from `project.assets.json` only when it sits under the scan root or matches a packages folder the machine configures through NuGet itself (`NUGET_PACKAGES`, `NUGET_FALLBACK_PACKAGES`, the default global packages folder, the user-level `NuGet.Config`, the Visual Studio shared offline folder on Windows). This option names further folders for the one run: a cache another account or environment restored (a CI service under `SYSTEM` on Windows, a read-only cache mounted from a build container). Hosts that cannot pass options, such as the MCP server, name the same folders with `DOSAI_TRUSTED_PACKAGE_FOLDERS` (separated by the platform path separator). The named folders go through the same checks as the configured ones (absolute, local, never a network or device path) and are compared with the `packageFolders` entry by full path, so name each folder the way the assets file spells it. Naming a folder is an explicit trust decision by the analyst and re-opens the dependency load confusion the default rule closes; see `docs/THREAT_MODEL.md`.
+
+```shell
+dosai methods --path <repo> --trust-package-folder 'C:\WINDOWS\system32\config\systemprofile\.nuget\packages' --o methods.json
+```
+
 Exclusion option (also accepted by `dataflows`, `crypto`, and `agent-context`):
 
 | Flag               | Effect                                                                                             |
@@ -729,3 +741,31 @@ dotnet run --project ./Dosai -- crypto \
 ```
 
 This sequence validates compilation, method inventory, graph export integrity, data-flow analysis, and CBOM generation. CI smoke scripts should additionally validate graph edge endpoints and any project-specific slice-count expectations directly against the JSON output.
+
+## Report schemas (issue #135)
+
+The `methods` and `dataflows` reports have JSON Schema files checked in under `schema/`:
+`dosai-methods-5.1.0.schema.json` and `dosai-dataflows-5.1.0.schema.json` (draft 2020-12),
+also attached to every GitHub release. A consumer such as dep-scan can validate a report
+before reading it and test its adapter against the schema instead of recorded samples:
+
+```python
+import jsonschema
+schema = jsonschema.validators.validator_for(json.load(open("dosai-methods-5.1.0.schema.json")))
+schema.validate(json.load(open("methods.json")))
+```
+
+The schemas are generated from the report types with the same serializer settings the writers
+use, so nullability, optional properties and the enum values are what the reports actually
+contain; `Metadata.SchemaVersion` is constrained to major 5, and the closed string sets Dosai
+controls (`EvidenceKind`, `Exposure`, `TrustZone`, severity, scope) are enums. Regenerate the
+files after changing a report type with the maintainer `schema` command, and the test suite
+fails until the checked-in copy matches:
+
+```shell
+dotnet run --project ./Dosai -- schema --report methods --o schema/dosai-methods-5.1.0.schema.json
+dotnet run --project ./Dosai -- schema --report dataflows --o schema/dosai-dataflows-5.1.0.schema.json
+```
+
+The schemas describe the reports; the reports do not reference them (no `$schema` property is
+written into the JSON, and adding one would change every output byte).

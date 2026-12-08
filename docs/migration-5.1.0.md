@@ -1188,3 +1188,99 @@ from IL. One keeps the commands running where they exited with no report.
   body's sink. The `Invoke` site now binds the target's receiver facts against the state
   the caller stored in the delegate object, so a lambda that sinks a captured
   `Console.ReadLine` result reports that flow; a static target is unchanged.
+
+## Minimal-API flows name their own route, and package reachability lists entry points (issue #140, behavioral)
+
+Two changes to the derived facts of `dataflows` (and the same facts wherever `agent-context`
+and `crypto` reuse them), plus one to `methods`.
+
+- A flow whose source sits inside a minimal-API route handler used to resolve its exploit chain
+  to the program's Cli entry point: the data-flow nodes of a lambda body carried the enclosing
+  top-level method's id, which is the Cli entry point's own `MethodId`, so the reverse-walk
+  resolution landed there and overwrote the line heuristic that had named the route. This is
+  the defect behind the migration-5.0 note's promise that handler flows attribute to their
+  route: they now do for handlers written in source. Nodes
+  created inside an anonymous or local function now carry the innermost function's id in a
+  `functionId` property beside the enclosing method's `methodId`. When that function is nested
+  in further anonymous or local functions, `enclosingFunctionIds` lists their ids, nearest
+  first, as a JSON array in a string (the `Properties` values are strings). The chain resolves
+  to the nearest of these functions that is itself an entry point, so a sink in a lambda or
+  local function inside a route lambda belongs to the route. The plain reproducer of the issue now reports the chain
+  and both weaknesses (the source pass's and the IL pass's) on
+  `ep:op:svc:minimal-api:_/Program.cs#POST:/import` with exposure `anonymous-http`, or
+  `authenticated-http` when the route requires authorization; `GET /health` keeps nothing and
+  the Cli entry point owns no flow out of a route lambda. A lambda that is no entry point (a
+  query projection, a `Task.Run` body) keeps the enclosing method's chain as before.
+- `PackageReachability[].EntryPointIds`, empty since the field was introduced, is now filled.
+  In `dataflows` it lists the entry points whose exploit chains reach the purl (the slice's
+  purls joined to their resolved chains). In `methods`, which has no chains, it lists the entry
+  points the purl's call-graph nodes are reachable from; that list is bounded to the 16 entry
+  points `Reachability[].ReachableEntryPoints` records per node, while `Reachable` stays the
+  exact flag.
+- A minimal-API handler written as a local function (`app.MapPost("/x", Import)`) now has its
+  handler named on the entry point: `MethodId` and `MethodName` carry the local function, where
+  they were null before and the route's flows fell back to the file's line heuristic.
+
+## Conventional MVC routes are scoped to the app that registers them (issue #173, behavioral)
+
+With two ASP.NET Core MVC apps in one tree, every conventional controller was expanded under
+the route patterns of both apps, and two same-named controllers in different projects merged
+into one controller carrying both class routes. Registrations and controllers are now scoped
+by project:
+
+- A conventional pattern reaches the controllers of the project that registers it, of every
+  project that project references through `ProjectReference`, transitively, and of every
+  project that references it (a library whose extension method registers the routes of the
+  app that calls it), never the controllers of a sibling app. A controller or a registration in a file no project owns (a
+  file-based app) keeps the historical unscoped behaviour, so a bare-directory scan is
+  unchanged.
+- Two controllers with the same full name in different projects stay two controllers: their
+  class attributes (`[Route]`, `[Area]`, `[ApiController]`, `[NonController]`, `[Authorize]`,
+  `[AllowAnonymous]`) come from their own project's declarations, and their actions from their
+  own projects' members (inherited actions still apply). Each keeps its own conventional row
+  when both apps map the same path. A class `[Route]` is read whether its template is
+  positional, named (`template:`) or written through an alias of `RouteAttribute`. They share one service id, the controller's full
+  name, so the service is emitted once and carries the routes of both.
+- One registration made twice by one app maps two endpoints, the way ASP.NET maps them, so the
+  row appears twice; two different patterns that expand to the same verb and path still
+  collapse to one row as before.
+- The assembly-only pass names the assembly behind every conventional registration it reads
+  from IL and expands a controller only under the registrations of its own assembly, of the
+  assemblies that reference it and of the assemblies it references, so two apps' build outputs scanned side by side each keep
+  their own routes.
+
+## Record request types no longer classify through EqualityContract (issue #124, fix)
+
+The data classifier walked every member of a request type, including the compiler-generated
+`EqualityContract` property every record has, and followed that property's `System.Type` into
+`Type.FullName`, which matches the `fullname` pii keyword: a `PaymentRequest(string
+CardNumber, decimal Amount)` record was reported as carrying pii beside its financial entry.
+Implicitly declared members are skipped now (`ISymbol.IsImplicitlyDeclared`), and the walk
+does not enter the members of runtime types (metadata types under the `System` namespace),
+which are runtime surface rather than request data. A generic runtime type such as `Task<T>`
+or `List<T>` is walked through its type arguments, and source types are walked whatever their
+namespace, so a record holding another record keeps that record's classifications.
+
+## Analyst-named trusted package folders (issue #138, additive option)
+
+A `packageFolders` entry outside the scan root was followed only when the machine configures
+it through NuGet itself, and the only way to widen that was to change NuGet's configuration.
+The repeatable `--trust-package-folder <dir>` option (`methods`, `dataflows`, `crypto`,
+`agent-context`) and the `DOSAI_TRUSTED_PACKAGE_FOLDERS` environment variable (path-list
+separated, for hosts such as the MCP server) name further trusted package folders for one
+run. A named folder goes through the same checks as the configured ones (absolute, local,
+never UNC, resolved before comparison) and must exist; a refused value is named in the
+report's `Diagnostics`, and the skip diagnostic for an untrusted `packageFolders` entry now
+names the option.
+
+## JSON Schema for the methods and dataflows reports (issue #135, additive)
+
+`schema/dosai-methods-5.1.0.schema.json` and `schema/dosai-dataflows-5.1.0.schema.json`
+describe the two reports (JSON Schema draft 2020-12) and ship with every GitHub release. The
+shapes are generated from the result types with the same serializer settings the writers use,
+so nullability, optional properties and the enum values are exactly what the reports contain;
+`Metadata.SchemaVersion` is constrained to major 5, and the closed string sets Dosai controls
+(`EvidenceKind`, `Exposure`, `TrustZone`, severity, scope) are enums. The files are
+regenerated with the maintainer `dosai schema` command, and a test fails when the checked-in
+copy differs from what the generator produces. The reports themselves are unchanged: no
+`$schema` property is written into the JSON.
