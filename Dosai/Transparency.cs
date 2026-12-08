@@ -441,10 +441,10 @@ public static class TransparencyBuilder
                 continue;
             }
 
-            var known = knownEntryPointIdsByPurl.TryGetValue(node.Purl, out var ids) ? ids : knownEntryPointIdsByPurl[node.Purl] = [];
+            var known = knownEntryPointIdsByPurl.TryGetValue(node.Purl, out var ids) ? ids : knownEntryPointIdsByPurl[node.Purl] = new HashSet<string>(package.EntryPointIds, StringComparer.Ordinal);
             foreach (var entryPointId in fact.ReachableEntryPoints)
             {
-                if (known.Add(entryPointId) && !package.EntryPointIds.Contains(entryPointId))
+                if (known.Add(entryPointId))
                 {
                     package.EntryPointIds.Add(entryPointId);
                 }
@@ -1090,12 +1090,10 @@ public static class TransparencyBuilder
             // chain stands as before.
             var sinkMethodId = sinkNode?.Properties.GetValueOrDefault("sinkMethodId") as string;
             var sourceMethodId = sourceNode?.Properties.GetValueOrDefault("methodId") as string;
-            var sourceFunctionId = sourceNode?.Properties.GetValueOrDefault("functionId") as string;
-            var holderMethodId = sourceFunctionId is not null && entryPointsByMethodId.ContainsKey(sourceFunctionId)
-                ? sourceFunctionId
-                : sourceMethodId is not null && entryPointsByMethodId.ContainsKey(sourceMethodId)
-                    ? sourceMethodId
-                    : sinkNode?.Properties.GetValueOrDefault("methodId") as string ?? sourceMethodId;
+            var holderMethodId = EnclosingEntryPointFunction(sourceNode, entryPointsByMethodId) ??
+                                 (sourceMethodId is not null && entryPointsByMethodId.ContainsKey(sourceMethodId)
+                                     ? sourceMethodId
+                                     : sinkNode?.Properties.GetValueOrDefault("methodId") as string ?? sourceMethodId);
             EntryPoint entryPoint;
             List<string> callPath;
             if (!string.IsNullOrWhiteSpace(holderMethodId) && TryFindReversePath(reverseEdges, entryPointsByMethodId, holderMethodId, out entryPoint, out callPath))
@@ -1191,12 +1189,44 @@ public static class TransparencyBuilder
                     continue;
                 }
 
-                var known = knownEntryPointIdsByPurl.TryGetValue(purl, out var ids) ? ids : knownEntryPointIdsByPurl[purl] = [];
-                if (known.Add(chainEntry.EntryPointId) && !package.EntryPointIds.Contains(chainEntry.EntryPointId))
+                var known = knownEntryPointIdsByPurl.TryGetValue(purl, out var ids) ? ids : knownEntryPointIdsByPurl[purl] = new HashSet<string>(package.EntryPointIds, StringComparer.Ordinal);
+                if (known.Add(chainEntry.EntryPointId))
                 {
                     package.EntryPointIds.Add(chainEntry.EntryPointId);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    ///     The nearest anonymous or local function around a source node that is itself an entry
+    ///     point (a route lambda), from the node's <c>functionId</c> and
+    ///     <c>enclosingFunctionIds</c>; null when none is.
+    /// </summary>
+    private static string? EnclosingEntryPointFunction<T>(DataFlowNode? node, Dictionary<string, T> entryPointsByMethodId)
+    {
+        if (node?.Properties.GetValueOrDefault("functionId") is not { } innermost)
+        {
+            return null;
+        }
+
+        if (entryPointsByMethodId.ContainsKey(innermost))
+        {
+            return innermost;
+        }
+
+        if (node.Properties.GetValueOrDefault("enclosingFunctionIds") is not { } enclosing)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(enclosing)?.FirstOrDefault(entryPointsByMethodId.ContainsKey);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

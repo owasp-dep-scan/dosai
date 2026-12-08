@@ -1199,10 +1199,13 @@ and `crypto` reuse them), plus one to `methods`.
   top-level method's id, which is the Cli entry point's own `MethodId`, so the reverse-walk
   resolution landed there and overwrote the line heuristic that had named the route. This is
   the defect behind the migration-5.0 note's promise that handler flows attribute to their
-  route: they now do, for every handler shape. Nodes
-  created inside an anonymous or local function now carry the function's own id in a
-  `functionId` property beside the enclosing method's `methodId`, and the chain prefers it when
-  the function is itself an entry point. The plain reproducer of the issue now reports the chain
+  route: they now do for handlers written in source. Nodes
+  created inside an anonymous or local function now carry the innermost function's id in a
+  `functionId` property beside the enclosing method's `methodId`. When that function is nested
+  in further anonymous or local functions, `enclosingFunctionIds` lists their ids, nearest
+  first, as a JSON array in a string (the `Properties` values are strings). The chain resolves
+  to the nearest of these functions that is itself an entry point, so a sink in a lambda or
+  local function inside a route lambda belongs to the route. The plain reproducer of the issue now reports the chain
   and both weaknesses (the source pass's and the IL pass's) on
   `ep:op:svc:minimal-api:_/Program.cs#POST:/import` with exposure `anonymous-http`, or
   `authenticated-http` when the route requires authorization; `GET /health` keeps nothing and

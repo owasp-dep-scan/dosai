@@ -6096,6 +6096,43 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         public IMethodSymbol? CurrentFunction { get; set; }
 
+        /// <summary>How many enclosing functions a node records; deeper nesting keeps the innermost ones.</summary>
+        private const int MaxEnclosingFunctions = 8;
+
+        /// <summary>
+        ///     Writes <c>functionId</c> (the innermost anonymous or local function around the node,
+        ///     other than <paramref name="method" /> itself) and, when that function is nested in
+        ///     further ones, <c>enclosingFunctionIds</c>: a JSON array of their ids, nearest first.
+        ///     A local function analyzed as its own root has no <see cref="CurrentFunction" />, so
+        ///     the walk starts from the method and records the functions it is declared in.
+        /// </summary>
+        private void RecordEnclosingFunctions(DataFlowNode node, IMethodSymbol method)
+        {
+            List<string>? ids = null;
+            ISymbol? current = CurrentFunction ?? method;
+            while (current is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } function &&
+                   (ids?.Count ?? 0) < MaxEnclosingFunctions)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(function, method))
+                {
+                    (ids ??= []).Add(Dosai.FormatMethodSignature(function));
+                }
+
+                current = function.ContainingSymbol;
+            }
+
+            if (ids is null)
+            {
+                return;
+            }
+
+            node.Properties["functionId"] = ids[0];
+            if (ids.Count > 1)
+            {
+                node.Properties["enclosingFunctionIds"] = JsonSerializer.Serialize(ids.GetRange(1, ids.Count - 1));
+            }
+        }
+
         public void RecordDiagnostic(string message)
         {
             if (!result.Diagnostics.Contains(message, StringComparer.Ordinal))
@@ -6394,12 +6431,11 @@ public static partial class DataFlowAnalyzer
                 // chains can link taint nodes to concrete graph paths.
                 node.Properties["methodId"] = Dosai.FormatMethodSignature(method);
                 // Inside an anonymous or local function the node keeps the enclosing method's
-                // id and carries the function's own id beside it, so a chain can name the
-                // function's entry point directly when it is one (issue #140).
-                if (CurrentFunction is { } function && !SymbolEqualityComparer.Default.Equals(function, method))
-                {
-                    node.Properties["functionId"] = Dosai.FormatMethodSignature(function);
-                }
+                // id and carries the functions around it beside it, innermost first, so a chain
+                // can name the nearest one that is an entry point (issue #140): a route lambda
+                // whose sink sits in a nested lambda or local function still belongs to its
+                // route, and so does a route lambda registered inside a UseEndpoints callback.
+                RecordEnclosingFunctions(node, method);
             }
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;

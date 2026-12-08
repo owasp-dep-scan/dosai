@@ -226,6 +226,53 @@ app.MapPost("/a", (HttpRequest request) => JsonConvert.DeserializeObject<Diction
 
 app.Run();
 """, "ep:op:svc:minimal-api:_/Program.cs#POST:/a"
+        },
+        // The sink sits in a lambda nested in the route lambda: the flow still belongs to the
+        // route, the nearest enclosing function that is an entry point.
+        {
+            "nested-lambda", """
+using Newtonsoft.Json;
+
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+
+app.MapGet("/health", () => Results.Ok("ok"));
+app.MapPost("/import", (HttpRequest request) =>
+{
+    Func<object?> work = () =>
+    {
+        using var reader = new StreamReader(request.Body);
+        return JsonConvert.DeserializeObject<Dictionary<string, string>>(reader.ReadToEnd());
+    };
+    return Results.Ok(work());
+});
+
+app.Run();
+""", ImportEp
+        },
+        // The sink sits in a local function declared inside the route lambda, which the walk
+        // analyzes as its own root.
+        {
+            "local-function-in-route", """
+using Newtonsoft.Json;
+
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+
+app.MapGet("/health", () => Results.Ok("ok"));
+app.MapPost("/import", (HttpRequest request) =>
+{
+    object? Parse()
+    {
+        using var reader = new StreamReader(request.Body);
+        return JsonConvert.DeserializeObject<Dictionary<string, string>>(reader.ReadToEnd());
+    }
+
+    return Results.Ok(Parse());
+});
+
+app.Run();
+""", ImportEp
         }
     };
 
