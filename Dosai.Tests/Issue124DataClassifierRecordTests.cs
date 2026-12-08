@@ -112,4 +112,18 @@ public record MedicalInfo(string Diagnosis);
 """);
         Assert.Equal(["financial", "health"], classifications);
     }
+
+    [Fact]
+    public void SourceTypesUnderFrameworkNamedNamespaces_AreStillWalked()
+    {
+        // Application code may live under a Microsoft.* or System.* namespace (eShopOnWeb's
+        // Microsoft.eShopWeb.PublicApi.AuthenticateRequest); only metadata types of the
+        // runtime are skipped.
+        var classifications = Classifications("""
+public record PaymentRequest(string CardNumber, Microsoft.Shop.Api.Login Login, System.Shop.Contact Contact);
+namespace Microsoft.Shop.Api { public class Login { public string Password { get; set; } } }
+namespace System.Shop { public class Contact { public string Email { get; set; } } }
+""");
+        Assert.Equal(["credential", "financial", "pii"], classifications);
+    }
 }

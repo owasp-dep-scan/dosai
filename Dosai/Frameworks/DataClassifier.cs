@@ -266,22 +266,23 @@ public static class DataClassifier
         type.GetAttributes().Any(attribute => attribute.AttributeClass?.Name is "JsonPolymorphicAttribute" or "JsonUnionAttribute");
 
     /// <summary>
-    ///     A framework type (System.* and Microsoft.* namespaces and the assemblies that carry
-    ///     them): its members are runtime surface, never request data, so the walk does not
-    ///     enter it (issue #124; a record's EqualityContract is a System.Type, and Type.FullName
-    ///     matched the fullname pii keyword).
+    ///     A framework type: one read from metadata whose namespace is <c>System</c> or under it
+    ///     (System.Type, System.Reflection.*). Its members are runtime surface, never request
+    ///     data, so the walk does not enter it (issue #124: a record's EqualityContract is a
+    ///     System.Type, and Type.FullName matched the fullname pii keyword). A type declared in
+    ///     the analyzed source is always walked, whatever its namespace: application code lives
+    ///     under <c>Microsoft.*</c> namespaces too (eShopOnWeb's
+    ///     <c>Microsoft.eShopWeb.PublicApi.AuthenticateRequest</c>).
     /// </summary>
     private static bool IsFrameworkType(ITypeSymbol type)
     {
-        var namespaceName = type.ContainingNamespace?.ToDisplayString();
-        if (namespaceName is "System" || namespaceName is "Microsoft" ||
-            namespaceName is not null && (namespaceName.StartsWith("System.", StringComparison.Ordinal) || namespaceName.StartsWith("Microsoft.", StringComparison.Ordinal)))
+        if (type.Locations.Any(static location => location.IsInSource))
         {
-            return true;
+            return false;
         }
 
-        var assemblyName = type.ContainingAssembly?.Name;
-        return assemblyName is "System" or "mscorlib" or "netstandard" ||
-               assemblyName is not null && (assemblyName.StartsWith("System.", StringComparison.Ordinal) || assemblyName.StartsWith("Microsoft.", StringComparison.Ordinal));
+        var namespaceName = type.ContainingNamespace?.ToDisplayString();
+        return namespaceName is "System" ||
+               namespaceName is not null && namespaceName.StartsWith("System.", StringComparison.Ordinal);
     }
 }
