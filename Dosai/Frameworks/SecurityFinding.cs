@@ -14,7 +14,7 @@ public sealed class SecurityFinding
     public required string Kind { get; set; }
     public required string Title { get; set; }
     /// <summary>info / low / medium / high.</summary>
-    public string Severity { get; set; } = "Medium";
+    public string Severity { get; set; } = "medium";
     public string? Cwe { get; set; }
     public string? EndpointId { get; set; }
     public string? Route { get; set; }

@@ -702,7 +702,6 @@ public class CommandLine
         }
     }
 
-    /// <summary>Build wins when both flags are given (build implies restore).</summary>
     /// <summary>
     ///     Applies the analyst's --trust-package-folder values for the command's run; refused
     ///     values (relative, UNC, missing) are named in the report's Diagnostics by the restore

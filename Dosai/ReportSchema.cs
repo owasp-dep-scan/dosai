@@ -98,9 +98,8 @@ internal static class ReportSchema
         ["ExploitChain.Exposure"] = Exposures,
         // TrustZones constants (Frameworks/ServiceModel.cs).
         ["ServiceComponent.TrustZone"] = [Frameworks.TrustZones.Public, Frameworks.TrustZones.Authenticated, Frameworks.TrustZones.Internal, Frameworks.TrustZones.External, Frameworks.TrustZones.Unknown],
-        // SeverityRank's table; see Severities.
-        ["WeaknessCandidate.Severity"] = Severities,
-        ["DataFlowSlice.Severity"] = Severities,
+        // SeverityRank's table; see Severities. Slice and weakness severities are left open: a
+        // --patterns file's severity passes through to them as written.
         ["SecurityFinding.Severity"] = Severities,
         // The one scope a flow can carry today (TransparencyBuilder.DependencyScope).
         ["DataFlowSlice.Scope"] = [TransparencyBuilder.DependencyScope],

@@ -28,8 +28,10 @@ public sealed class Issue135ReportSchemaTests
         var mismatches = new List<string>();
         foreach (var report in Reports)
         {
-            var generated = ReportSchema.GenerateText(report);
-            var checkedIn = File.ReadAllText(CheckedInSchemaPath(report));
+            // Line endings follow the platform's writer and the checkout's settings; the
+            // content is what must match.
+            var generated = ReportSchema.GenerateText(report).ReplaceLineEndings("\n");
+            var checkedIn = File.ReadAllText(CheckedInSchemaPath(report)).ReplaceLineEndings("\n");
             if (!string.Equals(generated, checkedIn, StringComparison.Ordinal))
             {
                 mismatches.Add(report);

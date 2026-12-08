@@ -1127,11 +1127,11 @@ public static class NuGetRestoreCache
 
             if (IsUncShaped(value))
             {
-                refusals.Add($"trusted package folder '{value}' was refused: UNC network paths are not accepted.");
+                refusals.Add($"trusted package folder '{value}' was refused: network (UNC) and device paths are not accepted.");
                 continue;
             }
 
-            if (!Path.IsPathRooted(value))
+            if (!Path.IsPathFullyQualified(value))
             {
                 refusals.Add($"trusted package folder '{value}' was refused: the path is not absolute.");
                 continue;

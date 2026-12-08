@@ -729,14 +729,7 @@
             "type": "string"
           },
           "Severity": {
-            "type": "string",
-            "enum": [
-              "info",
-              "low",
-              "medium",
-              "high",
-              "critical"
-            ]
+            "type": "string"
           },
           "Scope": {
             "type": [
@@ -1312,14 +1305,7 @@
             "type": "string"
           },
           "Severity": {
-            "type": "string",
-            "enum": [
-              "info",
-              "low",
-              "medium",
-              "high",
-              "critical"
-            ]
+            "type": "string"
           },
           "ConfidenceReasons": {
             "type": "array",

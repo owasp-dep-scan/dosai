@@ -151,8 +151,10 @@ folder.
 This is an explicit trust decision by the analyst and it re-opens the dependency load
 confusion the default rule closes: a folder named this way is treated like the analyst's own
 `NUGET_PACKAGES`, so anything planted there becomes a metadata reference for the scan. The
-mechanics stay the same as for configured folders - the value must be absolute, local, never
-UNC, and is resolved before comparison - and a folder that fails the checks (relative, UNC,
+mechanics stay the same as for configured folders: the value must be an absolute local path,
+never a network (UNC) or device path, and it is compared with the `packageFolders` entry by
+full path, so it must name the folder the way the assets file does (a symbolic link such as
+`/tmp` for `/private/tmp` does not match). A folder that fails the checks (relative, UNC,
 or not existing) is refused with a `Diagnostics` entry naming the value; the skip diagnostic
 for an untrusted `packageFolders` entry names the option so the analyst can find it. Changing
 NuGet's own configuration instead (`NUGET_FALLBACK_PACKAGES`, the user-level `NuGet.Config`)

@@ -83,7 +83,7 @@ jobs:
     - name: Validate the methods smoke output against the report schema
       env:
         DOSAI_SCHEMA_VALIDATE_METHODS: /tmp/dosai-methods.json
-      run: dotnet test --no-build ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
+      run: dotnet test ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
 
   smoke-dataflows:
     runs-on: ubuntu-latest
@@ -130,7 +130,7 @@ jobs:
     - name: Validate the dataflows smoke output against the report schema
       env:
         DOSAI_SCHEMA_VALIDATE_DATAFLOWS: /tmp/dosai-dataflows.json
-      run: dotnet test --no-build ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
+      run: dotnet test ./Dosai.Tests/Dosai.Tests.csproj --filter "FullyQualifiedName~Issue135ReportSchemaTests.EnvironmentNamedReports"
     - name: Assembly-only dataflow smoke
       run: |
         set -euo pipefail
