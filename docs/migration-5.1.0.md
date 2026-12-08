@@ -1228,21 +1228,25 @@ the route patterns of both apps, and two same-named controllers in different pro
 into one controller carrying both class routes. Registrations and controllers are now scoped
 by project:
 
-- A conventional pattern reaches the controllers of the project that registers it and of every
-  project that project references through `ProjectReference`, transitively, never the
-  controllers of a sibling app. A controller or a registration in a file no project owns (a
+- A conventional pattern reaches the controllers of the project that registers it, of every
+  project that project references through `ProjectReference`, transitively, and of every
+  project that references it (a library whose extension method registers the routes of the
+  app that calls it), never the controllers of a sibling app. A controller or a registration in a file no project owns (a
   file-based app) keeps the historical unscoped behaviour, so a bare-directory scan is
   unchanged.
 - Two controllers with the same full name in different projects stay two controllers: their
-  class routes come from their own declarations, and their actions from their own projects'
-  members (inherited actions still apply). They share one service id, the controller's full
+  class attributes (`[Route]`, `[Area]`, `[ApiController]`, `[NonController]`, `[Authorize]`,
+  `[AllowAnonymous]`) come from their own project's declarations, and their actions from their
+  own projects' members (inherited actions still apply). Each keeps its own conventional row
+  when both apps map the same path. A class `[Route]` is read whether its template is
+  positional, named (`template:`) or written through an alias of `RouteAttribute`. They share one service id, the controller's full
   name, so the service is emitted once and carries the routes of both.
 - One registration made twice by one app maps two endpoints, the way ASP.NET maps them, so the
   row appears twice; two different patterns that expand to the same verb and path still
   collapse to one row as before.
 - The assembly-only pass names the assembly behind every conventional registration it reads
-  from IL and expands a controller only under the registrations of its own assembly and of the
-  assemblies that reference it, so two apps' build outputs scanned side by side each keep
+  from IL and expands a controller only under the registrations of its own assembly, of the
+  assemblies that reference it and of the assemblies it references, so two apps' build outputs scanned side by side each keep
   their own routes.
 
 ## Record request types no longer classify through EqualityContract (issue #124, fix)
@@ -1252,9 +1256,10 @@ The data classifier walked every member of a request type, including the compile
 `Type.FullName`, which matches the `fullname` pii keyword: a `PaymentRequest(string
 CardNumber, decimal Amount)` record was reported as carrying pii beside its financial entry.
 Implicitly declared members are skipped now (`ISymbol.IsImplicitlyDeclared`), and the walk
-does not enter framework types (System.* and Microsoft.* namespaces and the assemblies that
-carry them), whose members are runtime surface rather than request data. Nested user types
-are still walked, so a record holding another record keeps that record's classifications.
+does not enter the members of runtime types (metadata types under the `System` namespace),
+which are runtime surface rather than request data. A generic runtime type such as `Task<T>`
+or `List<T>` is walked through its type arguments, and source types are walked whatever their
+namespace, so a record holding another record keeps that record's classifications.
 
 ## Analyst-named trusted package folders (issue #138, additive option)
 

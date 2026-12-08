@@ -611,12 +611,13 @@ internal static class AssemblyEndpointAnalyzer
 
         /// <summary>
         ///     The registrations that reach one assembly's controllers: those the assembly made
-        ///     itself and those of every assembly that loads it, never a sibling app's
-        ///     (issue #173). A registration without a source (the no-host fallback) reaches
-        ///     every assembly as before.
+        ///     itself, those of every assembly that loads it, and those of every assembly it
+        ///     loads (a package whose extension method registers the app's routes), never a
+        ///     sibling app's (issue #173). A registration without a source (the no-host
+        ///     fallback) reaches every assembly as before.
         /// </summary>
         public List<IlConventionalTemplate> TemplatesFor(int file) =>
-            Templates.Where(template => template.SourceFile < 0 || ReachOf(template.SourceFile).Contains(file)).ToList();
+            Templates.Where(template => template.SourceFile < 0 || ReachOf(template.SourceFile).Contains(file) || ReachOf(file).Contains(template.SourceFile)).ToList();
     }
 
     private static string TypeKey(string namespaceName, string name) =>

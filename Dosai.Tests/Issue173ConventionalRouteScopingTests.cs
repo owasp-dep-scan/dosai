@@ -185,6 +185,246 @@ public class HealthController : Controller
         Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(actual, StringComparer.Ordinal),
             $"expected [{string.Join(" | ", expected.Order(StringComparer.Ordinal))}] got [{string.Join(" | ", actual)}]");
 
+    /// <summary>
+    ///     Builds one app of the fixture and copies its bin/Debug/net11.0 output into
+    ///     <paramref name="output" />, skipping files already there (a library both apps load).
+    ///     Both output streams are read while the build runs: a build that fills the pipe
+    ///     before exiting would otherwise wait on the reader forever.
+    /// </summary>
+    private static void BuildInto(TempDir fixture, string app, string output)
+    {
+        using var build = new System.Diagnostics.Process();
+        build.StartInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "dotnet",
+            Arguments = $"build \"{System.IO.Path.Combine(PhysicalPath(fixture.Path), app, $"{app}.csproj")}\" -v:quiet",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        var log = new System.Text.StringBuilder();
+        build.OutputDataReceived += (_, line) => { lock (log) log.AppendLine(line.Data); };
+        build.ErrorDataReceived += (_, line) => { lock (log) log.AppendLine(line.Data); };
+        build.Start();
+        build.BeginOutputReadLine();
+        build.BeginErrorReadLine();
+        build.WaitForExit();
+        lock (log)
+        {
+            Assert.True(build.ExitCode == 0, log.ToString());
+        }
+
+        foreach (var file in Directory.GetFiles(System.IO.Path.Combine(fixture.Path, app, "bin", "Debug", "net11.0")))
+        {
+            var target = System.IO.Path.Combine(output, System.IO.Path.GetFileName(file));
+            if (!File.Exists(target))
+            {
+                File.Copy(file, target);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The path with every symbolic link resolved. On macOS the temporary directory sits
+    ///     under /var, a link to /private/var, and a restore started through the link path
+    ///     records a ProjectReference as a plain file reference, which the assembly scope then
+    ///     treats as a dependency.
+    /// </summary>
+    private static string PhysicalPath(string path)
+    {
+        var full = System.IO.Path.GetFullPath(path);
+        var root = System.IO.Path.GetPathRoot(full)!;
+        var current = root;
+        foreach (var segment in full[root.Length..].Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = System.IO.Path.Combine(current, segment);
+            if (new DirectoryInfo(current) is { LinkTarget: not null } link && link.ResolveLinkTarget(true) is { } target)
+            {
+                current = target.FullName;
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>A class library whose extension method registers the default conventional route for the app that calls it.</summary>
+    private static void WriteRoutesLibrary(TempDir fixture)
+    {
+        var directory = System.IO.Path.Combine(fixture.Path, "Lib");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(System.IO.Path.Combine(directory, "Lib.csproj"), """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+</Project>
+""");
+        File.WriteAllText(System.IO.Path.Combine(directory, "Routes.cs"), """
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+
+namespace Lib;
+
+public static class Routes
+{
+    public static void MapMine(this IEndpointRouteBuilder endpoints) =>
+        endpoints.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");
+}
+""");
+    }
+
+    private static List<string> AuthRows(string path) =>
+        (JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!.ApiEndpoints ?? [])
+            .Where(endpoint => endpoint.Framework == "aspnetcore-mvc")
+            .Select(endpoint => $"{endpoint.HttpMethod} {endpoint.Path} {endpoint.FilePath} anonymous={endpoint.AllowAnonymous} authorize={endpoint.AuthorizationRequired == true}")
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+    [Fact]
+    public void AssemblyOnly_PackageRegistration_MapsTheReferencingAppsControllers()
+    {
+        // Lib.dll's MapMine registers the default route and Shop calls it; Admin neither
+        // references Lib nor registers a conventional route. ASP.NET maps, Shop first:
+        //   ANY /{controller=Home}/{action=Index}/{id?} CatalogController.Index
+        //   GET /shop HomeController.Index
+        //   GET /panel HomeController.Index
+        using var fixture = new TempDir();
+        WriteRoutesLibrary(fixture);
+        WriteApp(fixture, "Shop", "app.MapMine();", "using Lib;\n" + RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController",
+            projectReference: System.IO.Path.Combine("..", "Lib", "Lib.csproj"));
+        WriteApp(fixture, "Admin", MapControllersRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
+        var output = System.IO.Path.Combine(fixture.Path, "out");
+        Directory.CreateDirectory(output);
+        foreach (var app in new[] { "Shop", "Admin" })
+        {
+            BuildInto(fixture, app, output);
+        }
+
+        var rows = Rows(output, framework: "assembly-il")
+            .Select(row => string.Join(" ", row.Split(' ').Take(3)))
+            .ToList();
+        AssertRows(rows,
+            "ANY /Catalog/Index/{id} CatalogController.Index",
+            "GET /shop HomeController.Index",
+            "GET /panel HomeController.Index");
+    }
+
+    [Fact]
+    public void LibraryRegistration_MapsTheReferencingAppsControllers()
+    {
+        // The registration lives in Lib's extension method and Shop calls it: ASP.NET maps
+        // Shop's CatalogController under it (ANY /{controller=Home}/{action=Index}/{id?}
+        // CatalogController.Index), and Admin, which neither references Lib nor registers a
+        // conventional route, keeps only its attribute route.
+        using var fixture = new TempDir();
+        WriteRoutesLibrary(fixture);
+        WriteApp(fixture, "Shop", "app.MapMine();", "using Lib;\n" + RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController",
+            projectReference: System.IO.Path.Combine("..", "Lib", "Lib.csproj"));
+        WriteApp(fixture, "Admin", MapControllersRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
+
+        AssertRows(Rows(fixture.Path),
+            "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
+            "GET /shop HomeController.Index Shop/Program.cs",
+            "GET /panel HomeController.Index Admin/Program.cs");
+    }
+
+    [Fact]
+    public void RouteTemplate_IsReadWhenNamedOrAliased()
+    {
+        // [Route(template: "...")] and a using alias of RouteAttribute are class routes to
+        // ASP.NET: GET /api/items ItemsController.List and GET /api/aliased
+        // AliasedController.Get, beside the conventional CatalogController.Index.
+        using var fixture = new TempDir();
+        WriteApp(fixture, "Shop", MapDefaultRegistration, """
+using R = Microsoft.AspNetCore.Mvc.RouteAttribute;
+
+[Route(template: "api/items")]
+public class ItemsController : Controller
+{
+    [HttpGet]
+    public IActionResult List() => Ok();
+}
+
+[R("api/aliased")]
+public class AliasedController : Controller
+{
+    [HttpGet]
+    public IActionResult Get() => Ok();
+}
+""", "CatalogController");
+
+        AssertRows(Rows(fixture.Path),
+            "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
+            "GET /api/aliased AliasedController.Get Shop/Program.cs",
+            "GET /api/items ItemsController.List Shop/Program.cs");
+    }
+
+    [Fact]
+    public void SameNamedControllers_KeepTheirOwnAuthorizationAttributes()
+    {
+        // Shop's Web.HomeController allows anonymous access and Admin's requires
+        // authorization; ASP.NET applies each attribute only to its own app's controller.
+        using var fixture = new TempDir();
+        WriteApp(fixture, "Shop", MapDefaultRegistration, "using Microsoft.AspNetCore.Authorization;\n" + RoutedHomeInWebNamespace
+            .Replace("%ROUTE%", "shop", StringComparison.Ordinal)
+            .Replace("    [Route(", "    [AllowAnonymous]\n    [Route(", StringComparison.Ordinal), "CatalogController");
+        WriteApp(fixture, "Admin", AdminRegistration, "using Microsoft.AspNetCore.Authorization;\n" + RoutedHomeInWebNamespace
+            .Replace("%ROUTE%", "panel", StringComparison.Ordinal)
+            .Replace("    [Route(", "    [Authorize]\n    [Route(", StringComparison.Ordinal), "UsersController");
+
+        var rows = AuthRows(fixture.Path).Where(row => row.Contains("/shop ", StringComparison.Ordinal) || row.Contains("/panel ", StringComparison.Ordinal)).ToList();
+        AssertRows(rows,
+            "GET /shop Shop/Program.cs anonymous=True authorize=False",
+            "GET /panel Admin/Program.cs anonymous=False authorize=True");
+    }
+
+    [Fact]
+    public void SameNamedControllers_NonControllerInOneAppLeavesTheOtherAlone()
+    {
+        // Admin marks its Web.HomeController [NonController], so ASP.NET maps no route for it;
+        // Shop's same-named controller is still a controller.
+        using var fixture = new TempDir();
+        WriteApp(fixture, "Shop", MapDefaultRegistration, RoutedHomeInWebNamespace.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
+        WriteApp(fixture, "Admin", AdminRegistration, RoutedHomeInWebNamespace
+            .Replace("%ROUTE%", "panel", StringComparison.Ordinal)
+            .Replace("    [Route(", "    [NonController]\n    [Route(", StringComparison.Ordinal), "UsersController");
+
+        AssertRows(Rows(fixture.Path),
+            "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
+            "GET /shop HomeController.Index Shop/Program.cs",
+            "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs");
+    }
+
+    [Fact]
+    public void SameNamedConventionalControllers_UnderEachAppsDefaultRoute_KeepOneRowEach()
+    {
+        // Both apps declare an attribute-less Web.HomeController and call
+        // MapDefaultControllerRoute(): ASP.NET maps ANY /{controller=Home}/{action=Index}/{id?}
+        // HomeController.Index in each app.
+        const string conventionalWebHome = """
+namespace Web
+{
+    public class HomeController : Controller
+    {
+        public IActionResult Index() => Ok();
+    }
+}
+""";
+        using var fixture = new TempDir();
+        WriteApp(fixture, "Shop", MapDefaultRegistration, conventionalWebHome, "CatalogController");
+        WriteApp(fixture, "Admin", MapDefaultRegistration, conventionalWebHome, "UsersController");
+
+        AssertRows(Rows(fixture.Path),
+            "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
+            "ANY /Home/Index/{id} HomeController.Index Shop/Program.cs",
+            "ANY /Users/Index/{id} UsersController.Index Admin/Program.cs",
+            "ANY /Home/Index/{id} HomeController.Index Admin/Program.cs");
+    }
+
     [Fact]
     public void TwoApps_EachControllerKeepsOnlyItsOwnAppsConventions()
     {
@@ -360,21 +600,7 @@ public partial class HomeController
         Directory.CreateDirectory(output);
         foreach (var app in new[] { "Shop", "Admin" })
         {
-            var build = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = $"build \"{System.IO.Path.Combine(fixture.Path, app, $"{app}.csproj")}\" -v:quiet",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            });
-            Assert.NotNull(build);
-            build.WaitForExit();
-            Assert.True(build.ExitCode == 0, build.StandardOutput.ReadToEnd() + build.StandardError.ReadToEnd());
-            foreach (var file in Directory.GetFiles(System.IO.Path.Combine(fixture.Path, app, "bin", "Debug", "net11.0")))
-            {
-                File.Copy(file, System.IO.Path.Combine(output, Path.GetFileName(file)));
-            }
+            BuildInto(fixture, app, output);
         }
 
         var rows = Rows(output, framework: "assembly-il")
