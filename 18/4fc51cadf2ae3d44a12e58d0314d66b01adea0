@@ -1,0 +1,21 @@
+Dosai/Frameworks/DataClassifier.cs
+  s_00d0363448816a::t_77cbd38f605b4b 269-275,279,281,284-286
+Dosai.Tests/Issue124DataClassifierRecordTests.cs
+  s_00d0363448816a::t_829aaa1f422617 115-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "184fc51cadf2ae3d44a12e58d0314d66b01adea0",
+  "prompts": {},
+  "sessions": {
+    "s_00d0363448816a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "634b0366-f650-4605-8f18-b9c5f2f1054e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
