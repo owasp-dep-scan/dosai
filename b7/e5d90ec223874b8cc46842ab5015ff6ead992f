@@ -1,0 +1,52 @@
+Dosai.Tests/Corpus/README.md
+  s_f567d65578b3c6::t_da414fd28309b4 83
+  s_f567d65578b3c6::t_34f7767998b1c9 43
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  s_f567d65578b3c6::t_9975b48485ad98 226
+  s_f567d65578b3c6::t_084174b8d09ecc 70-79,81-86
+  s_f567d65578b3c6::t_731539fa62ab9f 1-16,23-24,31-43,50-69,87-93,97-101,105-124,126-131,133,135,137-140,144-149,151,155-160,166-189,191-195,201-202,208,221,223-225,227-254
+  s_f567d65578b3c6::t_29686b9cfe2d32 190
+  s_f567d65578b3c6::t_aabf919e48d790 80
+  s_f567d65578b3c6::t_5211441f022909 25-30,44-49
+  s_f567d65578b3c6::t_83b80447a7f6d1 17-22
+  s_f567d65578b3c6::t_71b45faadf2ae2 134
+  s_f567d65578b3c6::t_2693244eb474c3 141-143
+  s_f567d65578b3c6::t_aa154a107cbbdc 94-96,102-104,125,132,136,150,152-154,161-165,196-200
+  s_f567d65578b3c6::t_d6faa44f2076f8 203,206-207,209-214,216-220,222
+  s_f567d65578b3c6::t_acbb7720f3a861 204-205
+  s_f567d65578b3c6::t_a32beeabb857ae 215
+Dosai.Tests/Corpus/setup.sh
+  s_f567d65578b3c6::t_1f6e340a3b472a 1415-1420,1445-1450
+  s_f567d65578b3c6::t_24ef64b09842e1 1410-1414,1421-1444,1451-1463
+Dosai/DataFlowAssembly.cs
+  s_f567d65578b3c6::t_e88d339f5f9217 5369-5378,5383-5385
+Dosai/DataFlow.cs
+  s_f567d65578b3c6::t_43fe0ee2169c73 6559-6566
+  s_f567d65578b3c6::t_a4db432cd6338c 713-714
+  s_f567d65578b3c6::t_2c455391dccb47 333-336,338,341
+  s_f567d65578b3c6::t_27fd04aab51bf3 928-943,6498
+  s_f567d65578b3c6::t_a94e5261b4eaa7 909
+  s_f567d65578b3c6::t_192445b11fb267 6486-6487,6494-6497
+  s_f567d65578b3c6::t_63d61072781f5b 6109
+  s_f567d65578b3c6::t_4b0d3d1064d6bd 6474-6478,6484-6485,6488-6493
+  s_f567d65578b3c6::t_1a37378919ac5b 898-901,903-908,910-915,918-927
+  s_f567d65578b3c6::t_610de8844df535 6499
+docs/ARCHITECTURE.md
+  s_f567d65578b3c6::t_b9494fb043c2be 168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7e5d90ec223874b8cc46842ab5015ff6ead992f",
+  "prompts": {},
+  "sessions": {
+    "s_f567d65578b3c6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}

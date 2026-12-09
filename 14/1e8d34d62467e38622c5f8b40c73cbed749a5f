@@ -1,0 +1,26 @@
+Dosai.Tests/Issue83AssemblyCopyTests.cs
+  s_f567d65578b3c6::t_c613037e950699 189-190,193
+  s_f567d65578b3c6::t_db27d1c43f3763 160-161,164
+  s_f567d65578b3c6::t_2c8c8e212296be 83-86,93-94
+AGENTS.md
+  s_f567d65578b3c6::t_474e36cf673845 521-526
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  s_f567d65578b3c6::t_b9fc35ac3ea7ec 197-198
+  s_f567d65578b3c6::t_97389334f099bd 160-162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "141e8d34d62467e38622c5f8b40c73cbed749a5f",
+  "prompts": {},
+  "sessions": {
+    "s_f567d65578b3c6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_5",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
