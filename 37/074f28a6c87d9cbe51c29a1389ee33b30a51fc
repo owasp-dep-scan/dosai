@@ -1,0 +1,43 @@
+Dosai/AssemblyScope.cs
+  s_ead55026ee7363::t_64f4610a2ff0a7 37-38
+Dosai/DependencyAssemblies.cs
+  s_ead55026ee7363::t_5d1c310260d020 17-20
+  s_ead55026ee7363::t_47d828b2773938 136-144
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  s_ead55026ee7363::t_230173069212e7 52
+  s_ead55026ee7363::t_2bfc30a7639784 316
+  s_ead55026ee7363::t_e9e73578825053 246
+  s_ead55026ee7363::t_9378d4f7e1eb69 1-51,53-66,68-149,293-296,298,300-301,303,306-315,317-333,335-351
+  s_ead55026ee7363::t_ebd0b9571967d4 334
+  s_ead55026ee7363::t_ea2015ed800633 67
+  s_ead55026ee7363::t_12616e613b4880 272-282,284-288,290-292
+  s_ead55026ee7363::t_002f496b641a0b 297,299,302,304-305
+  s_ead55026ee7363::t_dba738390d8bdf 208
+  s_ead55026ee7363::t_c0f1a67162dc8a 283,289
+  s_ead55026ee7363::t_a0a307a4a2b80d 150-207,209-245,247-271
+Dosai/PackageUrlResolver.cs
+  s_ead55026ee7363::t_3c0be15dc31492 869,876
+  s_ead55026ee7363::t_5090e168459c43 826-828
+  s_ead55026ee7363::t_e99e985eaf3ddd 1112
+  s_ead55026ee7363::t_986c31f2f11095 648-655
+  s_ead55026ee7363::t_103b53ab68e269 783-786,789-799,801-825,829-862,878-905
+  s_ead55026ee7363::t_ccaf29553c4af7 208-212
+  s_ead55026ee7363::t_5888bf6c6ccc43 800
+  s_ead55026ee7363::t_d10c8f227ed15e 863-868,870-875,877
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37074f28a6c87d9cbe51c29a1389ee33b30a51fc",
+  "prompts": {},
+  "sessions": {
+    "s_ead55026ee7363": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_3",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": null
+    }
+  }
+}
