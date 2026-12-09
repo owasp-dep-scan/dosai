@@ -1,0 +1,47 @@
+docs/compiler-engineering.md
+  s_b4367951a1cb68::t_6b9b3742c1c5dc 513
+AGENTS.md
+  s_b4367951a1cb68::t_59862370a969d1 207-213
+Dosai.Tests/Issue168OverloadIdentityFallbackTests.cs
+  s_b4367951a1cb68::t_75c057c18bba2a 118,121-145
+  s_b4367951a1cb68::t_0aa95072d4e34d 120,207-225
+  s_b4367951a1cb68::t_cc1b349d33b009 226-231,242-250,252,256-257,260-261
+  s_c3a8a9b4e25d76::t_218f89af5429bb 119
+Dosai/Reachability.cs
+  s_b4367951a1cb68::t_651bdde7db6fea 290-293
+  s_b4367951a1cb68::t_64883faf71944b 132,147,149,155,160
+  s_b4367951a1cb68::t_79e4f6cbae76fc 399-408
+  s_b4367951a1cb68::t_87ae6ed742912d 78-80,82-89,93-96,106,114,122-126,128,131,148,150,152-154,157,161-165,167,170-177,179,183,278,280
+  s_b4367951a1cb68::t_0f5aa7255ddfa4 178
+  s_b4367951a1cb68::t_9777da615aa625 261,268,270,272,274,276,284,288,303,320,328,332-357
+  s_b4367951a1cb68::t_8ece4152a79db0 121,127,151,156,158-159,186-192,194-195,197-202,204,206-217,220,224-231,233-253,255-258,262-264,266-267,269,271,273,275,283
+  s_b4367951a1cb68::t_7665426c820258 259-260,277,279,281-282,286-287,289,409,438
+Dosai/Dosai.cs
+  s_b4367951a1cb68::t_418dd71b313f10 1740-1746,1757-1759
+  s_b4367951a1cb68::t_a88ebfd3f7e178 1747,1777-1805
+  s_b4367951a1cb68::t_e1ae1dfb8910dd 1750,1752,1754,1756,1760-1761
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "075627d15e72f9bf6973a14a1798ac6c0521cbf2",
+  "prompts": {},
+  "sessions": {
+    "s_b4367951a1cb68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_7",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_c3a8a9b4e25d76": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2d84a169-d07b-4980-a6f3-e81ec939ae19",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
