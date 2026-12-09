@@ -112,6 +112,7 @@ internal sealed class MsBuildProject
             projectFile,
             "-restore",
             "-t:Build",
+            "-p:Configuration=Release",
             "-nologo",
             "-nodeReuse:false",
             "-p:UseSharedCompilation=false",
