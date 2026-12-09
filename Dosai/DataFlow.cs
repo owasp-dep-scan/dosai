@@ -762,10 +762,11 @@ public static partial class DataFlowAnalyzer
         result.Statistics.SliceCount = result.Slices.Count;
         result.Statistics.DependencySliceCount = result.Slices.Count(TransparencyBuilder.IsDependencySlice);
         // Framework entry points carry stable ids (ep:op:...); analyzer/Cli entry points get
-        // sequential ids appended after them. The analyzer path is VB-only (providers own every
-        // C# endpoint) and merges through the same dedup as methods mode, rebuilding entry
-        // points from provider endpoints produced a second, MethodId-less copy of each.
-        var legacyEntryPoints = DebugLog.Measure("dataflows.legacy-entry-points", () => TransparencyBuilder.BuildEntryPoints(ApiEndpointAnalyzer.GetApiEndpoints(path)));
+        // sequential ids appended after them. The analyzer path covers what no provider owns
+        // (providers own every C# endpoint and, since #170, the Visual Basic MVC controllers)
+        // and merges through the same dedup as methods mode; rebuilding entry points from
+        // provider endpoints produced a second, MethodId-less copy of each.
+        var legacyEntryPoints = DebugLog.Measure("dataflows.legacy-entry-points", () => TransparencyBuilder.BuildEntryPoints(ApiEndpointAnalyzer.WithoutFrameworkCoverage(ApiEndpointAnalyzer.GetApiEndpoints(path), frameworkResult.ApiEndpoints)));
         // Endpoints of assembly-only inputs (controller attributes and Map* registrations in IL).
         var ilEndpoints = DebugLog.Measure("dataflows.assembly-endpoints", () => AssemblyEndpointAnalyzer.Analyze(path, null, result.Diagnostics));
         var frameworkEntryPoints = Depscan.Dosai.MergeEntryPoints(legacyEntryPoints, [.. frameworkResult.EntryPoints, .. ilEndpoints.EntryPoints]);

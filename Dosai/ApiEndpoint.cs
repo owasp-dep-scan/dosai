@@ -106,6 +106,35 @@ public static partial class ApiEndpointAnalyzer
             .ToList();
     }
 
+    /// <summary>
+    ///     The legacy rows no framework provider owns: a provider endpoint that names the same
+    ///     method in the same file replaced the row the syntax-only pass would emit (issue #170,
+    ///     where Visual Basic MVC controllers moved to the MVC provider). The provider's row is
+    ///     the one to keep: it carries the class route and the inheritance rules the syntax-only
+    ///     pass does not apply. Rows the provider did not cover stay, so a Visual Basic tree
+    ///     whose compilation binds nothing keeps its syntax-only rows.
+    /// </summary>
+    public static List<ApiEndpoint> WithoutFrameworkCoverage(List<ApiEndpoint> endpoints, IReadOnlyList<ApiEndpoint> frameworkEndpoints)
+    {
+        if (endpoints.Count == 0 || frameworkEndpoints.Count == 0)
+        {
+            return endpoints;
+        }
+
+        var covered = new HashSet<(string FilePath, string MethodName)>();
+        foreach (var endpoint in frameworkEndpoints)
+        {
+            if (endpoint.MethodName is { Length: > 0 } method)
+            {
+                covered.Add((endpoint.FilePath ?? string.Empty, method));
+            }
+        }
+
+        return endpoints
+            .Where(endpoint => endpoint.MethodName is not { Length: > 0 } method || !covered.Contains((endpoint.FilePath ?? string.Empty, method)))
+            .ToList();
+    }
+
     private static void AnalyzeVisualBasic(string basePath, string sourceFile, string text, List<ApiEndpoint> endpoints)
     {
         var tree = (VisualBasicSyntaxTree)VisualBasicSyntaxTree.ParseText(text, path: sourceFile);

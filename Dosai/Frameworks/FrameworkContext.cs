@@ -494,6 +494,30 @@ public sealed class FrameworkContext
         }
     }
 
+    /// <summary>
+    ///     Every Visual Basic syntax tree, each exactly once: family order, then tree order
+    ///     within a family, a bridged tree kept at its first family. The pipeline records no
+    ///     home map for Visual Basic, so the first family wins, the rule
+    ///     <see cref="CSharpTrees" /> applies when no home map is present.
+    /// </summary>
+    public IEnumerable<VisualBasicSyntaxTree> VisualBasicTrees
+    {
+        get
+        {
+            var seen = new HashSet<SyntaxTree>(ReferenceEqualityComparer.Instance);
+            foreach (var compilation in VisualBasicAll)
+            {
+                foreach (var tree in compilation.SyntaxTrees.OfType<VisualBasicSyntaxTree>())
+                {
+                    if (seen.Add(tree))
+                    {
+                        yield return tree;
+                    }
+                }
+            }
+        }
+    }
+
     // Providers each walked every tree of the compilation for their node kinds - a dozen full
     // walks of the source, one thread, most of the framework phase on a large tree. The two
     // helpers below give the same nodes in the same order without those walks, and without
@@ -512,6 +536,17 @@ public sealed class FrameworkContext
         System.Diagnostics.Debug.Assert(typeof(T).IsAssignableTo(typeof(BaseTypeDeclarationSyntax)) || typeof(T).IsAssignableTo(typeof(BaseMethodDeclarationSyntax)) || typeof(T) == typeof(UsingDirectiveSyntax));
         return tree.GetRoot().DescendantNodes(static node => node is not (StatementSyntax or ExpressionSyntax)).OfType<T>();
     }
+
+    /// <summary>
+    ///     The Visual Basic counterpart of <see cref="Declarations{T}" />: a type block is a
+    ///     statement there, so the walk descends into type and namespace blocks but not into
+    ///     method, property, event and operator blocks, executable statements or expressions,
+    ///     where none of the declaration kinds providers look for occurs.
+    /// </summary>
+    public static IEnumerable<T> VisualBasicDeclarations<T>(SyntaxTree tree) where T : Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxNode =>
+        tree.GetRoot().DescendantNodes(static node => node is not (Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax
+            or Microsoft.CodeAnalysis.VisualBasic.Syntax.ExecutableStatementSyntax
+            or Microsoft.CodeAnalysis.VisualBasic.Syntax.ExpressionSyntax)).OfType<T>();
 
     /// <summary>
     ///     The tree's invocations, exactly as <c>tree.GetRoot().DescendantNodes().OfType&lt;InvocationExpressionSyntax&gt;()</c>
