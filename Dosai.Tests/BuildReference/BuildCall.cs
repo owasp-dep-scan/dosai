@@ -8,5 +8,7 @@ internal sealed class BuildCall
 
     public required string AssemblyName { get; init; }
 
+    public required string LeastOverriddenType { get; init; }
+
     public required string Origin { get; init; }
 }

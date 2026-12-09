@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 using Xunit;
@@ -74,6 +75,7 @@ internal static class BuildCalls
                     },
                     IsInExpressionTree = kind == CallKind.InsideExpressionTree,
                     AssemblyName = method.ContainingAssembly.Identity.Name,
+                    LeastOverriddenType = LeastOverriddenType(method),
                     Origin = compilation.GetMetadataReference(method.ContainingAssembly) is PortableExecutableReference { FilePath: { } path }
                         ? origins.GetValueOrDefault(Path.GetFullPath(path), "unknown")
                         : "source",
@@ -185,8 +187,27 @@ internal static class BuildCalls
         }
 
         var conditions = ConditionalSymbols(method).ToList();
-        var defined = invocation.Syntax.SyntaxTree.Options.PreprocessorSymbolNames.ToHashSet(StringComparer.Ordinal);
-        return conditions.Count > 0 && !conditions.Any(defined.Contains);
+        return conditions.Count > 0 && !conditions.Any(DefinedSymbols(invocation.Syntax.SyntaxTree).Contains);
+    }
+
+    private static HashSet<string> DefinedSymbols(SyntaxTree tree)
+    {
+        var defined = tree.Options.PreprocessorSymbolNames.ToHashSet(StringComparer.Ordinal);
+        var root = (CSharpSyntaxNode)tree.GetRoot();
+        for (var directive = root.GetFirstDirective(); directive is not null; directive = directive.GetNextDirective())
+        {
+            switch (directive)
+            {
+                case DefineDirectiveTriviaSyntax define:
+                    defined.Add(define.Name.ValueText);
+                    break;
+                case UndefDirectiveTriviaSyntax undefine:
+                    defined.Remove(undefine.Name.ValueText);
+                    break;
+            }
+        }
+
+        return defined;
     }
 
     private static IEnumerable<string> ConditionalSymbols(IMethodSymbol method)
@@ -207,7 +228,15 @@ internal static class BuildCalls
     private static bool IsExpressionTree(IAnonymousFunctionOperation lambda)
     {
         var converted = lambda.SemanticModel?.GetTypeInfo(lambda.Syntax).ConvertedType;
-        return converted?.OriginalDefinition.ToDisplayString() == "System.Linq.Expressions.Expression<TDelegate>";
+        for (var type = converted; type is not null; type = type.BaseType)
+        {
+            if (type.OriginalDefinition.ToDisplayString() == "System.Linq.Expressions.Expression")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static IEnumerable<IMethodSymbol> Targets(IOperation operation)
@@ -239,9 +268,33 @@ internal static class BuildCalls
             ICompoundAssignmentOperation compound when ReferenceEquals(compound.Target, current) => [getter, setter],
             ICoalesceAssignmentOperation coalesce when ReferenceEquals(coalesce.Target, current) => [getter, setter],
             IIncrementOrDecrementOperation => [getter, setter],
+            ITupleOperation tuple when IsDeconstructionTarget(tuple) => [setter],
             _ => [getter],
         };
         return accessors.OfType<IMethodSymbol>();
+    }
+
+    private static bool IsDeconstructionTarget(ITupleOperation tuple)
+    {
+        var outermost = (IOperation)tuple;
+        while (outermost.Parent is ITupleOperation or IConversionOperation)
+        {
+            outermost = outermost.Parent;
+        }
+
+        return outermost.Parent is IDeconstructionAssignmentOperation assignment
+            && ReferenceEquals(assignment.Target, outermost);
+    }
+
+    private static string LeastOverriddenType(IMethodSymbol method)
+    {
+        var least = method;
+        while (least.OverriddenMethod is { } overridden)
+        {
+            least = overridden;
+        }
+
+        return least.ContainingType.Name;
     }
 
     private static string Signature(IMethodSymbol method)
@@ -259,7 +312,10 @@ internal static class BuildCalls
 
     private static string Display(ITypeSymbol type)
     {
-        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "", StringComparison.Ordinal);
+        var text = type
+            .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            .Replace("global::", "", StringComparison.Ordinal);
+        return string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
     }
 
     private sealed class AnalyzerLoader : IAnalyzerAssemblyLoader

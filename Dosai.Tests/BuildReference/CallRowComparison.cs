@@ -69,7 +69,7 @@ internal static partial class CallRowComparison
             .SelectMany(entry => entry.Value.Select(row => $"{entry.Key} {row.EvidenceKind}, {IlEvidence(entry.Key, ilCalls)}"))
             .ToList();
         var buildCallsWithoutIl = buildCalls
-            .Where(call => !call.IsInExpressionTree && !HasIlCall(call.Site, ilCalls))
+            .Where(call => !call.IsInExpressionTree && !HasIlCall(call.Site, ilCalls, call.LeastOverriddenType))
             .Select(call => call.Site.ToString())
             .ToList();
         return new CallRowComparisonResult
@@ -126,12 +126,12 @@ internal static partial class CallRowComparison
 
     private static string IlEvidence(CallSite site, IReadOnlyList<IlCall> ilCalls)
     {
-        return HasIlCall(site, ilCalls)
+        return HasIlCall(site, ilCalls, null)
             ? "its statement has an IL call of that name and parameter count"
             : "its statement has no IL call of that name and parameter count";
     }
 
-    private static bool HasIlCall(CallSite site, IReadOnlyList<IlCall> ilCalls)
+    private static bool HasIlCall(CallSite site, IReadOnlyList<IlCall> ilCalls, string? leastOverriddenType)
     {
         var holding = ilCalls.Where(call => call.Holds(site)).ToList();
         if (holding.Count == 0)
@@ -150,7 +150,7 @@ internal static partial class CallRowComparison
             && call.EndColumn == innermost.EndColumn
             && call.MethodName == name
             && call.ParameterCount == parameters
-            && (call.TypeName == type || call.TypeName == "Object"));
+            && (call.TypeName == type || call.TypeName == leastOverriddenType || call.TypeName == "Object"));
     }
 
     private static (string Type, string Name, int Parameters) Loose(string target)
