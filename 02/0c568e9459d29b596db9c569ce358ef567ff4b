@@ -1,0 +1,34 @@
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_56f0e3248f46f8::t_89d0bfe18767f2 1073,1078-1081
+  s_56f0e3248f46f8::t_0443854e20937a 26-30
+  s_56f0e3248f46f8::t_570394d9c9ccce 1060-1061,1063-1064,1069-1072,1074-1077,1082
+Dosai.Tests/Issue161VbActionRouteTests.cs
+  s_56f0e3248f46f8::t_6dcecf9cd869d9 20-28
+  s_56f0e3248f46f8::t_bc9a03e0db4af5 89-108
+  s_56f0e3248f46f8::t_e91a0a97fe5e2a 184-214,224
+  s_548f234918e448::t_0170e06ef5b378 87-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "020c568e9459d29b596db9c569ce358ef567ff4b",
+  "prompts": {},
+  "sessions": {
+    "s_548f234918e448": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_11d54db5-2fcd-47c4-8fad-df0388ffd681",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_56f0e3248f46f8": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_6",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
