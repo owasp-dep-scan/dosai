@@ -1407,4 +1407,58 @@ dotnet restore "${ISSUE129}/threecalls/Repro.csproj" -v quiet
 
 echo "==> Issue #129 fixture ready at ${ISSUE129}"
 
+# Writes the issue #162 repro: a built tree whose Main takes a parameter source (args)
+# and whose ReadAllText statement runs over two lines. The source pass anchors a
+# parameter on Roslyn syntax (the enclosing block's opening brace) and a sink on the
+# invocation, while the IL pass anchors both on PDB sequence points (the statement's
+# start), so the cross-pass fingerprint's line components never match and both passes'
+# slices survive. Twice feeds two calls of one sink name from one parameter chain, the
+# collision a line-free cross-pass key has to keep apart (the source walk reports the
+# chain at its first sink, so the second call's flow exists only in the IL pass). Ask is
+# the mechanism control: a flow both passes place on the same lines is dropped as a
+# duplicate today.
+echo "==> issue162-paramlines (issue #162 repro: a parameter source, a statement split over two lines, and two calls of one sink, built)"
+ISSUE162="${CORPUS_ROOT}/issue162-paramlines"
+rm -rf "${ISSUE162}"
+mkdir -p "${ISSUE162}"
+cat > "${ISSUE162}/App.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE162}/Program.cs" <<'PROGRAM'
+namespace FlowApp;
+
+public static class Program
+{
+    public static void Main(string[] args)
+    {
+        var text = args[0];
+        File.WriteAllText(text, "x");
+        var first =
+            File.ReadAllText(args[1]);
+        _ = first;
+    }
+
+    public static void Twice(string input)
+    {
+        File.WriteAllText(input, "a");
+        File.WriteAllText(input, "b");
+    }
+
+    public static void Ask()
+    {
+        var line = Console.ReadLine();
+        File.WriteAllText(line, "x");
+    }
+}
+PROGRAM
+dotnet build "${ISSUE162}/App.csproj" -c Release -v quiet
+
+echo "==> issue162 fixture ready at ${ISSUE162}"
+
 echo "==> Corpus ready at ${CORPUS_ROOT}"

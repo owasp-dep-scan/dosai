@@ -5366,12 +5366,23 @@ public static partial class DataFlowAnalyzer
             // The source pass already reported this exact flow on a built tree (issue #131):
             // flows only this pass finds, package-internal ones included, keep their
             // assembly-il evidence. This pass only reads the set: adding to it would merge two
-            // distinct assembly flows that share a file, lines and sink name.
+            // distinct assembly flows that share a file and sink name.
+            // Since issue #162 the fingerprint holds no lines: the passes anchor a node
+            // differently (the source pass on Roslyn syntax, this pass on the statement's
+            // sequence point), so no line matches across passes and a key that held them left
+            // every flow reported once per pass. A claimed key is this flow when the sink sits
+            // inside a claimed sink's statement, because both passes anchor a statement alike;
+            // a sink outside every claimed statement of the key is another call site of the
+            // same sink name, a distinct flow the source walk did not claim (it reports a chain
+            // at its first sink). A file with line directives maps the PDB's lines away from
+            // the source pass's physical ones, so there the key alone decides.
             // A node whose document did not resolve into the tree carries only a file name, so
             // such a flow is compared with the source pass's name-keyed fingerprints.
             var byFileName = _unresolvedNodeIds.Contains(sourceNode!.Id) || _unresolvedNodeIds.Contains(sinkNode.Id);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
-                && fingerprints.Contains(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName)))
+                && fingerprints.TryGetValue(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName), out var claimed)
+                && (claimed.Count == 0
+                    || claimed.Any(span => span.Mapped || (sinkNode.LineNumber >= span.Start && sinkNode.LineNumber <= span.End))))
             {
                 return;
             }

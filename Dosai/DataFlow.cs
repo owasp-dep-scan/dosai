@@ -330,13 +330,15 @@ public sealed class DataFlowResult
     /// <summary>
     ///     Cross-pass slice fingerprints (issue #131): on a built tree both passes find the same
     ///     flow, and the source pass fills first, so the IL pass drops its duplicates and each
-    ///     flow is reported once. Keyed on slice content (files, lines, columns, category,
-    ///     argument index), never node ids. Not serialized.
+    ///     flow is reported once. Keyed on slice content (files, sink name, category, argument
+    ///     index), never node ids; since issue #162 the key holds no lines, because the passes
+    ///     anchor a node differently, and each key holds the claimed sinks' statement spans the
+    ///     duplicate decision reads. Not serialized.
     /// </summary>
-    internal HashSet<string>? SliceFingerprints { get; set; }
+    internal Dictionary<string, List<DataFlowAnalyzer.SinkStatementSpan>>? SliceFingerprints { get; set; }
 
     /// <summary>The same claims keyed by file name, for assembly flows whose document did not resolve into the tree.</summary>
-    internal HashSet<string>? SliceNameFingerprints { get; set; }
+    internal Dictionary<string, List<DataFlowAnalyzer.SinkStatementSpan>>? SliceNameFingerprints { get; set; }
 }
 
 public static partial class DataFlowAnalyzer
@@ -708,8 +710,8 @@ public static partial class DataFlowAnalyzer
 
         // Created before the graph-walk phase so the source pass claims its flows first and
         // the assembly pass drops the duplicates (issue #131).
-        result.SliceFingerprints = new HashSet<string>(StringComparer.Ordinal);
-        result.SliceNameFingerprints = new HashSet<string>(StringComparer.Ordinal);
+        result.SliceFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
+        result.SliceNameFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
         var graph = new DataFlowGraphBuilder(result, purlResolver, path);
 
         var frameworkSeeds = new FrameworkTaintSeedIndex(frameworkResult.TaintSeeds);
@@ -893,22 +895,52 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     The cross-pass identity of a slice: the same source line flowing into the same sink
-    ///     line under the same categories and argument index, in the same tree-relative files
-    ///     (never the bare file name: two files of one name in two directories are two files),
-    ///     with the sink's name separating two different calls on one line. Method ids are not
+    ///     The cross-pass identity of a slice: the same source flowing into the same sink under
+    ///     the same categories and argument index, in the same tree-relative files (never the
+    ///     bare file name: two files of one name in two directories are two files), with the
+    ///     sink's name separating two different calls on one line. Method ids are not
     ///     part of it: the passes render the id of an async or lambda-hosted flow differently
-    ///     (the source method against its state machine's <c>MoveNext</c>). Columns are deliberately absent:
-    ///     the two passes anchor differently (the source pass at the matched expression, the
-    ///     assembly pass at the statement's sequence point, measured 48 against 5 on a source
-    ///     node and 16 against 9 on a block-bodied sink), so no column matches across passes.
-    ///     Only the source pass adds to the set and the assembly pass only reads it, so
-    ///     distinct assembly flows (two copies of one build, a package with no source) never
-    ///     merge into each other (issue #131). An assembly flow whose document did not resolve
-    ///     into the tree (a relocated or container build) is compared by file name instead.
+    ///     (the source method against its state machine's <c>MoveNext</c>). Lines and columns
+    ///     are deliberately absent: the two passes anchor a node differently (the source pass
+    ///     at Roslyn syntax, the assembly pass at the statement's sequence point, so a wrapped
+    ///     statement, a <c>#line</c> directive or a parameter's opening brace put the passes'
+    ///     nodes lines apart), and a key that held them left every flow reported once per pass
+    ///     on a built tree (issue #162). What a key claims instead is resolved through the
+    ///     claimed sinks' statement spans (<see cref="SinkStatementSpan" />): the assembly sink
+    ///     of a claimed flow sits inside a claimed sink's statement, because both passes anchor
+    ///     a statement alike. Only the source pass adds to the dictionary and the assembly pass
+    ///     only reads it, so distinct assembly flows (two copies of one build, a package with
+    ///     no source) never merge into each other (issue #131). An assembly flow whose document
+    ///     did not resolve into the tree (a relocated or container build) is compared by file
+    ///     name instead.
     /// </summary>
     internal static string SliceFingerprint(DataFlowNode source, DataFlowNode sink, string? category, int argumentIndex, bool byFileName = false) =>
-        $"{(byFileName ? source.FileName : source.Path)}\u001f{(byFileName ? sink.FileName : sink.Path)}\u001f{source.LineNumber}\u001f{sink.LineNumber}\u001f{sink.Name}\u001f{source.Category}\u001f{category}\u001f{argumentIndex.ToString(CultureInfo.InvariantCulture)}";
+        $"{(byFileName ? source.FileName : source.Path)}\u001f{(byFileName ? sink.FileName : sink.Path)}\u001f{sink.Name}\u001f{source.Category}\u001f{category}\u001f{argumentIndex.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    ///     The source lines of one claimed sink's statement: the span both passes anchor the
+    ///     call inside (the assembly pass at the statement's sequence point), and whether the
+    ///     file's line directives map the PDB's lines away from these physical ones, which
+    ///     makes the two passes' lines incomparable and the key alone decisive.
+    /// </summary>
+    internal readonly record struct SinkStatementSpan(int Start, int End, bool Mapped);
+
+    /// <summary>Records one claim with its sink's statement span, keyed by the flow's fingerprint.</summary>
+    private static void Claim(Dictionary<string, List<SinkStatementSpan>>? claims, string fingerprint, SinkStatementSpan span)
+    {
+        if (claims is null)
+        {
+            return;
+        }
+
+        if (!claims.TryGetValue(fingerprint, out var spans))
+        {
+            spans = [];
+            claims[fingerprint] = spans;
+        }
+
+        spans.Add(span);
+    }
 
     private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
@@ -6074,6 +6106,7 @@ public static partial class DataFlowAnalyzer
         private int _sanitizedFlowCounter;
         private readonly HashSet<string> _edgeKeys = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sliceKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SinkStatementSpan> _sinkStatementSpans = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sanitizedFlowKeys = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DataFlowNode> _nodesById = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = new(StringComparer.Ordinal);
@@ -6438,9 +6471,30 @@ public static partial class DataFlowAnalyzer
                 // route, and so does a route lambda registered inside a UseEndpoints callback.
                 RecordEnclosingFunctions(node, method);
             }
+            if (isSink)
+            {
+                _sinkStatementSpans[node.Id] = SinkStatementSpanFor(syntax);
+            }
+
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
             return node;
+        }
+
+        // The statement whose sequence point the assembly pass anchors the same call at: the
+        // sink's enclosing statement, else its arrow clause or initializer, else the node's own
+        // lines. Line directives map the PDB's lines away from these physical ones, which the
+        // statement's own mapped span reports.
+        private static SinkStatementSpan SinkStatementSpanFor(SyntaxNode syntax)
+        {
+            var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax>().FirstOrDefault()
+                ?? syntax;
+            var location = span.GetLocation();
+            var lineSpan = location.GetLineSpan();
+            var mappedSpan = location.GetMappedLineSpan();
+            return new SinkStatementSpan(lineSpan.StartLinePosition.Line + 1, lineSpan.EndLinePosition.Line + 1, mappedSpan.StartLinePosition.Line != lineSpan.StartLinePosition.Line);
         }
 
         public void AddEdges(IEnumerable<string> sourceIds, string targetId, string kind, SyntaxNode syntax, string sourceFilePath, string? label)
@@ -6502,9 +6556,14 @@ public static partial class DataFlowAnalyzer
             var sliceNodes = nodeIds.Select(nodeId => _nodesById.TryGetValue(nodeId, out var node) ? node : null).Where(node => node is not null).ToList();
             // The source pass claims its flows without consulting the set (its own _sliceKeys
             // guard intra-pass duplicates), so two same-line slices of this pass never merge;
-            // the assembly pass then drops what the claims already hold (issue #131).
-            result.SliceFingerprints?.Add(SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex));
-            result.SliceNameFingerprints?.Add(SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true));
+            // the assembly pass then drops what the claims already hold (issue #131). Since
+            // issue #162 a claim carries its sink's statement span: the key holds no lines (the
+            // passes anchor a node differently), and the span tells a claimed flow from another
+            // call site of the same sink name that this walk never claims (it reports a chain
+            // at its first sink).
+            var span = _sinkStatementSpans.TryGetValue(sinkNode.Id, out var recorded) ? recorded : new SinkStatementSpan(sinkNode.LineNumber, sinkNode.LineNumber, Mapped: true);
+            Claim(result.SliceFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex), span);
+            Claim(result.SliceNameFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true), span);
             var patternPurls = new[] { sinkPattern?.Purl, sourceNode?.Purl, sinkNode.Purl }.Where(purl => !string.IsNullOrWhiteSpace(purl));
             result.Slices.Add(new DataFlowSlice
             {
