@@ -205,6 +205,11 @@ public sealed partial class PackageUrlResolver
     private readonly Dictionary<string, PackageTables> _tablesByAssetsDirectory = new(SafeFileRead.PathComparer);
     private readonly HashSet<string> _projectDirectories = new(SafeFileRead.PathComparer);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PackageTables?> _tablesByLocation = new(StringComparer.Ordinal);
+    // The package folders the tree's restore output declares (project.assets.json
+    // packageFolders), as full paths inside the scan root. A file found under one is the
+    // packages' own content (issue #160), even when no restore table names the file.
+    private readonly List<string> _restorePackageFolders = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _packageFolderPurlsByPath = new(StringComparer.Ordinal);
     private string _root = string.Empty;
 
     private PackageUrlResolver()
@@ -640,6 +645,14 @@ public sealed partial class PackageUrlResolver
             return null;
         }
 
+        // A record whose file sits in a package repository folder is that package's own content,
+        // its tools included (issue #160): the folder names the package when no restore metadata
+        // names the file, and the qualified-name match below must not guess over that answer.
+        if (!boundToTreeAssembly && ResolvePackageFolderAssembly(location) is { } folderPurl)
+        {
+            return folderPurl;
+        }
+
         // A framework-bound record keeps the restore output's assembly evidence, but the
         // package-name fallback and the qualified-name prefix match are closed to it: a package
         // that ships no assembly of the bound name for the target must not take the call.
@@ -767,12 +780,129 @@ public sealed partial class PackageUrlResolver
     /// <summary>
     ///     The purl of the package that ships the assembly at <paramref name="assemblyPath" />, by its
     ///     whole simple name (an asset a restore output lists, else a package of that name), its
-    ///     own project's tables first; null when no restore metadata of the tree names it. Unlike
-    ///     <see cref="Resolve" /> there is no qualified-name fallback: <c>Contoso.Serilog.Tools.dll</c>
-    ///     is not Serilog's.
+    ///     own project's tables first; else, when the file sits in a package repository folder,
+    ///     that folder's package (<see cref="ResolvePackageFolderAssembly" />); null when nothing
+    ///     names it. Unlike <see cref="Resolve" /> there is no qualified-name fallback:
+    ///     <c>Contoso.Serilog.Tools.dll</c> is not Serilog's.
     /// </summary>
     public string? ResolvePackagedAssembly(string assemblyPath) =>
-        TryResolveAssembly(TablesForLocation(assemblyPath), AssemblyCandidate(assemblyPath), out var purl) ? purl : null;
+        TryResolveAssembly(TablesForLocation(assemblyPath), AssemblyCandidate(assemblyPath), out var purl) ? purl : ResolvePackageFolderAssembly(assemblyPath);
+
+    /// <summary>
+    ///     The purl of the package whose repository folder the file sits under (issue #160): a
+    ///     folder the tree's restore output declares, else the packages.config repository's
+    ///     <c>packages</c> folder, with the package and version taken from the folder above the
+    ///     file. <c>packages/<id>.<version>/tools/x.dll</c> is <id> <version>, and so is
+    ///     <c>packages/<lowercased id>/<version>/tools/x.dll</c> of a restore into that folder.
+    ///     The folder decides, not the assembly name: a package's own tools carry its purl
+    ///     though no restore table names them. null when the path is under no package folder.
+    /// </summary>
+    public string? ResolvePackageFolderAssembly(string? assemblyPath) =>
+        string.IsNullOrWhiteSpace(assemblyPath)
+            ? null
+            : _packageFolderPurlsByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path) is { } folder ? BuildNuGetPurl(folder.Name, folder.Version) : null, this);
+
+    /// <summary>The package folders the tree's restore output declares, as paths inside the scan root. Filled while the restore output is read, read-only afterwards.</summary>
+    private void RecordRestorePackageFolders(string filePath, JsonElement root)
+    {
+        var assetsDirectory = Path.GetDirectoryName(filePath);
+        foreach (var entry in NuGetRestoreCache.ReadPackageFolderEntries(root))
+        {
+            var full = Path.IsPathFullyQualified(entry)
+                ? entry
+                : Path.Combine(assetsDirectory ?? _root, entry);
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(full);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (fullPath.StartsWith(_root + Path.DirectorySeparatorChar, SafeFileRead.PathComparison))
+            {
+                // NuGet writes each packageFolders key with a trailing separator; trim it, or
+                // every prefix test against the folder would ask for a doubled one.
+                _restorePackageFolders.Add(Path.TrimEndingDirectorySeparator(fullPath));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The package and version a path's package repository folder names, the restore output's
+    ///     declared folders first and the <c>packages</c> folder of a packages.config repository
+    ///     second. Pure in the path and the declared folders, so the per-path memo is a cache of
+    ///     one answer whichever thread computes it.
+    /// </summary>
+    private (string Name, string Version)? PhysicalPackageFolderOf(string path)
+    {
+        var full = Path.IsPathFullyQualified(path) ? path : Path.Combine(_root, path);
+        foreach (var folder in _restorePackageFolders)
+        {
+            if (RemainderAfter(full, folder) is { } remainder && PackageFolderIdOf(remainder) is { } declared)
+            {
+                return declared;
+            }
+        }
+
+        var segments = full.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index < segments.Length - 1; index++)
+        {
+            if (segments[index].Equals("packages", StringComparison.OrdinalIgnoreCase) &&
+                PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical)
+            {
+                return physical;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     The part of <paramref name="path" /> below <paramref name="folder" />, or null when
+    ///     the path is not under it. The folder may end in a separator; the answer never does.
+    /// </summary>
+    private static string? RemainderAfter(string path, string folder)
+    {
+        var trimmed = folder.AsSpan().TrimEnd((ReadOnlySpan<char>)[Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        if (path.Length <= trimmed.Length || !path.StartsWith(trimmed, SafeFileRead.PathComparison))
+        {
+            return null;
+        }
+
+        var next = path[trimmed.Length];
+        return next != Path.DirectorySeparatorChar && next != '/' ? null : path[(trimmed.Length + 1)..];
+    }
+
+    /// <summary>
+    ///     The package and version the content directly under a repository folder belongs to:
+    ///     <c>&lt;id&gt;.&lt;version&gt;</c> is the packages.config restore's one-folder layout,
+    ///     split at the first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is
+    ///     AWSSDK.S3 3.7.0), and a folder whose whole name is a version is a v3 restore's
+    ///     <c>&lt;lowercased id&gt;/&lt;version&gt;</c> pair. The same split
+    ///     <see cref="PackageFolderOf" /> makes of a path through <c>lib</c> or <c>tools</c>.
+    /// </summary>
+    private static (string Name, string Version)? PackageFolderIdOf(string remainder)
+    {
+        var segments = remainder.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2)
+        {
+            return null;
+        }
+
+        var folder = segments[0];
+        for (var dot = folder.IndexOf('.', StringComparison.Ordinal); dot > 0; dot = folder.IndexOf('.', dot + 1))
+        {
+            if (PackageFolderVersionRegex().IsMatch(folder.AsSpan(dot + 1)))
+            {
+                return (folder[..dot], folder[(dot + 1)..]);
+            }
+        }
+
+        return segments.Length >= 3 && PackageFolderVersionRegex().IsMatch(segments[1]) ? (segments[0], segments[1]) : null;
+    }
 
     /// <summary>
     ///     Candidates are spans into the caller's strings and probe the tables through their span
@@ -979,6 +1109,7 @@ public sealed partial class PackageUrlResolver
         try
         {
             using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(filePath, out var filePathText) ? filePathText : throw new IOException($"could not read {filePath}"));
+            RecordRestorePackageFolders(filePath, document.RootElement);
             if (!document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
             {
                 return;

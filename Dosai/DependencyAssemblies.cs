@@ -14,8 +14,10 @@ namespace Depscan;
 ///         <c>&lt;Reference&gt;</c> copies, tools a package drops in a subdirectory - is a dependency.
 ///         Without a <c>*.deps.json</c> (.NET Framework output, loose copies) an assembly is a
 ///         dependency only when the tree's restore metadata names a package that ships it, by whole
-///         name. An assembly the tree builds from source is always the application's, and so is
-///         every assembly when the scan targets a single file: the caller asked about that file.
+///         name, or when it sits in a package repository folder (issue #160), which names its
+///         package and version whatever the restore tables say. An assembly the tree builds from
+///         source is always the application's, and so is every assembly when the scan targets a
+///         single file: the caller asked about that file.
 ///     </para>
 ///     <para>
 ///         The IL pass analyzes one file of each set of byte-identical copies (issue #83), and the
@@ -131,6 +133,15 @@ internal sealed class DependencyAssemblies
 
     private AssemblyEvidence Classify(string fullPath)
     {
+        // A file in a package repository folder is that package's own content (issue #160), its
+        // tools included, and the folder decides over the name: the copy restored into
+        // packages/<id>.<version>/ is the package's released build even when its simple name is
+        // also a project's assembly name, and the project's own build output sits elsewhere.
+        if (_resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
+        {
+            return AssemblyEvidence.Dependency;
+        }
+
         if (TreeFrameworks.IsBuiltFromSource(_root!, fullPath))
         {
             return AssemblyEvidence.Application;
