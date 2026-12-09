@@ -1,0 +1,50 @@
+Dosai.Tests/Issue167LowConfidenceSourceTests.cs
+  s_5a4286ef4727d6::t_ce65068e239318 1-16,25-232,343-431
+  s_5a4286ef4727d6::t_28222520e8598f 273
+  s_5a4286ef4727d6::t_800612d0697d7c 274
+  s_5a4286ef4727d6::t_1ca9e5cfcdcef2 333-335
+  s_5a4286ef4727d6::t_ef5413f6a1d09d 233-272,275-332,336-342
+  s_5a4286ef4727d6::t_21cf65a3794f73 17-24
+Dosai/DataFlowAssembly.cs
+  s_5a4286ef4727d6::t_14ab79befb850f 5423-5429
+  s_5a4286ef4727d6::t_7c85f54cefb64a 4683-4690
+  s_5a4286ef4727d6::t_d7ae1c52e27078 5322-5323,5325
+  s_5a4286ef4727d6::t_2231df03950626 5320-5321,5324,5326-5329
+Dosai/DataFlow.cs
+  s_5a4286ef4727d6::t_a259176b1fbd88 4812,4820-4822
+  s_5a4286ef4727d6::t_1f49d14c28f5f4 2647-2650
+  s_5a4286ef4727d6::t_e4901c69ad091b 2925
+  s_5a4286ef4727d6::t_08dd82bf45e3cf 6614-6615,6617
+  s_5a4286ef4727d6::t_3f3f151a969247 6735-6736
+  s_5a4286ef4727d6::t_62aa9efab68ee0 6243-6250
+  s_5a4286ef4727d6::t_0aeacb49192a62 4865
+  s_5a4286ef4727d6::t_92ed0e94f3fd90 3021-3022
+  s_5a4286ef4727d6::t_17191ca83acd3c 194-200
+  s_5a4286ef4727d6::t_8fc4575da75ff2 4797
+  s_5a4286ef4727d6::t_d4dd020ded6d3b 6612-6613,6616,6618-6621
+  s_5a4286ef4727d6::t_901d945612503c 144-151,164-169,193
+  s_5a4286ef4727d6::t_07efb921ed0a8f 2450-2456,2462
+  s_5a4286ef4727d6::t_d9a91181ae9422 6712-6718
+  s_5a4286ef4727d6::t_e0c9e704efe079 2800-2803,2810-2813,2819-2823,2835
+  s_5a4286ef4727d6::t_e2f6d68c7a387b 3952-3955
+  s_5a4286ef4727d6::t_fd550b5e87d7c0 4783
+  s_5a4286ef4727d6::t_f52dfe50dc93bc 170
+Dosai/Transparency.cs
+  s_5a4286ef4727d6::t_511cfea9f5ac00 1499-1516
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9270c552184e008a7ed33f0b78e18ce4d2692459",
+  "prompts": {},
+  "sessions": {
+    "s_5a4286ef4727d6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_9",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
