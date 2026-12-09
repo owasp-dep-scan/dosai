@@ -4,12 +4,12 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
-namespace Depscan.Tests;
+namespace Dosai.Tests;
 
 /// <summary>
 ///     Issue #164: two overloads that differ only by the parameter passing convention
 ///     (<c>ref</c>/<c>out</c>/<c>in</c>) or by generic arity share one method id, because
-///     <see cref="Dosai.FormatMethodSignature" /> renders each parameter as its type alone and
+///     <see cref="Depscan.Dosai.FormatMethodSignature" /> renders each parameter as its type alone and
 ///     takes the method name from Roslyn's <c>MetadataName</c>, which carries no generic arity
 ///     for methods. The report's own tree (its net10.0 target moved to net11.0) shows the
 ///     consequences the report observed: one id and one call-graph node for two declared
@@ -75,26 +75,6 @@ public static class Program
 }
 """;
 
-    private sealed class TempDir : IDisposable
-    {
-        public TempDir() => Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue164-" + Guid.NewGuid().ToString("N"));
-
-        public string Path { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
-    }
 
     private static void WriteTree(string root, string program)
     {
@@ -186,12 +166,12 @@ public static class Generics
             .Select(declaration => (
                 Label: (declaration.Parent as ClassDeclarationSyntax)!.Identifier.ValueText + "."
                     + declaration.Identifier.ValueText + declaration.TypeParameterList + declaration.ParameterList,
-                Id: Dosai.FormatMethodSignature((IMethodSymbol)model.GetDeclaredSymbol(declaration)!)))
+                Id: Depscan.Dosai.FormatMethodSignature((IMethodSymbol)model.GetDeclaredSymbol(declaration)!)))
             .ToList();
     }
 
     /// <summary>
-    ///     The id family itself: <see cref="Dosai.FormatMethodSignature" /> must give every one of
+    ///     The id family itself: <see cref="Depscan.Dosai.FormatMethodSignature" /> must give every one of
     ///     the report's eight overloads its own id. C# lets a class hold a <c>ref</c>/<c>out</c>/<c>in</c>
     ///     twin only beside its by-value overload (one convention per class, as the report tried
     ///     each), so each variant class carries the pair. On the code before the fix every pair
@@ -231,10 +211,10 @@ public static class Generics
     [Fact]
     public void Methods_RefOverload_GetsItsOwnNodeCallsAndDeadCode()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, RefOverloadProgram);
+        using var fixture = new TempTree("issue164");
+        WriteTree(fixture.Root, RefOverloadProgram);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (valueId, refId) = RunOverloadIds(slice, RefOverloadProgram,
             "public static void Run(int value)", "public static void Run(ref int value)");
         Assert.NotEqual(valueId, refId);
@@ -279,15 +259,15 @@ public static class Generics
     [Fact]
     public void DataFlows_SinkInTheUncalledRefOverload_IsNotChainedToTheEntryPoint()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, RefOverloadProgram);
+        using var fixture = new TempTree("issue164");
+        WriteTree(fixture.Root, RefOverloadProgram);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (valueId, refId) = RunOverloadIds(slice, RefOverloadProgram,
             "public static void Run(int value)", "public static void Run(ref int value)");
         Assert.NotEqual(valueId, refId);
 
-        var result = DataFlowAnalyzer.Analyze(fixture.Path);
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
 
         var sink = Assert.Single(result.Nodes, node => (node.Code ?? string.Empty).Contains("Process.Start", StringComparison.Ordinal));
         Assert.True(sink.Properties.TryGetValue("methodId", out var sinkMethodId), "the sink node carries no methodId");
@@ -309,15 +289,15 @@ public static class Generics
     [Fact]
     public void DataFlows_SinkInTheUncalledGenericArityOverload_IsNotChainedToTheEntryPoint()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, GenericArityProgram);
+        using var fixture = new TempTree("issue164");
+        WriteTree(fixture.Root, GenericArityProgram);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (calledId, uncalledId) = RunOverloadIds(slice, GenericArityProgram,
             "public static void Run<T>(int value)", "public static void Run<T1, T2>(int value)");
         Assert.NotEqual(calledId, uncalledId);
 
-        var result = DataFlowAnalyzer.Analyze(fixture.Path);
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
 
         var sink = Assert.Single(result.Nodes, node => (node.Code ?? string.Empty).Contains("Process.Start", StringComparison.Ordinal));
         Assert.True(sink.Properties.TryGetValue("methodId", out var sinkMethodId), "the sink node carries no methodId");

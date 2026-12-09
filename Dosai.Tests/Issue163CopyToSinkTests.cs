@@ -132,7 +132,7 @@ public sealed class Issue163CopyToSinkTests
     [Fact]
     public void DataFlows_InMemoryCopyToCalls_AreNotFileSinks()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue163");
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), ConsoleProgram);
 
@@ -164,7 +164,7 @@ public sealed class Issue163CopyToSinkTests
     [Fact]
     public void DataFlows_UploadCopyToAsync_IsAFileSink()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue163");
         File.WriteAllText(Path.Combine(fixture.Root, "Upload.csproj"), UploadProject);
         File.WriteAllText(Path.Combine(fixture.Root, "UploadController.cs"), AsyncUploadController);
 
@@ -189,7 +189,7 @@ public sealed class Issue163CopyToSinkTests
     [Fact]
     public void DataFlows_UploadSyncCopyTo_KeepsItsFileSlice()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue163");
         File.WriteAllText(Path.Combine(fixture.Root, "Upload.csproj"), UploadProject);
         File.WriteAllText(Path.Combine(fixture.Root, "UploadController.cs"), SyncUploadController);
 
@@ -208,7 +208,7 @@ public sealed class Issue163CopyToSinkTests
     [Fact]
     public void DataFlows_UnresolvedCopyTo_KeepsTheFileSinkFallback()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue163");
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), """
             namespace MissingApp;
@@ -241,7 +241,7 @@ public sealed class Issue163CopyToSinkTests
     [Fact]
     public void DataFlows_StreamCopyTo_TaintedDestinationIsSinkArgumentZero()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue163");
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), """
             namespace DestApp;
@@ -264,22 +264,4 @@ public sealed class Issue163CopyToSinkTests
 
     private static bool IsInMemoryCopy(DataFlowNode node) =>
         InMemoryCopySymbols.Any(prefix => (node.Symbol ?? node.Name).StartsWith(prefix, StringComparison.Ordinal));
-
-    private sealed class TempTree : IDisposable
-    {
-        public TempTree() => Directory.CreateDirectory(Root);
-
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "dosai-issue163-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
-    }
 }

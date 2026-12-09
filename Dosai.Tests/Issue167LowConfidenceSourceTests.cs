@@ -188,7 +188,7 @@ public sealed class Issue167LowConfidenceSourceTests
     [Fact]
     public void DataFlows_BuiltAssemblyWithLowConfidenceSource_DemotesIlSliceSeverity()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue167");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), Project);
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), DirectProgram);
@@ -389,7 +389,7 @@ public sealed class Issue167LowConfidenceSourceTests
 
     private static DataFlowResult Analyze(string source, string? patternsJson)
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue167");
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), source);
         string? patternsPath = null;
         if (patternsJson is not null)
@@ -413,23 +413,5 @@ public sealed class Issue167LowConfidenceSourceTests
         using var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb"));
         var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
-    }
-
-    private sealed class TempTree : IDisposable
-    {
-        public TempTree() => Directory.CreateDirectory(Root);
-
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "dosai-issue167-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
     }
 }

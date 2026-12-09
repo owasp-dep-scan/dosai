@@ -74,7 +74,7 @@ End Namespace
         // Run; the class-level <Route("api/vbtools")> prefixes both templates.
         using var fixture = new VbWebFixture();
 
-        AssertRows(ActionRows(fixture.Path),
+        AssertRows(ActionRows(fixture.Root),
             "GET /api/vbtools/own VbToolsController.Own",
             "GET /api/vbtools/run VbToolsController.Run");
     }
@@ -86,7 +86,7 @@ End Namespace
         // controller that exposes it and carries the declaring type, like ASP.NET's
         // ControllerActionDescriptor and like the C# provider's rows.
         using var fixture = new VbWebFixture();
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
         var run = Assert.Single(slice.ApiEndpoints ?? [], endpoint => endpoint.MethodName == "Run");
 
         Assert.Equal("VbToolsController", run.ClassName);
@@ -112,7 +112,7 @@ End Namespace
     End Class
 """);
 
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
         var endpoints = slice.ApiEndpoints ?? [];
         var helper = Assert.Single(endpoints, endpoint => endpoint.ClassName == "HelperService" && endpoint.MethodName == "Own");
         Assert.Equal("/own", helper.Path);
@@ -121,31 +121,13 @@ End Namespace
     }
 
     /// <summary>The reproducer tree: the web project and its controllers, with extra types appended inside the namespace when a case needs them.</summary>
-    private sealed class VbWebFixture : IDisposable
+    private sealed class VbWebFixture : TempTree
     {
-        public VbWebFixture(string extraTypes = "")
+        public VbWebFixture(string extraTypes = "") : base("issue170")
         {
-            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue170-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(Path);
-            File.WriteAllText(System.IO.Path.Combine(Path, "VbWeb.vbproj"), VbProject);
-            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers.vb"),
+            File.WriteAllText(Path.Combine(Root, "VbWeb.vbproj"), VbProject);
+            File.WriteAllText(Path.Combine(Root, "Controllers.vb"),
                 extraTypes.Length == 0 ? Controllers : Controllers.Replace("End Namespace", extraTypes + "End Namespace", StringComparison.Ordinal));
-        }
-
-        public string Path { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
         }
     }
 }

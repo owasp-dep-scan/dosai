@@ -131,7 +131,7 @@ End Class
         // and the class route prefixes every path.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Path, "OrdersController"),
+        AssertRows(ControllerRows(fixture.Root, "OrdersController"),
             "GET /api/Orders OrdersController.List",
             "GET /api/Orders/{id} OrdersController.One",
             "POST /api/Orders/bulk OrdersController.Bulk");
@@ -143,7 +143,7 @@ End Class
         // All three endpoints have the authorization of the class (the issue's own check),
         // which reads the class-level <Authorize>, not only the method's own attributes.
         using var fixture = new BareVbTreeFixture();
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
         var rows = (slice.ApiEndpoints ?? []).Where(endpoint => endpoint.ClassName == "OrdersController").ToList();
 
         Assert.Equal(3, rows.Count);
@@ -159,7 +159,7 @@ End Class
         // Authorize applied. The row the issue lost entirely comes back with its template.
         using var fixture = new BareVbTreeFixture();
 
-        var accepting = ControllerRows(fixture.Path, "ReportsController").Where(row => row.Contains("Accepting", StringComparison.Ordinal)).ToList();
+        var accepting = ControllerRows(fixture.Root, "ReportsController").Where(row => row.Contains("Accepting", StringComparison.Ordinal)).ToList();
         AssertRows(accepting,
             "GET /reports/Accepting/accept ReportsController.Accepting",
             "POST /reports/Accepting/accept ReportsController.Accepting");
@@ -174,7 +174,7 @@ End Class
         // the action (ANY /reports/Daily), which the issue reported as missing entirely.
         using var fixture = new BareVbTreeFixture();
 
-        var others = ControllerRows(fixture.Path, "ReportsController").Where(row => !row.Contains("Accepting", StringComparison.Ordinal)).ToList();
+        var others = ControllerRows(fixture.Root, "ReportsController").Where(row => !row.Contains("Accepting", StringComparison.Ordinal)).ToList();
         AssertRows(others,
             "ANY /reports/Daily ReportsController.Daily",
             "GET /reports/Named ReportsController.Named",
@@ -191,11 +191,11 @@ End Class
         // role, checked by running the same controller.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Path, "StaffController").Where(row => row.Contains("Audit", StringComparison.Ordinal)).ToList(),
+        AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Audit", StringComparison.Ordinal)).ToList(),
             "GET /api/Staff/audit StaffController.Audit",
             "POST /api/Staff/audit StaffController.Audit");
 
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
         var audit = Assert.Single((slice.ApiEndpoints ?? []).Where(endpoint => endpoint.MethodName == "Audit" && endpoint.HttpMethod == "GET"));
         Assert.Equal(["Managers"], audit.Roles);
         Assert.True(audit.AuthorizationRequired, "Audit lost the class Authorize");
@@ -208,36 +208,19 @@ End Class
         // the action's Route and the two attributes map one endpoint, GET /api/Staff/special.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Path, "StaffController").Where(row => row.Contains("Mixed", StringComparison.Ordinal)).ToList(),
+        AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Mixed", StringComparison.Ordinal)).ToList(),
             "GET /api/Staff/special StaffController.Mixed");
     }
 
     /// <summary>The issue's reproducer tree: the controllers alone, no project file, nothing to build.</summary>
-    private sealed class BareVbTreeFixture : IDisposable
+    private sealed class BareVbTreeFixture : TempTree
     {
-        public BareVbTreeFixture()
+        public BareVbTreeFixture() : base("issue161")
         {
-            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue161-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(System.IO.Path.Combine(Path, "Controllers"));
-            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "OrdersController.vb"), OrdersController);
-            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "ReportsController.vb"), ReportsController);
-            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "StaffController.vb"), StaffController);
-        }
-
-        public string Path { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            Directory.CreateDirectory(Path.Combine(Root, "Controllers"));
+            File.WriteAllText(Path.Combine(Root, "Controllers", "OrdersController.vb"), OrdersController);
+            File.WriteAllText(Path.Combine(Root, "Controllers", "ReportsController.vb"), ReportsController);
+            File.WriteAllText(Path.Combine(Root, "Controllers", "StaffController.vb"), StaffController);
         }
     }
 }

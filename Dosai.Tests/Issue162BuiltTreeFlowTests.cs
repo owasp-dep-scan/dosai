@@ -185,7 +185,7 @@ public sealed class Issue162BuiltTreeFlowTests
     [Fact]
     public void DataFlows_EmittedBuild_EachFlowIsReportedOnce()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue162");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), ProgramSource);
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
@@ -209,7 +209,7 @@ public sealed class Issue162BuiltTreeFlowTests
     [Fact]
     public void DataFlows_EmittedBuild_LineDirectiveFlow_IsReportedOnce()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue162");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), LineDirectiveSource);
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
@@ -235,23 +235,5 @@ public sealed class Issue162BuiltTreeFlowTests
         using var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb"));
         var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
-    }
-
-    private sealed class TempTree : IDisposable
-    {
-        public TempTree() => Directory.CreateDirectory(Root);
-
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "dosai-issue162-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
     }
 }

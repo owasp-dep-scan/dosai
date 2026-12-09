@@ -109,14 +109,14 @@ public sealed class Issue160PackageFolderScopeTests
     [Fact]
     public void Methods_PackageToolAssembliesUnderAPackagesFolder_AreNotTheApplicationsOwn()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, AppSource);
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
 
         Assert.Contains(slice.Methods ?? [], method => method.FileName == "Program.cs" && method.Name == "Main");
         Assert.DoesNotContain(slice.Methods ?? [], method => IsUnderPackages(method.Path));
-        AssertPackageFilesStayOutOfTheCallGraph(fixture.Path, slice);
+        AssertPackageFilesStayOutOfTheCallGraph(fixture.Root, slice);
         Assert.DoesNotContain(slice.AssemblyInformation ?? [], assembly => ToolAssemblyNames.Contains(assembly.Name, StringComparer.Ordinal));
         // The app's source never calls the package, so its reachability entry must not claim it
         // is - that claim is the report's High-confidence row with no source location behind it.
@@ -126,14 +126,14 @@ public sealed class Issue160PackageFolderScopeTests
     [Fact]
     public void Methods_ARealCallIntoThePackagesLib_StillBindsWhileTheToolsDropOut()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, AppUsingPackageSource);
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppUsingPackageSource);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
 
         // The tools drop out exactly as in the no-use tree.
         Assert.DoesNotContain(slice.Methods ?? [], method => IsUnderPackages(method.Path));
-        AssertPackageFilesStayOutOfTheCallGraph(fixture.Path, slice);
+        AssertPackageFilesStayOutOfTheCallGraph(fixture.Root, slice);
         // The application's own call binds to the package's lib and carries its purl: the
         // decision must come from the path, never from leaving the package folder out.
         var call = Assert.Single(slice.MethodCalls ?? [], row =>
@@ -198,14 +198,14 @@ public sealed class Issue160PackageFolderScopeTests
     [Fact]
     public void Methods_ARestoreDeclaredInTreeFolder_DropsItsPackageToolsWhileARealCallBinds()
     {
-        using var fixture = new TempDir();
-        WriteRestoredTree(fixture.Path);
+        using var fixture = new TempTree("issue160");
+        WriteRestoredTree(fixture.Root);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
 
         Assert.Contains(slice.Methods ?? [], method => method.FileName == "Program.cs" && method.Name == "Main");
         Assert.DoesNotContain(slice.Methods ?? [], method => IsUnderStore(method.Path));
-        AssertPackageFilesStayOutOfTheCallGraph(fixture.Path, slice, "restore-store");
+        AssertPackageFilesStayOutOfTheCallGraph(fixture.Root, slice, "restore-store");
         Assert.DoesNotContain(slice.AssemblyInformation ?? [], assembly => assembly.Name == "Contoso.Analyzers.CodeFixes");
         // The application's own call into the package's lib binds and carries the purl: the
         // declared folder scopes the package's own files without leaving the package out.
@@ -276,17 +276,17 @@ public sealed class Issue160PackageFolderScopeTests
         // (packages/Repository.1.0.3.8/lib of a project named Repository): the folder decides
         // over the name match, so the restored copy stays the package's even though the tree
         // builds a project of the same name.
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, AppSource);
-        var copy = Path.Combine(fixture.Path, "packages", "Shop.1.0.0", "lib", "net45");
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
+        var copy = Path.Combine(fixture.Root, "packages", "Shop.1.0.0", "lib", "net45");
         Directory.CreateDirectory(copy);
         EmitFixture.Emit(copy, "Shop", LibSource, Path.Combine(copy, "Shop.cs"));
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
 
         Assert.Contains(slice.Methods ?? [], method => method.FileName == "Program.cs" && method.Name == "Main");
         Assert.DoesNotContain(slice.Methods ?? [], method => IsUnderPackages(method.Path));
-        AssertPackageFilesStayOutOfTheCallGraph(fixture.Path, slice);
+        AssertPackageFilesStayOutOfTheCallGraph(fixture.Root, slice);
         Assert.DoesNotContain(slice.AssemblyInformation ?? [], assembly => assembly.Name == "Shop");
     }
 
@@ -329,23 +329,5 @@ public sealed class Issue160PackageFolderScopeTests
         Directory.CreateDirectory(tools);
         EmitFixture.Emit(tools, "EntityFramework.PowerShell", PowerShellToolSource, Path.Combine(root, "Shop.Data.PowerShell.cs"), libAssembly);
         EmitFixture.Emit(tools, "EntityFramework.Tools", MigrateToolSource, Path.Combine(root, "Shop.Data.Migrations.cs"));
-    }
-
-    internal sealed class TempDir : IDisposable
-    {
-        public TempDir() => Directory.CreateDirectory(Path);
-
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue160-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
     }
 }

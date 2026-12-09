@@ -193,7 +193,7 @@ public sealed class Issue165ControlSourceTests
     [Fact]
     public void DataFlows_DictionaryLoopVariableNamedInput_IsNotAWebFormsSource()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue165");
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), ConsoleProgram);
 
         var result = DataFlowAnalyzer.Analyze(fixture.Root);
@@ -220,7 +220,7 @@ public sealed class Issue165ControlSourceTests
     [Fact]
     public void DataFlows_UnboundWebFormsPage_ThisQualifiedControlReadIsASource()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue165");
         File.WriteAllText(Path.Combine(fixture.Root, "Default.aspx.cs"), UnboundWebFormsPage);
 
         var result = DataFlowAnalyzer.Analyze(fixture.Root);
@@ -236,7 +236,7 @@ public sealed class Issue165ControlSourceTests
     [Fact]
     public void DataFlows_ConventionalFieldOnBoundTree_KeepsTheNameFallback()
     {
-        using var fixture = new TempTree();
+        using var fixture = new TempTree("issue165");
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), ConventionalFieldProgram);
 
         var result = DataFlowAnalyzer.Analyze(fixture.Root);
@@ -290,23 +290,5 @@ public sealed class Issue165ControlSourceTests
                 .Select(slice => slice.Severity))
             .Distinct(StringComparer.Ordinal)
             .ToList();
-    }
-
-    private sealed class TempTree : IDisposable
-    {
-        public TempTree() => Directory.CreateDirectory(Root);
-
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "dosai-issue165-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
     }
 }
