@@ -19,11 +19,15 @@ namespace Dosai.Tests;
 ///     nothing from outside is reported as a command flow. In the unbound WebForms case the
 ///     pattern's comment names (Dosai/DataFlow.cs:1777-1779), a legacy page whose System.Web types
 ///     resolve to nothing, the anchor also drops the <c>this.</c>-qualified read of the field the
-///     bare read finds. The tests pin which reads are sources and which slices exist; they do not
-///     pin a severity, which the confidence rule of issue #167 decides. The bound cases need the
-///     WindowsDesktop reference pack, which only a restore fetches on this platform, so they read
-///     the corpus fixture issue165-desk (Dosai.Tests/Corpus/setup.sh) and skip without it; the two
-///     unbound cases run on sources alone.
+///     bare read finds. The bound cases read the corpus fixture issue165-desk
+///     (Dosai.Tests/Corpus/setup.sh) and skip without it, since the WindowsDesktop reference pack
+///     only a restore fetches is what makes the reads bind; restore-only suffices because the
+///     defect and the fix live in the source pass, which never reads a build's output for an
+///     unbuilt tree. On a bound control read the namespace pattern supersedes the name fallback,
+///     so the field's name decides existence only on trees that bind nothing, and the bound tests
+///     pin the one severity such a read reports; the unbound cases stay Low under the confidence
+///     rule of issue #167. An unbound base-qualified read gives no source, the regex naming no
+///     base qualifier; no test pins that, the report naming none either.
 /// </summary>
 public sealed class Issue165ControlSourceTests
 {
@@ -47,6 +51,17 @@ public sealed class Issue165ControlSourceTests
         "_nameBox.Text",
         "txtName.Text",
         "this._nameBox.Text"
+    ];
+
+    // The report's Visual Basic variant: the same form in VB, the third read spelled with the
+    // Visual Basic qualifier the regex accepts.
+    private const string VbCorpusPath = "issue165-desk/Vb";
+
+    private static readonly string[] VbControlReads =
+    [
+        "txtViewer.Text",
+        "_viewer.Text",
+        "Me.txtViewer.Text"
     ];
 
     // The receiver-name fallback: the conventional control name behind an optional this./Me.
@@ -131,6 +146,11 @@ public sealed class Issue165ControlSourceTests
         var missing = MissingControlReadSlices(result, DeskControlReads);
         Assert.True(missing.Count == 0,
             "the form's TextBox reads did not all become sources although each is passed to Process.Start:\n" + string.Join("\n", missing));
+
+        // A bound control read reports one severity whatever the field is called: the namespace
+        // pattern supersedes the Low-confidence name fallback, so the field's name decides
+        // existence only, and the command sink's severity stands.
+        Assert.Equal(["high"], SeveritiesOfControlReadSlices(result, DeskControlReads));
     }
 
     // The report's WPF variant, the System.Windows.Controls half of the same defect.
@@ -145,6 +165,26 @@ public sealed class Issue165ControlSourceTests
         var missing = MissingControlReadSlices(result, WpfControlReads);
         Assert.True(missing.Count == 0,
             "the window's TextBox reads did not all become sources although each is passed to Process.Start:\n" + string.Join("\n", missing));
+
+        Assert.Equal(["high"], SeveritiesOfControlReadSlices(result, WpfControlReads));
+    }
+
+    // The report's Visual Basic variant. Fails on the code under test: the pre-fix binary
+    // sources only txtViewer.Text here, the anchored regex missing the underscore field and the
+    // Visual Basic qualifier exactly as it misses their C# spellings.
+    [SkippableFact]
+    public void DataFlows_VisualBasicControlReads_AreSourcesWhateverTheFieldIsNamed()
+    {
+        var result = DataFlowAnalyzer.Analyze(CorpusPathOrSkip(VbCorpusPath));
+
+        AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$" });
+
+        var missing = MissingControlReadSlices(result, VbControlReads);
+        Assert.True(missing.Count == 0,
+            "the VB form's TextBox reads did not all become sources although each is passed to Process.Start:\n" + string.Join("\n", missing));
+
+        Assert.Equal(["high"], SeveritiesOfControlReadSlices(result, VbControlReads));
     }
 
     // Run 2 of the reproducer. Fails on the code under test: the anchored name regex matches the
@@ -215,15 +255,16 @@ public sealed class Issue165ControlSourceTests
     }
 
     // A control read the conventional name finds is bound when its source node is typed: the
-    // node of a bound System.Windows.Forms.TextBox.Text read carries the property's string type,
-    // while a read whose receiver resolved to nothing carries no type. Without this guard the
-    // fixture could lose its packages and the test above would pass for lack of the defect.
+    // node of a bound System.Windows.Forms.TextBox.Text read carries the property's string type
+    // (the C# or the Visual Basic spelling), while a read whose receiver resolved to nothing
+    // carries no type. Without this guard the fixture could lose its packages and the test
+    // above would pass for lack of the defect.
     private static void AssertFixtureBoundTheControlRead(DataFlowResult result, string conventionalRead)
     {
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
         var bound = result.Slices.Any(slice =>
             nodes[slice.SourceId].Code == conventionalRead &&
-            nodes[slice.SourceId].Type == "string");
+            (nodes[slice.SourceId].Type == "string" || nodes[slice.SourceId].Type == "String"));
         Assert.True(bound,
             $"the fixture's control read '{conventionalRead}' resolved to nothing, so the WindowsDesktop reference pack is missing and this test proves nothing. Restore the fixture (Dosai.Tests/Corpus/setup.sh) and re-run.");
     }
@@ -236,6 +277,18 @@ public sealed class Issue165ControlSourceTests
                 slice.SourceCategory == "webforms" &&
                 slice.SinkCategory == "command" &&
                 nodes[slice.SourceId].Code == read))
+            .ToList();
+    }
+
+    // The distinct severities every webforms->command slice of the named reads reports.
+    private static List<string> SeveritiesOfControlReadSlices(DataFlowResult result, string[] reads)
+    {
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        return reads
+            .SelectMany(read => result.Slices
+                .Where(slice => slice.SourceCategory == "webforms" && slice.SinkCategory == "command" && nodes[slice.SourceId].Code == read)
+                .Select(slice => slice.Severity))
+            .Distinct(StringComparer.Ordinal)
             .ToList();
     }
 

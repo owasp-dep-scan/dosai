@@ -5549,11 +5549,12 @@ public static partial class DataFlowAnalyzer
              (memberReference.Instance is IFieldReferenceOperation || memberReference.Instance.Type is IErrorTypeSymbol));
 
         /// <summary>
-        ///     The sources a read's resolved symbol may be judged by, its receiver-name fallback
-        ///     included only where the conventional name is the deciding fact.
+        ///     The sources a read's resolved symbol may be judged by. The receiver-name fallback is
+        ///     not among them: it judges the operation's text, where the receiver rule applies, and
+        ///     a binding-based match of the same category supersedes it there.
         /// </summary>
-        private IEnumerable<DataFlowPattern> SourceSymbolsFor(IOperation operation) =>
-            _patternIndex.Sources.Where(pattern => !pattern.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation));
+        private IEnumerable<DataFlowPattern> SourceSymbolsFor() =>
+            _patternIndex.Sources.Where(pattern => !pattern.ReceiverNameOnly);
 
         private void ProcessCodeSink(IOperation operation, IEnumerable<IArgumentOperation> arguments)
         {
@@ -5847,12 +5848,23 @@ public static partial class DataFlowAnalyzer
                 yield return forwardedHeaderPattern;
             }
 
+            // A receiver-name fallback is held back until the resolved symbol has had its say: on
+            // a bound control read the namespace patterns decide, and the field's name must not
+            // demote the slice a rank below its unconventionally named siblings (issue #165).
+            List<DataFlowPattern>? nameFallbacks = null;
             if (_patternIndex.SourceCode.Count > 0)
             {
                 var operationText = SyntaxText(operation.Syntax);
                 foreach (var pattern in _patternIndex.SourceCode.Where(p => (!p.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation)) && PatternMatches(operationText, p)))
                 {
-                    yield return pattern;
+                    if (pattern.ReceiverNameOnly)
+                    {
+                        (nameFallbacks ??= new List<DataFlowPattern>()).Add(pattern);
+                    }
+                    else
+                    {
+                        yield return pattern;
+                    }
                 }
             }
 
@@ -5873,10 +5885,9 @@ public static partial class DataFlowAnalyzer
 
             if (GetReferencedSymbol(operation) is { } symbol)
             {
-                // The same receiver rule the text match above applies, for the Code patterns the
-                // symbol match judges by the read's text (issue #165).
-                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, SourceSymbolsFor(operation)))
+                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, SourceSymbolsFor()))
                 {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
             }
@@ -5885,6 +5896,15 @@ public static partial class DataFlowAnalyzer
             {
                 var typeName = Normalize(operation.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
                 foreach (var pattern in _patternIndex.SourceTypes.Where(p => PatternMatches(typeName, p)))
+                {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
+                    yield return pattern;
+                }
+            }
+
+            if (nameFallbacks is not null)
+            {
+                foreach (var pattern in nameFallbacks)
                 {
                     yield return pattern;
                 }

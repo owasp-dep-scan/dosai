@@ -1461,18 +1461,22 @@ dotnet build "${ISSUE162}/App.csproj" -c Release -v quiet
 
 echo "==> issue162 fixture ready at ${ISSUE162}"
 
-# Writes the issue #165 repro: the report's Windows Forms form (Desk) and a WPF window
-# (Wpf), restore only. Each handler passes three reads of TextBox fields to
-# Process.Start: one named with the conventional txt prefix the built-in webforms
-# name pattern matches, one named with a leading underscore and one read through
-# this., which the anchored pattern misses although the fields' type is what decides.
-# Restore and nothing else: the defect is in the source pass, and a build adds nothing
-# to it. EnableWindowsTargeting lets restore fetch the WindowsDesktop reference pack
-# outside Windows, so System.Windows.Forms and System.Windows.Controls bind.
-echo "==> issue165-desk (issue #165 repro: the report's Windows Forms form plus a WPF window, restore only)"
+# Writes the issue #165 repro: the report's Windows Forms form (Desk), a WPF window
+# (Wpf) and the report's Visual Basic variant (Vb), restore only. Each handler passes
+# three reads of TextBox fields to Process.Start: one named with the conventional txt
+# prefix the built-in webforms name pattern matches, one named with a leading
+# underscore and one read through this. (Me. in the VB variant), which the anchored
+# pattern misses although the fields' type is what decides. Restore and nothing else:
+# the defect is in the source pass, so a build adds nothing to it, and the source pass
+# never reads a build's output for an unbuilt tree. EnableWindowsTargeting lets
+# restore fetch the WindowsDesktop reference pack outside Windows, so
+# System.Windows.Forms and System.Windows.Controls bind. The VB variant needs the
+# bound shape: with an unbound field type the VB compiler hands the whole statement
+# to its late binding, and no member read is left for any pattern to judge.
+echo "==> issue165-desk (issue #165 repro: the report's Windows Forms form plus WPF and Visual Basic variants, restore only)"
 ISSUE165="${CORPUS_ROOT}/issue165-desk"
 rm -rf "${ISSUE165}"
-mkdir -p "${ISSUE165}/Desk" "${ISSUE165}/Wpf"
+mkdir -p "${ISSUE165}/Desk" "${ISSUE165}/Wpf" "${ISSUE165}/Vb"
 
 cat > "${ISSUE165}/Desk/Desk.csproj" <<'CSPROJ'
 <Project Sdk="Microsoft.NET.Sdk">
@@ -1561,8 +1565,48 @@ public class MainWindow : Window
 }
 PROGRAM
 
+cat > "${ISSUE165}/Vb/VbDesk.vbproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Vb/VbForm.vb" <<'PROGRAM'
+Imports System.Diagnostics
+Imports System.Windows.Forms
+
+Public Class VbForm
+    Inherits Form
+
+    Private ReadOnly txtViewer As New TextBox()
+    Private ReadOnly _viewer As New TextBox()
+
+    Public Sub New()
+        Controls.Add(txtViewer)
+        Controls.Add(_viewer)
+    End Sub
+
+    Public Sub Run()
+        Process.Start(txtViewer.Text)
+        Process.Start(_viewer.Text)
+        Process.Start(Me.txtViewer.Text)
+    End Sub
+
+    <STAThread>
+    Public Shared Sub Main()
+        Dim form As VbForm = New VbForm()
+        form.Run()
+    End Sub
+End Class
+PROGRAM
+
 dotnet restore "${ISSUE165}/Desk/Desk.csproj" -v quiet
 dotnet restore "${ISSUE165}/Wpf/Wpf.csproj" -v quiet
+dotnet restore "${ISSUE165}/Vb/VbDesk.vbproj" -v quiet
 
 echo "==> issue165 fixture ready (unbuilt) at ${ISSUE165}"
 
