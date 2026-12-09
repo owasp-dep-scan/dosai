@@ -1,0 +1,23 @@
+Dosai/DataFlow.cs
+  s_2d07d04e6583a1::t_545e8c3c040b75 5538-5539
+  s_2d07d04e6583a1::t_bf7bbc8c63196d 3275
+  s_2d07d04e6583a1::t_290ff74ef50202 5986-5988
+  s_2d07d04e6583a1::t_d2c57ae77e3b8e 989-998
+  s_2d07d04e6583a1::t_b6b11d12cbfe8b 3184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "becc3f7842de78ef11c51c75a7ea20bb268b2941",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
