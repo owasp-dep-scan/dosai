@@ -1,0 +1,26 @@
+Dosai/Frameworks/ProviderHelpers.cs
+  s_b24feefd3d1381::t_bf9c3da6ed408d 26-28,30,37-38
+Dosai/ApiEndpoint.cs
+  s_b24feefd3d1381::t_3b6370321a5b55 135-136,138-142,155
+  s_b24feefd3d1381::t_27bd0ca4bc03b3 112-118,127,132-134,137,143,147-151,153-154,157-162
+  s_b24feefd3d1381::t_3d62d3f43e108c 78-82
+Dosai.Tests/Issue170VbMvcRouteTests.cs
+  s_b24feefd3d1381::t_8f4ace013a09b9 97-122
+  s_b24feefd3d1381::t_ae9b094f990503 123,126,131-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18faf14b93da4f6e0802d1a4fb63cb585fa63a18",
+  "prompts": {},
+  "sessions": {
+    "s_b24feefd3d1381": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_1",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
