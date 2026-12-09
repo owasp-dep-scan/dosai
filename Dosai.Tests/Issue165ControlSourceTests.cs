@@ -136,7 +136,7 @@ public sealed class Issue165ControlSourceTests
     [SkippableFact]
     public void DataFlows_WinFormsControlReads_AreSourcesWhateverTheFieldIsNamed()
     {
-        var result = DataFlowAnalyzer.Analyze(CorpusPathOrSkip(DeskCorpusPath));
+        var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(DeskCorpusPath));
 
         // The fixture must bind the controls, or the name fallback matches txtViewer.Text for
         // the wrong reason and the test proves nothing about binding.
@@ -157,7 +157,7 @@ public sealed class Issue165ControlSourceTests
     [SkippableFact]
     public void DataFlows_WpfControlReads_AreSourcesWhateverTheFieldIsNamed()
     {
-        var result = DataFlowAnalyzer.Analyze(CorpusPathOrSkip(WpfCorpusPath));
+        var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(WpfCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtName.Text");
         Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.\w+\.(Text|Value|SelectedValue)$" });
@@ -175,7 +175,7 @@ public sealed class Issue165ControlSourceTests
     [SkippableFact]
     public void DataFlows_VisualBasicControlReads_AreSourcesWhateverTheFieldIsNamed()
     {
-        var result = DataFlowAnalyzer.Analyze(CorpusPathOrSkip(VbCorpusPath));
+        var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(VbCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
         Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$" });
@@ -247,12 +247,6 @@ public sealed class Issue165ControlSourceTests
         Assert.Contains(nodes[slice.SourceId].MatchedPatterns, pattern => pattern == ReceiverNamePattern);
     }
 
-    private static string CorpusPathOrSkip(string relative)
-    {
-        var path = Path.Combine(CorpusLocation.Root, relative);
-        Skip.If(!Directory.Exists(path), $"Corpus app '{relative}' is not present. Run Dosai.Tests/Corpus/setup.sh to create the pinned corpus (see Dosai.Tests/Corpus/README.md).");
-        return path;
-    }
 
     // A control read the conventional name finds is bound when its source node is typed: the
     // node of a bound System.Windows.Forms.TextBox.Text read carries the property's string type

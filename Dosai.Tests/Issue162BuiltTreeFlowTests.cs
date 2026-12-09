@@ -109,12 +109,6 @@ public sealed class Issue162BuiltTreeFlowTests
             Sink.Evidence.Count > 0 ? Sink.Evidence[0].Kind.ToString() : Slice.Summary ?? "no evidence";
     }
 
-    private static string CorpusPathOrSkip(string relative)
-    {
-        var path = Path.Combine(CorpusLocation.Root, relative);
-        Skip.If(!Directory.Exists(path), $"Corpus app '{relative}' is not present. Run Dosai.Tests/Corpus/setup.sh to clone and build the pinned corpus (see Dosai.Tests/Corpus/README.md).");
-        return path;
-    }
 
     private static List<ReportedFlow> AnalyzeFlows(string path)
     {
@@ -144,7 +138,7 @@ public sealed class Issue162BuiltTreeFlowTests
     [SkippableFact]
     public void DataFlows_BuiltTree_EachFlowIsReportedOnce()
     {
-        AssertEachFlowReportedOnce(AnalyzeFlows(CorpusPathOrSkip("issue162-paramlines")));
+        AssertEachFlowReportedOnce(AnalyzeFlows(CorpusLocation.PathOrSkip("issue162-paramlines")));
     }
 
     // The fixture must hold the shapes the issue reproduces with, so the once-per-flow
@@ -155,7 +149,7 @@ public sealed class Issue162BuiltTreeFlowTests
     [SkippableFact]
     public void DataFlows_BuiltTree_ParameterAndSplitStatementFlowsAreFound()
     {
-        var flows = AnalyzeFlows(CorpusPathOrSkip("issue162-paramlines"));
+        var flows = AnalyzeFlows(CorpusLocation.PathOrSkip("issue162-paramlines"));
         Assert.Contains(flows, flow => flow.Key == "Program.cs|args|WriteAllText|cli|file|0");
         // The split statement's sink the passes place on the continuation line and on the
         // statement's start: the span claim, not the sink line, decides its duplicate.
@@ -173,7 +167,7 @@ public sealed class Issue162BuiltTreeFlowTests
     [SkippableFact]
     public void DataFlows_BuiltTree_SameLineFlow_IsReportedOnce()
     {
-        var flows = AnalyzeFlows(CorpusPathOrSkip("issue162-paramlines"));
+        var flows = AnalyzeFlows(CorpusLocation.PathOrSkip("issue162-paramlines"));
         var sameLine = Assert.Single(flows, flow => flow.Key == "Program.cs|ReadLine|WriteAllText|cli|file|0");
         Assert.Equal("SourceRoslynDirect", sameLine.Sink.Evidence[0].Kind.ToString());
     }

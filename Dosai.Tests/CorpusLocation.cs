@@ -1,3 +1,5 @@
+using Xunit;
+
 namespace Dosai.Tests;
 
 /// <summary>
@@ -38,5 +40,17 @@ internal static class CorpusLocation
         return Path.IsPathRooted(value)
             ? value
             : throw new InvalidOperationException($"{EnvironmentVariable} must be an absolute path, not '{configured}'.");
+    }
+
+    /// <summary>
+    ///     The path of one corpus app below <see cref="Root" />, or a skip: a corpus test must
+    ///     not pass for the lack of its app, so an absent app skips the test and says how the
+    ///     corpus is created. One helper for every test class that reads the corpus.
+    /// </summary>
+    public static string PathOrSkip(string relative)
+    {
+        var path = Path.Combine(Root, relative);
+        Skip.If(!Directory.Exists(path), $"Corpus app '{relative}' is not present. Run Dosai.Tests/Corpus/setup.sh to create the pinned corpus (see Dosai.Tests/Corpus/README.md).");
+        return path;
     }
 }
