@@ -1,0 +1,21 @@
+Dosai.Tests/Issue167LowConfidenceSourceTests.cs
+  s_2d07d04e6583a1::t_eb138a93fd1a40 190
+Dosai.Tests/EmitFixture.cs
+  s_2d07d04e6583a1::t_9aa9b94c45acb5 11,14-29,35,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "72556c84b078c51ce6329b1e18a201d6ef1258a3",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
