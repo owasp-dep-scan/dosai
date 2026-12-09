@@ -1,0 +1,39 @@
+Dosai/DataFlow.cs
+  s_45af6de40caf60::t_ffdbff1abd0ce6 4321
+  s_45af6de40caf60::t_29f492d6a0196e 1779-1784
+  s_45af6de40caf60::t_f0f089f164161b 3101-3106
+  s_45af6de40caf60::t_0a971e3fa7f359 78
+  s_45af6de40caf60::t_2b89cde6f63551 3192-3194,3201-3205
+  s_45af6de40caf60::t_d2f823a30eb078 1785-1786,1792
+  s_45af6de40caf60::t_09e6829d4f6ab4 5535-5536
+  s_45af6de40caf60::t_6bae60f0b19d3a 70-77,79
+  s_45af6de40caf60::t_2c6a8e6bb39148 5855-5858,5864-5868
+  s_45af6de40caf60::t_6da8955d9d537f 1787-1791,1794
+  s_45af6de40caf60::t_40699a6972e277 5440-5458,5467
+Dosai/DataFlowAssembly.cs
+  s_45af6de40caf60::t_394f93f30f082d 5209-5215
+Dosai.Tests/Issue163CopyToSinkTests.cs
+  s_45af6de40caf60::t_100ac097086f16 1-197,199-222
+  s_45af6de40caf60::t_f4c88ea780bf51 198
+docs/pattern-packs.md
+  s_45af6de40caf60::t_403df052793b67 81
+  s_45af6de40caf60::t_edfab841c64426 79-80
+Dosai.Tests/DosaiTests.cs
+  s_45af6de40caf60::t_46eafd3f0013a7 4187-4188,4200-4202,4219-4224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1d933e141080e06ba28bff5ea660bbd254e3eff8",
+  "prompts": {},
+  "sessions": {
+    "s_45af6de40caf60": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_8",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
