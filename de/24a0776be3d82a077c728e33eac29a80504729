@@ -1,0 +1,34 @@
+Dosai/DependencyAssemblies.cs
+  s_ead55026ee7363::t_47d828b2773938 136-144
+  s_ead55026ee7363::t_270b15712cfa2f 15-20
+Dosai/PackageUrlResolver.cs
+  s_ead55026ee7363::t_986c31f2f11095 648-655
+  s_ead55026ee7363::t_ccaf29553c4af7 208-212
+  s_ead55026ee7363::t_103b53ab68e269 783-786,789-799,801-895
+  s_ead55026ee7363::t_e99e985eaf3ddd 1102
+  s_ead55026ee7363::t_5888bf6c6ccc43 800
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  s_ead55026ee7363::t_ea2015ed800633 67
+  s_ead55026ee7363::t_230173069212e7 52
+  s_ead55026ee7363::t_12616e613b4880 150-160,162-166,168-170
+  s_ead55026ee7363::t_2bfc30a7639784 194
+  s_ead55026ee7363::t_ebd0b9571967d4 212
+  s_ead55026ee7363::t_9378d4f7e1eb69 1-51,53-66,68-149,171-193,195-211,213-229
+  s_ead55026ee7363::t_c0f1a67162dc8a 161,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de24a0776be3d82a077c728e33eac29a80504729",
+  "prompts": {},
+  "sessions": {
+    "s_ead55026ee7363": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_3",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
