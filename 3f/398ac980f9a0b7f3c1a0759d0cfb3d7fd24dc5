@@ -1,0 +1,36 @@
+Dosai.Tests/TempTree.cs
+  s_2d07d04e6583a1::t_3adc7445c89355 1-18,20-32
+  s_2d07d04e6583a1::t_2a83292ac01a22 19
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  s_2d07d04e6583a1::t_a243d642c19b35 112-113,115,119,129-130,132,136,201-202,204,208,279-281,285,289
+Dosai.Tests/Issue161VbActionRouteTests.cs
+  s_2d07d04e6583a1::t_25054506459004 134,146,162,177,194,198,211,216,218,220-223
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  s_2d07d04e6583a1::t_ddd599f8eba499 188,212
+Dosai.Tests/Issue163CopyToSinkTests.cs
+  s_2d07d04e6583a1::t_0bc3533789b79f 135,167,192,211,244
+Dosai.Tests/Issue164OverloadMethodIdTests.cs
+  s_2d07d04e6583a1::t_9cd5a7e8491093 7,12,169,174,214-215,217,262-263,265,270,292-293,295,300
+Dosai.Tests/Issue165ControlSourceTests.cs
+  s_2d07d04e6583a1::t_0a1c657dba4816 196,223,239
+Dosai.Tests/Issue167LowConfidenceSourceTests.cs
+  s_2d07d04e6583a1::t_cc34f46709f503 191,392
+Dosai.Tests/Issue170VbMvcRouteTests.cs
+  s_2d07d04e6583a1::t_3b621d25c295ee 77,89,115,124,126,128-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f398ac980f9a0b7f3c1a0759d0cfb3d7fd24dc5",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
