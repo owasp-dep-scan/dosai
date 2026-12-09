@@ -17,10 +17,15 @@ namespace Dosai.Tests;
 ///     <c>AcceptVerbs("GET", "POST", Route:="accept")</c>, GET /reports/Named for
 ///     <c>HttpGet(Name:="GetNamed")</c> (the Name argument is no route template) and
 ///     ANY /reports/Bulk2/bulk2 for <c>RouteAttribute("bulk2")</c> (the Attribute suffix
-///     spelled out), all authorized by the class. The fixture is the issue's reproducer tree:
-///     bare .vb files with no project file, so the Visual Basic compilation binds no ASP.NET
-///     reference and the MVC provider's answer for unbound attributes must still carry every
-///     shape above.
+///     spelled out), all authorized by the class. A third controller pins the case-insensitive
+///     Visual Basic spellings (route:="audit" combines with the class route, roles:="Managers"
+///     reaches the rows' Roles) and a Nothing named argument reading as no value, each checked
+///     by running the same controller: ASP.NET maps GET and POST /api/Staff/audit with the
+///     Managers role and one GET /api/Staff/special for the action whose
+///     <c>HttpGet(Name:=Nothing)</c> names nothing. The fixture is the issue's reproducer
+///     tree: bare .vb files with no project file, so the Visual Basic compilation binds no
+///     ASP.NET reference and the MVC provider's answer for unbound attributes must still
+///     carry every shape above.
 /// </summary>
 public sealed class Issue161VbActionRouteTests
 {
@@ -76,6 +81,28 @@ Public Class ReportsController
 
     <RouteAttribute("bulk2")>
     Public Function Bulk2() As IActionResult
+        Return Ok()
+    End Function
+End Class
+""";
+
+    private const string StaffController = """
+Imports Microsoft.AspNetCore.Authorization
+Imports Microsoft.AspNetCore.Mvc
+
+<Route("api/[controller]")>
+<Authorize(roles:="Managers")>
+Public Class StaffController
+    Inherits ControllerBase
+
+    <AcceptVerbs("GET", "POST", route:="audit")>
+    Public Function Audit() As IActionResult
+        Return Ok()
+    End Function
+
+    <HttpGet(Name:=Nothing)>
+    <Route("special")>
+    Public Function Mixed() As IActionResult
         Return Ok()
     End Function
 End Class
@@ -154,6 +181,37 @@ End Class
             "ANY /reports/Bulk2/bulk2 ReportsController.Bulk2");
     }
 
+    [Fact]
+    public void LowercaseSpellings_ResolveLikeTheCanonicalOnes()
+    {
+        // Visual Basic named-argument spellings are case-insensitive: route:="audit" combines
+        // with the class route exactly as Route:= would, and roles:="Managers" reaches the
+        // rows' Roles, both on the unbound tree where the names come from the attribute's own
+        // syntax. ASP.NET maps GET and POST /api/Staff/audit, authorized with the Managers
+        // role, checked by running the same controller.
+        using var fixture = new BareVbTreeFixture();
+
+        AssertRows(ControllerRows(fixture.Path, "StaffController").Where(row => row.Contains("Audit", StringComparison.Ordinal)).ToList(),
+            "GET /api/Staff/audit StaffController.Audit",
+            "POST /api/Staff/audit StaffController.Audit");
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var audit = Assert.Single((slice.ApiEndpoints ?? []).Where(endpoint => endpoint.MethodName == "Audit" && endpoint.HttpMethod == "GET"));
+        Assert.Equal(["Managers"], audit.Roles);
+        Assert.True(audit.AuthorizationRequired, "Audit lost the class Authorize");
+    }
+
+    [Fact]
+    public void NothingArgument_IsNoName()
+    {
+        // <HttpGet(Name:=Nothing)> names nothing, the way ASP.NET reads it: the verb constrains
+        // the action's Route and the two attributes map one endpoint, GET /api/Staff/special.
+        using var fixture = new BareVbTreeFixture();
+
+        AssertRows(ControllerRows(fixture.Path, "StaffController").Where(row => row.Contains("Mixed", StringComparison.Ordinal)).ToList(),
+            "GET /api/Staff/special StaffController.Mixed");
+    }
+
     /// <summary>The issue's reproducer tree: the controllers alone, no project file, nothing to build.</summary>
     private sealed class BareVbTreeFixture : IDisposable
     {
@@ -163,6 +221,7 @@ End Class
             Directory.CreateDirectory(System.IO.Path.Combine(Path, "Controllers"));
             File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "OrdersController.vb"), OrdersController);
             File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "ReportsController.vb"), ReportsController);
+            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers", "StaffController.vb"), StaffController);
         }
 
         public string Path { get; }

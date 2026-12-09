@@ -23,6 +23,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         ["HttpOptions"] = "OPTIONS"
     };
 
+    // The named-argument names this provider's readers query: a Visual Basic spelling is
+    // case-insensitive, so the attribute reader keys a written route:= or ROLES:= under the
+    // casing these lookups use (issue #161).
+    private static readonly string[] KnownNamedArguments = ["Route", "Name", "Order", "Roles", "Policy", "AuthenticationSchemes"];
+
     public string Id => "aspnetcore-mvc";
 
     public string DisplayName => "ASP.NET Core MVC";
@@ -1052,16 +1057,29 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         // compilation never resolved, while Visual Basic still evaluates its constants (the
         // constructor arguments arrive, the Route:=/Name:= assignments do not). The report's
         // AcceptVerbs("GET", "POST", Route:="accept") then loses its template (issue #161).
-        // Read the Name:= assignments of the attribute's own syntax when no value arrived.
+        // Read the Name:= assignments of the attribute's own syntax when no value arrived,
+        // on Visual Basic attributes only, the syntax the read can make sense of.
         if (named.Count == 0 &&
-            data.ApplicationSyntaxReference?.GetSyntax() is Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax unboundAttribute &&
+            data.ApplicationSyntaxReference?.SyntaxTree is Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree &&
+            data.ApplicationSyntaxReference.GetSyntax() is Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax unboundAttribute &&
             ctx.GetSemanticModel(unboundAttribute.SyntaxTree) is { } unboundModel)
         {
             foreach (var candidate in unboundAttribute.ArgumentList?.Arguments ?? default)
             {
-                if (candidate is Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument &&
-                    argument.NameColonEquals?.Name.Identifier.ValueText is { } argumentName &&
-                    ProviderHelpers.VisualBasicArgumentText(argument.Expression, unboundModel) is { } text)
+                if (candidate is not Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument ||
+                    argument.NameColonEquals?.Name.Identifier.ValueText is not { } writtenName ||
+                    // A Nothing literal is a null value, no value at all, the way CollectValue
+                    // drops nulls on the data path; ASP.NET reads the argument as unset.
+                    argument.Expression.RawKind == (int)Microsoft.CodeAnalysis.VisualBasic.SyntaxKind.NothingLiteralExpression)
+                {
+                    continue;
+                }
+
+                // Visual Basic spellings are case-insensitive and the readers look up exact
+                // casings: key the entry as the property every consumer queries, and keep the
+                // text as written when it names nothing known (issue #161).
+                var argumentName = KnownNamedArguments.FirstOrDefault(known => known.Equals(writtenName, StringComparison.OrdinalIgnoreCase)) ?? writtenName;
+                if (ProviderHelpers.VisualBasicArgumentText(argument.Expression, unboundModel) is { } text)
                 {
                     named[argumentName] = text;
                 }
