@@ -94,15 +94,42 @@ End Namespace
         Assert.Equal("/api/vbtools/run", run.Path);
     }
 
-    /// <summary>The reproducer tree: the web project and its controllers, nothing else.</summary>
+    [Fact]
+    public void NonControllerMethod_WithAnActionsName_KeepsItsRow()
+    {
+        // HelperService is no controller, so the provider emits no row for its <HttpGet>
+        // method, and the syntax-only analyzer's row for it must survive beside the controller
+        // action of the same name in the same file. Coverage keyed on file and method name
+        // alone dropped it.
+        using var fixture = new VbWebFixture("""
+
+    Public Class HelperService
+
+        <HttpGet("own")>
+        Public Function Own() As String
+            Return "x"
+        End Function
+    End Class
+""");
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var endpoints = slice.ApiEndpoints ?? [];
+        var helper = Assert.Single(endpoints, endpoint => endpoint.ClassName == "HelperService" && endpoint.MethodName == "Own");
+        Assert.Equal("/own", helper.Path);
+        var action = Assert.Single(endpoints, endpoint => endpoint.ClassName == "VbToolsController" && endpoint.MethodName == "Own");
+        Assert.Equal("/api/vbtools/own", action.Path);
+    }
+
+    /// <summary>The reproducer tree: the web project and its controllers, with extra types appended inside the namespace when a case needs them.</summary>
     private sealed class VbWebFixture : IDisposable
     {
-        public VbWebFixture()
+        public VbWebFixture(string extraTypes = "")
         {
             Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue170-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path);
             File.WriteAllText(System.IO.Path.Combine(Path, "VbWeb.vbproj"), VbProject);
-            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers.vb"), Controllers);
+            File.WriteAllText(System.IO.Path.Combine(Path, "Controllers.vb"),
+                extraTypes.Length == 0 ? Controllers : Controllers.Replace("End Namespace", extraTypes + "End Namespace", StringComparison.Ordinal));
         }
 
         public string Path { get; }

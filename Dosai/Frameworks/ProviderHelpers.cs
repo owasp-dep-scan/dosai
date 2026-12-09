@@ -23,24 +23,19 @@ internal static partial class ProviderHelpers
         NormalizeAttributeName(attribute.Name.ToString()).Equals(name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    ///     The text of one attribute argument, the Visual Basic counterpart of
-    ///     <see cref="AttributeArgumentText" />: positionally the first argument with no
-    ///     <c>Name:=</c>, or by name, resolved as a literal or a constant the model computes.
+    ///     The text of the first positional attribute argument (the template), the Visual Basic
+    ///     counterpart of <see cref="AttributeArgumentText" />: the first argument with no
+    ///     <c>Name:=</c>, resolved as a literal or a constant the model computes.
     /// </summary>
-    internal static string? VisualBasicAttributeArgumentText(Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax attribute, SemanticModel? model, string? namedArgument = null)
+    internal static string? VisualBasicAttributeArgumentText(Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax attribute, SemanticModel? model)
     {
         // A Visual Basic attribute argument is an ArgumentSyntax: a named one carries its
         // Name:= (NameColonEquals), an omitted one is OmittedArgumentSyntax (issue #170).
         var arguments = attribute.ArgumentList?.Arguments ?? default;
         foreach (var candidate in arguments)
         {
-            if (candidate is not Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument)
-            {
-                continue;
-            }
-
-            var name = argument.NameColonEquals?.Name.Identifier.ValueText;
-            if (namedArgument is null ? name is null : string.Equals(name, namedArgument, StringComparison.OrdinalIgnoreCase))
+            if (candidate is Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument &&
+                argument.NameColonEquals is null)
             {
                 return VisualBasicArgumentText(argument.Expression, model);
             }
