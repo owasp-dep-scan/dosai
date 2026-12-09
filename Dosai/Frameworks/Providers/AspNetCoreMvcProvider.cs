@@ -1047,6 +1047,27 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             }
         }
 
+        // The named arguments an attribute's data does not carry: an attribute class that did
+        // not bind reports none at all, because a named argument needs the property the
+        // compilation never resolved, while Visual Basic still evaluates its constants (the
+        // constructor arguments arrive, the Route:=/Name:= assignments do not). The report's
+        // AcceptVerbs("GET", "POST", Route:="accept") then loses its template (issue #161).
+        // Read the Name:= assignments of the attribute's own syntax when no value arrived.
+        if (named.Count == 0 &&
+            data.ApplicationSyntaxReference?.GetSyntax() is Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax unboundAttribute &&
+            ctx.GetSemanticModel(unboundAttribute.SyntaxTree) is { } unboundModel)
+        {
+            foreach (var candidate in unboundAttribute.ArgumentList?.Arguments ?? default)
+            {
+                if (candidate is Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument &&
+                    argument.NameColonEquals?.Name.Identifier.ValueText is { } argumentName &&
+                    ProviderHelpers.VisualBasicArgumentText(argument.Expression, unboundModel) is { } text)
+                {
+                    named[argumentName] = text;
+                }
+            }
+        }
+
         return new MvcAttribute(name, positional.Where(value => value is not null).ToList()!, named, data, syntax, model);
 
         static void CollectValue(TypedConstant constant, List<string> into)
