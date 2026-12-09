@@ -269,9 +269,12 @@ public static class TransparencyBuilder
     };
 
     /// <summary>
-    ///     CLI entry-point method names. `<Main>$` is the compiler-synthesized entry point for
-    ///     top-level statements (the default `dotnet new console` template); declared entry points,
-    ///     including the `async Task`/`Task&lt;int&gt;`/`int` variants, are all literally named Main.
+    ///     CLI entry-point method names of a source analysis, where the compilation knows the real
+    ///     entry point. `<Main>$` is the compiler-synthesized entry point for top-level statements
+    ///     (the default `dotnet new console` template); declared entry points, including the
+    ///     `async Task`/`Task&lt;int&gt;`/`int` variants, are all literally named Main. Rows read
+    ///     from an assembly do not match by name: the assembly names its own entry point
+    ///     (<see cref="Method.IsAssemblyEntryPoint" />, issue #166).
     /// </summary>
     internal static bool IsCliEntryPointName(string? name) => name is "Main" or "<Main>$";
 
@@ -309,7 +312,33 @@ public static class TransparencyBuilder
 
         if (methods is not null)
         {
-            foreach (var method in methods.Where(m => IsCliEntryPointName(m.Name)))
+            // A source row is the CLI entry point when the compiler's name match says so. A row
+            // read from an assembly is one only when the assembly itself named it (issue #166):
+            // the public-member inventory holds every public member that shares the name and
+            // misses the private Main, so the name alone decided neither the entry point's
+            // presence nor its absence. The source row of a method the inventory also read wins,
+            // so a build left inside a source tree reports one entry point for one Main instead
+            // of two rows in two id spellings.
+            var cliMethods = new List<Method>();
+            var claimedNames = new HashSet<(string? Namespace, string? Class, string? Name)>();
+            foreach (var method in methods)
+            {
+                if (method.SourceSignature is not null && IsCliEntryPointName(method.Name))
+                {
+                    cliMethods.Add(method);
+                    claimedNames.Add(MemberNameIdentity(method));
+                }
+            }
+
+            foreach (var method in methods)
+            {
+                if (method.IsAssemblyEntryPoint && claimedNames.Add(MemberNameIdentity(method)))
+                {
+                    cliMethods.Add(method);
+                }
+            }
+
+            foreach (var method in cliMethods)
             {
                 entries.Add(new EntryPoint
                 {
@@ -330,6 +359,14 @@ public static class TransparencyBuilder
 
         return entries;
     }
+
+    /// <summary>
+    ///     Identity of a member name across the two row shapes the merged list holds: reflection
+    ///     spells the global namespace null where the source rendering spells it "&lt;global
+    ///     namespace&gt;", the same matching the constructor identities make (issue #166).
+    /// </summary>
+    private static (string? Namespace, string? Class, string? Name) MemberNameIdentity(Method method) =>
+        (method.Namespace is "" or "<global namespace>" ? null : method.Namespace, method.ClassName, method.Name);
 
     public static List<PackageReachability> BuildPackageReachability(CallGraph callGraph, IEnumerable<DataFlowSlice>? slices = null, IEnumerable<Dependency>? dependencies = null)
     {

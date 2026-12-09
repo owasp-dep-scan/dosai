@@ -2558,34 +2558,7 @@ public static partial class Dosai
                 {
                     if (!DeclaredInInspected(method.Module)) continue;
 
-                    var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
-                    var paramString = string.Join(",", parameters);
-                    var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
-                    var className = method.DeclaringType?.Name ?? "UnknownType";
-                    var ns = method.DeclaringType?.Namespace ?? "";
-                    var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
-                    if (method.Name is ".ctor" or ".cctor")
-                    {
-                        assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
-                    }
-
-                    var methodParams = method.GetParameters().Select(p => new Parameter
-                    {
-                        Name = p.Name,
-                        Type = p.ParameterType.FullName ?? p.ParameterType.Name,
-                        TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
-                        IsGenericParameter = p.ParameterType.IsGenericParameter
-                    }).ToList();
-
-                    var genericParameters = method.IsGenericMethodDefinition
-                        ? method.GetGenericArguments().Select(t => t.Name).ToList()
-                        : [];
-
-                    methods.Add(CreateMethodObjectFromMember(
-                        method, assemblyFilePath, fileName, method.Attributes.ToString(), method.Name, returnType,
-                        methodParams, method.MetadataToken, assemblySignature,
-                        method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
-                    ));
+                    methods.Add(MethodRowFor(method));
                 }
                 read.Identity ??= assembly.FullName;
                 methods.AddRange(from ctor in type.GetConstructors() where DeclaredInInspected(ctor.Module) let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
@@ -2594,9 +2567,76 @@ public static partial class Dosai
                 methods.AddRange(from evt in type.GetEvents() where DeclaredInInspected(evt.Module) select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
             }
 
+            // The CLI entry point the assembly itself declares (issue #166): the entry method may
+            // be private (a declared Main, or the compiler-generated <Main>$ of top-level
+            // statements), so the public-member inventory does not hold it, and public members
+            // that merely share the name are not the entry point. The marked row is the only
+            // member of this assembly the entry points report, and its signature is the id the
+            // call graph reads the method by (known methods are matched by token), so
+            // reachability runs from the real entry point. A member the inventory already holds
+            // (a public Main) keeps its row and gains the mark instead of a second row.
+            try
+            {
+                if (assembly.EntryPoint is { } entryPoint)
+                {
+                    var entryRow = methods.FirstOrDefault(row => row.MetadataToken == entryPoint.MetadataToken);
+                    if (entryRow is null)
+                    {
+                        entryRow = MethodRowFor(entryPoint);
+                        methods.Add(entryRow);
+                    }
+
+                    entryRow.IsAssemblyEntryPoint = true;
+                }
+            }
+            catch (Exception e)
+            {
+                if (DebugLog.Enabled)
+                {
+                    DebugLog.Log($"entry point of '{Path.GetFileName(assemblyFilePath)}' could not be read: {e.GetType().Name}: {e.Message}");
+                }
+            }
+
             if (methods.Count == 0)
             {
                 read.EmptyRead = true;
+            }
+
+            return;
+
+            // One row of the public-member inventory, built the same way for every member, so the
+            // entry-point row added for a private method carries the signature and parameters the
+            // inventory gives a public one.
+            Method MethodRowFor(MethodInfo method)
+            {
+                var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
+                var paramString = string.Join(",", parameters);
+                var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
+                var className = method.DeclaringType?.Name ?? "UnknownType";
+                var ns = method.DeclaringType?.Namespace ?? "";
+                var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
+                if (method.Name is ".ctor" or ".cctor")
+                {
+                    assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
+                }
+
+                var methodParams = method.GetParameters().Select(p => new Parameter
+                {
+                    Name = p.Name,
+                    Type = p.ParameterType.FullName ?? p.ParameterType.Name,
+                    TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
+                    IsGenericParameter = p.ParameterType.IsGenericParameter
+                }).ToList();
+
+                var genericParameters = method.IsGenericMethodDefinition
+                    ? method.GetGenericArguments().Select(t => t.Name).ToList()
+                    : [];
+
+                return CreateMethodObjectFromMember(
+                    method, assemblyFilePath, fileName, method.Attributes.ToString(), method.Name, returnType,
+                    methodParams, method.MetadataToken, assemblySignature,
+                    method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
+                );
             }
         }
 

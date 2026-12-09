@@ -11,6 +11,15 @@ public class Method
     [System.Text.Json.Serialization.JsonIgnore]
     public string? FullPath { get; init; }
 
+    /// <summary>
+    ///     The assembly itself named this row its CLI entry point (<c>Assembly.EntryPoint</c>,
+    ///     issue #166): the entry method may be private, so the public-member inventory does not
+    ///     hold it, and public members that merely share the name are not the entry point. Never
+    ///     serialized, like <see cref="FullPath" />: the JSON keeps the row's own shape.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAssemblyEntryPoint { get; set; }
+
     public string? Path { get; init; }
     public string? FileName { get; init; }
     public string? Assembly {  get; init; }

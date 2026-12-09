@@ -60,7 +60,10 @@ public sealed class Issue155IlInventoryPathTests
         using var fixture = new TempDir();
         var output = Path.Combine(fixture.Path, "out");
         Directory.CreateDirectory(output);
-        Emit(output, "App", AppSource, "Program.cs");
+        // A console application, not a library: an entry point must exist for the entry-point
+        // row the test reads the path from, and only the assembly's own entry point is one
+        // (issue #166).
+        Emit(output, "App", AppSource, "Program.cs", OutputKind.ConsoleApplication);
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
@@ -68,8 +71,12 @@ public sealed class Issue155IlInventoryPathTests
         Assert.NotEmpty(ilRows);
         Assert.All(ilRows, method => Assert.Equal("out/App.dll", method.Path));
 
-        var entry = Assert.Single((slice.EntryPoints ?? []).Where(ep => ep.MethodName == "Main" && ep.Path?.EndsWith("App.dll", StringComparison.Ordinal) == true));
+        // The entry point of an async-Main image is the compiler's <Main> wrapper, which the
+        // assembly itself names (issue #166); the row read from the dll carries the same
+        // root-relative path as the inventory rows the entry point was copied from.
+        var entry = Assert.Single((slice.EntryPoints ?? []).Where(ep => ep.Path?.EndsWith("App.dll", StringComparison.Ordinal) == true));
         Assert.Equal("out/App.dll", entry.Path);
+        Assert.NotNull(entry.MethodId);
     }
 
     [Fact]
@@ -93,7 +100,7 @@ public sealed class Issue155IlInventoryPathTests
         using var fixture = new TempDir();
         var output = Path.Combine(fixture.Path, "out");
         Directory.CreateDirectory(output);
-        Emit(output, "App", AppSource, "Program.cs");
+        Emit(output, "App", AppSource, "Program.cs", OutputKind.ConsoleApplication);
 
         // The test's working directory is the repo's, nowhere near the fixture: a relative
         // path read back against it (the old behaviour) loses the inventory rows and splits
@@ -113,7 +120,9 @@ public sealed class Issue155IlInventoryPathTests
         using var fixture = new TempDir();
         var output = Path.Combine(fixture.Path, "out");
         Directory.CreateDirectory(output);
-        Emit(output, "App", AppSource, "Program.cs");
+        // Reachability runs from the assembly's own entry point (issue #166), so the fixture
+        // must be a console application for the walk to have a start.
+        Emit(output, "App", AppSource, "Program.cs", OutputKind.ConsoleApplication);
 
         var slice = Depscan.Dosai.GetMethodsSlice(output);
 
@@ -258,13 +267,13 @@ public sealed class Issue155IlInventoryPathTests
         return fixture;
     }
 
-    private static string Emit(string outputDirectory, string assemblyName, string source, string document)
+    private static string Emit(string outputDirectory, string assemblyName, string source, string document, OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary)
     {
         var metadata = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference).ToList();
         var compilation = CSharpCompilation.Create(assemblyName,
             [CSharpSyntaxTree.ParseText(SourceText.From(source, Encoding.UTF8), path: document)],
             metadata,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+            new CSharpCompilationOptions(outputKind, nullableContextOptions: NullableContextOptions.Enable));
         var dllPath = Path.Combine(outputDirectory, $"{assemblyName}.dll");
         using (var dll = File.Create(dllPath))
         using (var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb")))
