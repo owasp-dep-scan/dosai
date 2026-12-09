@@ -51,7 +51,11 @@ These patterns are always loaded before optional packs.
 | `Method`    | `Contains` | `System.Console.ReadLine`                                                                  | `cli`        | Console input.                              |
 | `Symbol`    | `Contains` | `.Request.Query`, `.Request.Form`, `.Request.Body`, `.Request.Headers`, `.Request.Cookies` | `http`       | ASP.NET request collections.                |
 | `Code`      | `Contains` | `Request[`, `Request.QueryString`                                                          | `http`       | Legacy ASP.NET request collection fallback. |
-| `Code`      | `Contains` | `.Text`, `.SelectedItem.Value`                                                             | `webforms`   | ASP.NET WebForms input controls.            |
+| `Method`    | `Regex`    | `System.Web.UI.(WebControls\|HtmlControls).\w+.(Text\|Value\|SelectedValue)`               | `webforms`   | ASP.NET WebForms control values.            |
+| `Method`    | `Regex`    | `System.Windows.Forms.\w+.(Text\|Value\|SelectedValue)`                                    | `webforms`   | Windows Forms control values.               |
+| `Method`    | `Regex`    | `System.Windows.Controls.\w+.(Text\|Value\|SelectedValue)`                                 | `webforms`   | WPF control values.                         |
+| `Code`      | `Regex`    | `(this.\|Me.)?(txt\|tbx\|textbox\|ddl\|dropdown\|hdn\|hidden\|input)*.(Text\|Value\|SelectedValue)` | `webforms`   | Unbound fallback (Confidence Low): a control read by its conventional name, a field or a receiver that binds nothing. |
+| `Code`      | `Contains` | `.SelectedItem.Value`                                                                      | `webforms`   | ASP.NET WebForms selected value.            |
 | `Type`      | `Contains` | `Grpc.Core.ServerCallContext`                                                              | `rpc`        | gRPC server call context.                   |
 
 Beside these symbol patterns, a direct read of a forwarded header by literal name is a

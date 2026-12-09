@@ -77,6 +77,17 @@ public sealed class DataFlowPattern
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UnboundOnly { get; set; }
+    /// <summary>
+    ///     Sources only: the pattern judges the receiver's conventional name instead of what the
+    ///     read binds to, so it matches only a member read whose receiver is a field or whose
+    ///     receiver's type resolves to nothing (a WebForms designer field of a page that binds
+    ///     nothing). A local or a parameter has a declaring type its name says nothing about,
+    ///     so a Dictionary loop variable named <c>input</c> is not a control (issue #165). Code
+    ///     sources never reach the assembly pass. Kept out of the report, whose description of
+    ///     the pattern carries the same fact.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ReceiverNameOnly { get; set; }
     public string Confidence { get; set; } = "Medium";
     /// <summary>Optional severity override (info/low/medium/high/critical). Empty falls back to the per-category default.</summary>
     public string? Severity { get; set; }
@@ -1776,12 +1787,18 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Symbol, Pattern = ".Request.Cookies", Match = DataFlowMatchKind.Contains, Category = "http", Description = "HTTP cookies" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = "Request[", Match = DataFlowMatchKind.Contains, Category = "http", Description = "ASP.NET request collection" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = "Request.QueryString", Match = DataFlowMatchKind.Contains, Category = "http", Description = "ASP.NET query string" },
-            // WebForms control values. Bound, the control's property symbol names the type; unbound
-            // (a legacy project without its references), only the control's conventional name is
-            // left. A bare ".Text" substring matched System.Text, StringBuilder and every Roslyn
+            // WebForms, Windows Forms and WPF control values. Bound, the control's property symbol
+            // names the type, and one namespace pattern per desktop covers it. Unbound (a legacy
+            // project without its references), only the control's conventional name is left: the
+            // name fallback judges a read whose receiver resolves to nothing, and a read whose
+            // receiver is a field, where the conventional name is the designer's. It accepts a
+            // this./Me. receiver, which the bound reads reach through their type patterns anyway.
+            // A bare ".Text" substring matched System.Text, StringBuilder and every Roslyn
             // `syntax.Text` in the tree.
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.(WebControls|HtmlControls)\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
-            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = @"^(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value (by control name)", Confidence = "Low" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "Windows Forms control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = @"^(?:(?i:this|me)\.)?(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value (by control name)", Confidence = "Low", ReceiverNameOnly = true },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = ".SelectedItem.Value", Match = DataFlowMatchKind.Contains, Category = "webforms", Description = "ASP.NET WebForms selected value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Type, Pattern = "Grpc.Core.ServerCallContext", Match = DataFlowMatchKind.Contains, Category = "rpc", Description = "gRPC server call context" }
         ],
@@ -5517,6 +5534,27 @@ public static partial class DataFlowAnalyzer
         private IEnumerable<DataFlowPattern> SinkCodeFor(IOperation? operation) =>
             BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLike.Where(pattern => !pattern.UnboundOnly);
 
+        /// <summary>
+        ///     Whether the receiver of a member read is a field or resolves to nothing: the reads
+        ///     a receiver-name source may judge (issue #165). A WebForms page without its
+        ///     references leaves its designer field's type unresolved, and the read itself binds
+        ///     as an invalid operation, exactly what <see cref="BindsNothing" /> admits; a field
+        ///     keeps its conventional name whatever the tree binds. A local or a parameter has a
+        ///     declaring type its name says nothing about, so a Dictionary loop variable named
+        ///     <c>input</c> is not a control.
+        /// </summary>
+        private static bool ReceiverIsFieldOrUnbound(IOperation operation) =>
+            BindsNothing(operation) ||
+            (operation is IMemberReferenceOperation { Instance: not null } memberReference &&
+             (memberReference.Instance is IFieldReferenceOperation || memberReference.Instance.Type is IErrorTypeSymbol));
+
+        /// <summary>
+        ///     The sources a read's resolved symbol may be judged by, its receiver-name fallback
+        ///     included only where the conventional name is the deciding fact.
+        /// </summary>
+        private IEnumerable<DataFlowPattern> SourceSymbolsFor(IOperation operation) =>
+            _patternIndex.Sources.Where(pattern => !pattern.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation));
+
         private void ProcessCodeSink(IOperation operation, IEnumerable<IArgumentOperation> arguments)
         {
             if (_patternIndex.SinkCodeLike.Count == 0)
@@ -5812,7 +5850,7 @@ public static partial class DataFlowAnalyzer
             if (_patternIndex.SourceCode.Count > 0)
             {
                 var operationText = SyntaxText(operation.Syntax);
-                foreach (var pattern in _patternIndex.SourceCode.Where(p => PatternMatches(operationText, p)))
+                foreach (var pattern in _patternIndex.SourceCode.Where(p => (!p.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation)) && PatternMatches(operationText, p)))
                 {
                     yield return pattern;
                 }
@@ -5835,7 +5873,9 @@ public static partial class DataFlowAnalyzer
 
             if (GetReferencedSymbol(operation) is { } symbol)
             {
-                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, _patternIndex.Sources))
+                // The same receiver rule the text match above applies, for the Code patterns the
+                // symbol match judges by the read's text (issue #165).
+                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, SourceSymbolsFor(operation)))
                 {
                     yield return pattern;
                 }
@@ -5907,7 +5947,7 @@ public static partial class DataFlowAnalyzer
             return names;
         }
 
-        private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IReadOnlyList<DataFlowPattern> candidatePatterns)
+        private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
             var name = symbol.Name;

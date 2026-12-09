@@ -166,7 +166,7 @@ SINK    command Program.cs:6:9     Start           Process.Start(args[0])
 | `cli`          | `Main(string[] args)`, `Console.ReadLine()`                                                                          |
 | `http`         | ASP.NET route/action parameters, request headers/query/form/body/cookies                                            |
 | `proxy-derived`| `Connection.RemoteIpAddress`, `Request.Host`, `Request.Scheme`, `Request.Headers["X-Forwarded-For"]`; taint kinds `client-ip`, `host`, `scheme`, `forwarded-header` |
-| `webforms`     | `.Text`, `.SelectedItem.Value` controls                                                                             |
+| `webforms`     | WebForms, Windows Forms and WPF control values (`.Text`, `.Value`, `.SelectedValue` on a control type); by conventional control name only where nothing binds |
 | `message`      | `request`, `command`, `query` handler parameters                                                                    |
 | `serverless`   | Azure Function attributes/triggers                                                                                  |
 | `rpc`          | gRPC server call context                                                                                            |

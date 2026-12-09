@@ -74,28 +74,32 @@ public sealed class Issue167LowConfidenceSourceTests
         }
         """;
 
-    // The report's built-in case: no pattern file, the source node matched the WebForms
-    // control-name pattern (Confidence Low) on the loop variable's Value read.
+    // The report's built-in case, where the receiver-name fallback lives since issue #165: an
+    // unbound read of a WebForms control field. The tree holds no reference assemblies, so the
+    // field's type resolves to nothing and only the conventional name is left; the loop
+    // variable the test used before is a bound local, which the fallback no longer judges.
     private const string WebFormsProgram = """
-        using System.Collections.Generic;
         using System.Diagnostics;
 
         namespace App;
 
-        public static class Program
+        public class Page
         {
+            private readonly System.Web.UI.WebControls.TextBox txtName = new System.Web.UI.WebControls.TextBox();
+
+            public void Run()
+            {
+                System.Diagnostics.Process.Start(txtName.Text);
+            }
+
             public static void Main()
             {
-                var viewers = new Dictionary<string, string> { ["text"] = "less" };
-                foreach (var input in viewers)
-                {
-                    Process.Start(input.Value);
-                }
+                new Page().Run();
             }
         }
         """;
 
-    private const string WebFormsControlNamePattern = @"^(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$";
+    private const string WebFormsControlNamePattern = @"^(?:(?i:this|me)\.)?(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$";
 
     private const string Project = """
         <Project Sdk="Microsoft.NET.Sdk">

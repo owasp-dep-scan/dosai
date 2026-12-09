@@ -1461,4 +1461,109 @@ dotnet build "${ISSUE162}/App.csproj" -c Release -v quiet
 
 echo "==> issue162 fixture ready at ${ISSUE162}"
 
+# Writes the issue #165 repro: the report's Windows Forms form (Desk) and a WPF window
+# (Wpf), restore only. Each handler passes three reads of TextBox fields to
+# Process.Start: one named with the conventional txt prefix the built-in webforms
+# name pattern matches, one named with a leading underscore and one read through
+# this., which the anchored pattern misses although the fields' type is what decides.
+# Restore and nothing else: the defect is in the source pass, and a build adds nothing
+# to it. EnableWindowsTargeting lets restore fetch the WindowsDesktop reference pack
+# outside Windows, so System.Windows.Forms and System.Windows.Controls bind.
+echo "==> issue165-desk (issue #165 repro: the report's Windows Forms form plus a WPF window, restore only)"
+ISSUE165="${CORPUS_ROOT}/issue165-desk"
+rm -rf "${ISSUE165}"
+mkdir -p "${ISSUE165}/Desk" "${ISSUE165}/Wpf"
+
+cat > "${ISSUE165}/Desk/Desk.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Desk/MainForm.cs" <<'PROGRAM'
+using System;
+using System.Diagnostics;
+using System.Windows.Forms;
+
+namespace Desk;
+
+public class MainForm : Form
+{
+    private readonly TextBox _viewer = new TextBox();
+    private readonly TextBox txtViewer = new TextBox();
+    private readonly Button open = new Button();
+
+    public MainForm()
+    {
+        Controls.Add(_viewer);
+        Controls.Add(txtViewer);
+        Controls.Add(open);
+        open.Click += OnOpen;
+    }
+
+    private void OnOpen(object sender, EventArgs e)
+    {
+        Process.Start(_viewer.Text);
+        Process.Start(txtViewer.Text);
+        Process.Start(this.txtViewer.Text);
+    }
+
+    [STAThread]
+    private static void Main() => Application.Run(new MainForm());
+}
+PROGRAM
+
+cat > "${ISSUE165}/Wpf/Wpf.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Wpf/MainWindow.cs" <<'PROGRAM'
+using System;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace WpfDesk;
+
+public class MainWindow : Window
+{
+    private readonly TextBox _nameBox = new TextBox();
+    private readonly TextBox txtName = new TextBox();
+
+    public MainWindow()
+    {
+        var open = new Button();
+        open.Click += OnOpen;
+    }
+
+    private void OnOpen(object sender, RoutedEventArgs e)
+    {
+        Process.Start(_nameBox.Text);
+        Process.Start(txtName.Text);
+        Process.Start(this._nameBox.Text);
+    }
+
+    [STAThread]
+    private static void Main()
+    {
+        _ = new MainWindow();
+    }
+}
+PROGRAM
+
+dotnet restore "${ISSUE165}/Desk/Desk.csproj" -v quiet
+dotnet restore "${ISSUE165}/Wpf/Wpf.csproj" -v quiet
+
+echo "==> issue165 fixture ready (unbuilt) at ${ISSUE165}"
+
 echo "==> Corpus ready at ${CORPUS_ROOT}"
