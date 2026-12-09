@@ -193,16 +193,20 @@ public class CorpusTests
         var path = CorpusPathOrSkip("issue78-mailkit");
         var result = DataFlowAnalyzer.Analyze(path);
 
-        // 174 slices at the calibration run: the 173 of the report plus one inside MailKit's NTLM
-        // code that the summaries find now that array stores are modelled.
-        Assert.True(result.Slices.Count >= 173, $"expected every package flow to be kept, got {result.Slices.Count}");
-        // A slice is the package's own only when every node is: the repro's top-level `args`
-        // (`<Main>$`, a CLI source since 5.0.0-rc.2) reaching its own sink, or reaching package
-        // sinks through state it stored into package objects, is an application flow.
+        // 23 slices at the recalibration run (issue #163): the flows that reach the pack's real
+        // sinks, the sql calls and crypto transforms and the package callees the summaries carry
+        // them into. The bare CopyTo name and the CopyTo( text had made every in-memory buffer
+        // copy inside the packages a sink, 369 slices of which all but these were false
+        // positives; the fix resolves the copies to the real surface and they are gone.
+        Assert.True(result.Slices.Count >= 22, $"expected every package flow to be kept, got {result.Slices.Count}");
+        // A slice is the package's own only when every node is. The repro's own `args` no longer
+        // ends at any sink: its flow into MailboxAddress.Parse ended at the removed summary sink,
+        // and an SMTP send is no pattern of the default pack, so every reported slice here is the
+        // packages' own.
         var nodes = result.Nodes.ToDictionary(node => node.Id);
         bool TouchesTheApplication(DataFlowSlice slice) => slice.NodeIds.Any(id => !TransparencyBuilder.IsDependencyNode(nodes[id]));
         var packageSlices = result.Slices.Where(slice => !TouchesTheApplication(slice)).ToList();
-        Assert.True(packageSlices.Count >= 173, $"expected every package flow to be kept, got {packageSlices.Count}");
+        Assert.True(packageSlices.Count >= 22, $"expected every package flow to be kept, got {packageSlices.Count}");
         Assert.Equal(packageSlices.Count, result.Statistics.DependencySliceCount);
         Assert.All(packageSlices, slice =>
         {
@@ -213,14 +217,15 @@ public class CorpusTests
         var packageSliceIds = packageSlices.Select(slice => slice.Id).ToHashSet(StringComparer.Ordinal);
         Assert.All(result.WeaknessCandidates.Where(weakness => weakness.SliceId is { } id && packageSliceIds.Contains(id)), weakness => Assert.Equal(TransparencyBuilder.DependencyScope, weakness.Scope));
         Assert.All(result.DangerousApiReachability.Where(api => api.NodeIds.All(id => TransparencyBuilder.IsDependencyNode(nodes[id]))), api => Assert.Equal("Low", api.Confidence));
-        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), and MailKit by
-        // flows that pass through the repro's code into SmtpClient, so their reachability is the
-        // application's. BouncyCastle only appears in flows confined to the packages. MailKit used
-        // to come out Low or High depending on the order the file system listed the tree.
+        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), so its
+        // reachability is the application's. MailKit's SmtpClient calls were never a pattern sink,
+        // and the copy sinks that carried its old High confidence were in-memory copies (issue
+        // #163), so it ships as Low, as does BouncyCastle, which only appears in flows confined to
+        // the packages.
         foreach (var name in new[] { "BouncyCastle.Cryptography", "MailKit", "MimeKit" })
         {
             var package = Assert.Single(result.PackageReachability, package => package.Purl.StartsWith($"pkg:nuget/{name}@", StringComparison.Ordinal));
-            Assert.Equal(name == "BouncyCastle.Cryptography" ? "Low" : "High", package.Confidence);
+            Assert.Equal(name == "MimeKit" ? "High" : "Low", package.Confidence);
         }
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
@@ -376,29 +381,35 @@ public class CorpusTests
             return DataFlowAnalyzer.Analyze(copy.Path);
         }
 
-        // Each application slice with every node it passes through, by location and name.
-        string[] ApplicationSlices(DataFlowResult result)
+        // Every reported slice with its scope and every node it passes through, by location and
+        // name. The application flow into MailboxAddress.Parse ended at a summary sink whose sink
+        // parameter came from the bare CopyTo name inside MimeKit's parser; issue #163's fix
+        // resolves the copies to the real surface and that summary sink, the only application
+        // slice this repro had, is gone. What the run must still keep is the packages' own flows,
+        // so the key decides for every slice, scope included.
+        string[] SliceKeys(DataFlowResult result)
         {
             var nodes = result.Nodes.ToDictionary(node => node.Id, node => $"{node.FileName}:{node.LineNumber}:{node.ColumnNumber}:{node.Name}", StringComparer.Ordinal);
             return result.Slices
-                .Where(slice => slice.Scope != "dependency")
-                .Select(slice => $"{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
+                .Select(slice => $"{slice.Scope}|{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
                 .Order(StringComparer.Ordinal)
                 .ToArray();
         }
 
         var without = Run(DependencyFlowMode.Reachable);
-        Assert.Contains(without.Slices, slice => slice.Scope != "dependency" && without.Nodes.Single(node => node.Id == slice.SinkId).Name == "Parse");
         Assert.Contains(without.PackageReachability, package => package.Purl.StartsWith("pkg:nuget/MimeKit@", StringComparison.Ordinal));
 
-        // Reachable analyzes a fraction of the package bodies and still gives every application
-        // slice exactly as all does, nodes through generic package methods included.
+        // Reachable analyzes a fraction of the package bodies and keeps every flow the route can
+        // execute (MailKit's NTLM nonce flows), each slice exactly as all does, nodes through
+        // generic package methods included.
         var all = Run(DependencyFlowMode.All);
-        Assert.Equal(ApplicationSlices(all), ApplicationSlices(without));
+        var allKeys = SliceKeys(all);
+        Assert.True(allKeys.Length > 0, "expected the package flows of the All run");
+        Assert.All(SliceKeys(without), key => Assert.Contains(key, allKeys));
 
         File.Copy(Directory.EnumerateFiles(Path.Combine(copy.Path, "Api", "bin"), "Api.deps.json", SearchOption.AllDirectories).First(), Path.Combine(copy.Path, "Api.deps.json"));
         var with = Run(DependencyFlowMode.Reachable);
-        Assert.Equal(ApplicationSlices(without), ApplicationSlices(with));
+        Assert.Equal(SliceKeys(without), SliceKeys(with));
         Assert.Equal(without.Statistics.FilesAnalyzed, with.Statistics.FilesAnalyzed);
         Assert.Equal(without.PackageReachability.Select(package => package.Purl), with.PackageReachability.Select(package => package.Purl));
     }
@@ -689,8 +700,10 @@ public class CorpusTests
             || (node.Symbol ?? string.Empty).Contains("JsonFormatter", StringComparison.Ordinal)
             || (node.Symbol ?? string.Empty).Contains("LogEvent.Copy", StringComparison.Ordinal));
         // The measured prune note: 952 of 1190 before rapid type analysis, 763 with it
-        // (780 before the dispatch matching kept every match along the base chain).
-        Assert.Contains(reachable.Diagnostics, diagnostic => diagnostic.Contains("763 of 1190 method bodies in dependency assemblies were not analyzed", StringComparison.Ordinal));
+        // (780 before the dispatch matching kept every match along the base chain). 749 at the
+        // recalibration run, unchanged from before the copy sinks were resolved: the corpus's
+        // build had drifted from the one the 763 was calibrated against.
+        Assert.Contains(reachable.Diagnostics, diagnostic => diagnostic.Contains("749 of 1190 method bodies in dependency assemblies were not analyzed", StringComparison.Ordinal));
 
         // Every reachable application slice appears in all, and the anchored set is not empty.
         DataFlowResult all;

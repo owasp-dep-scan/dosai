@@ -1784,6 +1784,7 @@ public static partial class DataFlowAnalyzer
             // the file being copied, not the destination stream; `destination`/`target` are the
             // destination parameters the metadata names.
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Stream.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream copy", SinkParameters = ["this", "destination"] },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.FileInfo.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File copy to a caller-chosen path", SinkParameters = ["destFileName"] },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "Microsoft.AspNetCore.Http.IFormFile.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Uploaded file copy", SinkParameters = ["this", "target"] },
             // An unresolved call has no declaring type to match, so its bare name and its text
             // stay the only file-copy evidence there alone: on a bound tree the same name is

@@ -184,7 +184,8 @@ public sealed class Issue163CopyToSinkTests
     }
 
     // The report's control: the sync overload of the same copy must keep flowing, so the fix
-    // cannot drop the upload copy surface as a whole.
+    // cannot drop the upload copy surface as a whole. It passes on the baseline as well as the
+    // fix, by design: it guards against over-narrowing rather than at the defect.
     [Fact]
     public void DataFlows_UploadSyncCopyTo_KeepsItsFileSlice()
     {
@@ -197,6 +198,68 @@ public sealed class Issue163CopyToSinkTests
 
         var slice = Assert.Single(result.Slices, slice => (nodes[slice.SinkId].Symbol ?? "").Contains("IFormFile.CopyTo(", StringComparison.Ordinal));
         Assert.Equal("file", slice.SinkCategory);
+    }
+
+    // The fallback's positive side, the behavior AGENTS.md keeps for legacy trees with missing
+    // references: a CopyTo on an unresolved type has no declaring type to resolve, so its bare
+    // name and its call text stay file sinks. This holds on the baseline too; it pins the two
+    // fallback patterns against a change that drops them, while the in-memory test above pins
+    // their gate against a change that lets them match a resolved call again.
+    [Fact]
+    public void DataFlows_UnresolvedCopyTo_KeepsTheFileSinkFallback()
+    {
+        using var fixture = new TempTree();
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), """
+            namespace MissingApp;
+
+            public static class Program
+            {
+                public static void Main(string[] args)
+                {
+                    // Missing.Package never resolves: the CopyTo target binds nothing.
+                    Missing.Package.File file = default;
+                    file.CopyTo(args[0]);
+                }
+            }
+            """);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        Assert.Contains(result.Patterns.Sinks, pattern => pattern is { Kind: DataFlowPatternKind.Name, Pattern: "CopyTo" });
+        Assert.Contains(result.Patterns.Sinks, pattern => pattern is { Kind: DataFlowPatternKind.Code, Pattern: "CopyTo(" });
+
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        var slice = Assert.Single(result.Slices, slice => slice.SinkCategory == "file" && nodes[slice.SinkId].MatchedPatterns.Contains("CopyTo(", StringComparer.Ordinal));
+        Assert.Equal("cli", slice.SourceCategory);
+    }
+
+    // The destination parameter names the new sinks' SinkParameters depend on (`destination` of
+    // Stream.CopyTo, read here from the .NET 11 metadata): a tainted destination must stay the
+    // copy's argument 0, so a future rename fails this test instead of silently dropping the
+    // flows. Like the fallback pin, this holds on the baseline too (the bare CopyTo name counted
+    // every argument); it guards the parameter list, not the defect.
+    [Fact]
+    public void DataFlows_StreamCopyTo_TaintedDestinationIsSinkArgumentZero()
+    {
+        using var fixture = new TempTree();
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), """
+            namespace DestApp;
+
+            public static class Program
+            {
+                public static void Main(string[] args)
+                {
+                    using var source = new MemoryStream();
+                    source.CopyTo(System.IO.File.Create(args[0]));
+                }
+            }
+            """);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        var slice = Assert.Single(result.Slices, slice => slice.SinkCategory == "file" && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal));
+        Assert.Equal(0, slice.SinkArgumentIndex);
     }
 
     private static bool IsInMemoryCopy(DataFlowNode node) =>

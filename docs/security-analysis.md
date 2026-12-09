@@ -187,7 +187,7 @@ the middleware is on, and `ForwardedHeadersTrustAll` records that its trust list
 | Category          | Examples                                                                                                         |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `command`         | `Process.Start`, `ProcessStartInfo`                                                                              |
-| `file`            | `File.*`, `Directory.*`, `FileStream`, `SaveAs`, `CopyTo`, `Server.MapPath`                                      |
+| `file`            | `File.*`, `Directory.*`, `FileStream`, `SaveAs`, `Stream.CopyTo`, `FileInfo.CopyTo`, `IFormFile.CopyTo`, `Server.MapPath`, bare `CopyTo` (unresolved calls only) |
 | `network`         | `HttpClient.*`                                                                                                   |
 | `redirect`        | `Response.Redirect`, `Redirect`                                                                                  |
 | `sql`             | `SqlCommand`, `MySqlCommand`, `SqliteCommand`, `ExecuteNonQuery`, `ExecuteReader`, `ExecuteSqlRaw`, `FromSqlRaw` |

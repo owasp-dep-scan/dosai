@@ -4217,10 +4217,13 @@ class AdvancedFlow
         Assert.NotNull(result);
         Assert.Contains(result.Slices, slice => slice.SinkCategory == "command");
         // The stream copy is the file sink, its tainted argument the receiver the patterns name
-        // (`this` holds the copied bytes). The app's own CopyTo binds, so the bare-name fallback
-        // must not turn it into one (issue #163).
+        // (`this` holds the copied bytes), and the pattern it matched is the resolved copy sink,
+        // which the bare name of the baseline could not have produced. The app's own CopyTo
+        // binds, so the unresolved-only fallback must not turn it into a sink (issue #163).
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
-        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 } && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal));
+        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 }
+            && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal)
+            && nodes[slice.SinkId].MatchedPatterns.Contains("System.IO.Stream.CopyTo", StringComparer.Ordinal));
         Assert.DoesNotContain(result.Slices, slice => (nodes[slice.SinkId].Symbol ?? "").Contains("FileLike.CopyTo", StringComparison.Ordinal));
     }
 
