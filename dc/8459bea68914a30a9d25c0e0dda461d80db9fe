@@ -1,0 +1,23 @@
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_56f0e3248f46f8::t_1c4c0389d0c4c0 1050-1070
+Dosai.Tests/Issue161VbActionRouteTests.cs
+  s_56f0e3248f46f8::t_371f2c1f6458f7 1-134,137-149,152-184
+  s_56f0e3248f46f8::t_674a79247055c9 135-136
+  s_56f0e3248f46f8::t_70111b372f7a9f 150-151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dc8459bea68914a30a9d25c0e0dda461d80db9fe",
+  "prompts": {},
+  "sessions": {
+    "s_56f0e3248f46f8": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_6",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
