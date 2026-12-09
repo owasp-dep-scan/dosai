@@ -1496,6 +1496,24 @@ public static class TransparencyBuilder
         };
     }
 
+    /// <summary>
+    ///     The lower of the source's and the sink's pattern confidences, so a slice row never
+    ///     reads higher than the least confident pattern that produced it and the severity
+    ///     demotion applies once whichever endpoint matched the Low-confidence pattern.
+    ///     Unknown values count as Medium.
+    /// </summary>
+    public static string LowerConfidence(string? first, string? second)
+    {
+        static int Rank(string? confidence) => confidence switch
+        {
+            var value when string.Equals(value, "Low", StringComparison.OrdinalIgnoreCase) => 0,
+            var value when string.Equals(value, "High", StringComparison.OrdinalIgnoreCase) => 2,
+            _ => 1
+        };
+
+        return Rank(first) <= Rank(second) ? first ?? "Medium" : second ?? "Medium";
+    }
+
     public static string ToMarkdownReport(DataFlowResult result)
     {
         var lines = new List<string>

@@ -141,6 +141,14 @@ public sealed class DataFlowMethodSummary
     ///     receives a literal.
     /// </summary>
     public Dictionary<int, List<string>> OutSourceCategories { get; set; } = [];
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind each entry of
+    ///     <see cref="OutSourceCategories" />, keyed by the same parameter index: the source a
+    ///     call site mints for an out local carries it, so a Low-confidence match keeps demoting
+    ///     the slices it starts (issue #167). Internal, the report carries no summary rows.
+    /// </summary>
+    internal Dictionary<int, string> OutSourceConfidence { get; } = [];
     public List<string> SinkCategories { get; set; } = [];
     public List<string> TaintKinds { get; set; } = [];
     public List<string> FieldPaths { get; set; } = [];
@@ -152,6 +160,13 @@ public sealed class DataFlowMethodSummary
 
     /// <summary>Source categories the method returns (a wrapper over a request, environment or console read), so a call site is a source.</summary>
     internal List<string> ReturnSourceCategories { get; } = [];
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind <see cref="ReturnSourceCategories" />:
+    ///     the source a call site mints for the return carries it, so a Low-confidence match keeps
+    ///     demoting the slices it starts one call away (issue #167).
+    /// </summary>
+    internal string ReturnSourceConfidence { get; set; } = "Medium";
 
     /// <summary>Receiver members (<c>this</c> fields, properties and captured primary-constructor parameters) the method returns.</summary>
     internal List<string> ReturnMembers { get; } = [];
@@ -174,6 +189,14 @@ public sealed class DataFlowMethodSummary
 internal sealed class DataFlowMemberFacts
 {
     public Dictionary<string, List<string>> SourceCategories { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind each entry of
+    ///     <see cref="SourceCategories" />, keyed by the same member key: the source minted for a
+    ///     read of the member carries it, so a Low-confidence match keeps demoting the slices it
+    ///     starts across methods (issue #167).
+    /// </summary>
+    public Dictionary<string, string> SourceConfidence { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
     ///     Where a member's source was assigned, when the assignment is a member initializer
@@ -2424,11 +2447,19 @@ public static partial class DataFlowAnalyzer
             public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
             public HashSet<string> Members { get; } = new(StringComparer.Ordinal);
 
+            /// <summary>
+            ///     The lowest confidence of the source patterns behind <see cref="Sources" />, so a
+            ///     returned value or out parameter seeded from a Low-confidence match keeps that
+            ///     confidence where the categories travel (issue #167).
+            /// </summary>
+            public string SourceConfidence { get; set; } = "Medium";
+
             public void UnionWith(Derivation other)
             {
                 Parameters.UnionWith(other.Parameters);
                 Sources.UnionWith(other.Sources);
                 Members.UnionWith(other.Members);
+                SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
             }
         }
 
@@ -2613,6 +2644,10 @@ public static partial class DataFlowAnalyzer
                 if (_currentMethod.ReturnType.SpecialType != SpecialType.System_Boolean)
                 {
                     AddAll(summary.ReturnSourceCategories, derivation.Sources);
+                    if (derivation.Sources.Count > 0)
+                    {
+                        summary.ReturnSourceConfidence = TransparencyBuilder.LowerConfidence(summary.ReturnSourceConfidence, derivation.SourceConfidence);
+                    }
                 }
             }
             base.VisitReturn(operation);
@@ -2762,17 +2797,30 @@ public static partial class DataFlowAnalyzer
                         if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
                         {
                             derivation.Sources.UnionWith(memberSources);
+                            if (memberSources.Count > 0)
+                            {
+                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"));
+                            }
                         }
 
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
                         {
                             derivation.Members.UnionWith(getterSummary.ReturnMembers);
                             derivation.Sources.UnionWith(getterSummary.ReturnSourceCategories);
+                            if (getterSummary.ReturnSourceCategories.Count > 0)
+                            {
+                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, getterSummary.ReturnSourceConfidence);
+                            }
                         }
 
                         break;
                     case IInvocationOperation invocation when TryGetCalleeSummary(invocation.TargetMethod, out var calleeSummary):
                         derivation.Sources.UnionWith(calleeSummary.ReturnSourceCategories);
+                        if (calleeSummary.ReturnSourceCategories.Count > 0)
+                        {
+                            derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, calleeSummary.ReturnSourceConfidence);
+                        }
+
                         if (IsOwnReceiver(invocation.Instance))
                         {
                             derivation.Members.UnionWith(calleeSummary.ReturnMembers);
@@ -2784,6 +2832,7 @@ public static partial class DataFlowAnalyzer
                 foreach (var pattern in MatchSourceExpression(current).Where(pattern => pattern.Kind is not (DataFlowPatternKind.Parameter or DataFlowPatternKind.Attribute) && !string.IsNullOrWhiteSpace(pattern.Category)))
                 {
                     derivation.Sources.Add(pattern.Category!);
+                    derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, pattern.Confidence);
                 }
 
                 var children = current.ChildOperations.ToList();
@@ -2873,6 +2922,7 @@ public static partial class DataFlowAnalyzer
                 {
                     var facts = memberFacts.SourceCategories.TryGetValue(memberKey, out var existingFacts) ? existingFacts : memberFacts.SourceCategories[memberKey] = [];
                     AddAll(facts, written.Sources);
+                    memberFacts.SourceConfidence[memberKey] = TransparencyBuilder.LowerConfidence(memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"), written.SourceConfidence);
                 }
             }
         }
@@ -2968,6 +3018,8 @@ public static partial class DataFlowAnalyzer
                         {
                             categories.Add(pattern.Category!);
                         }
+
+                        summary.OutSourceConfidence[parameterIndex] = TransparencyBuilder.LowerConfidence(summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"), pattern.Confidence);
                     }
                 }
             }
@@ -3897,6 +3949,10 @@ public static partial class DataFlowAnalyzer
                     Kind = DataFlowPatternKind.Method,
                     Pattern = summary.Method,
                     Category = category,
+                    // The matched write's own confidence travels with the seed, so a
+                    // Low-confidence pattern keeps demoting the slices the out local starts
+                    // (issue #167).
+                    Confidence = summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"),
                     Description = "Out parameter seeded from a source-matched write in the callee summary"
                 };
                 var sourceNode = graph.AddNode("Source", symbol!.Name, argument, model, basePath, sourceFilePath, _currentMethod,
@@ -4724,7 +4780,7 @@ public static partial class DataFlowAnalyzer
             var traces = new List<TaintTrace?>();
             if (summary.ReturnSourceCategories.Count > 0)
             {
-                traces.Add(MintSource(at, summary.Method, summary.ReturnSourceCategories, "Return value of a callee that returns a source"));
+                traces.Add(MintSource(at, summary.Method, summary.ReturnSourceCategories, "Return value of a callee that returns a source", confidence: summary.ReturnSourceConfidence));
             }
 
             if (summary.ReturnMembers.Count > 0)
@@ -4738,7 +4794,7 @@ public static partial class DataFlowAnalyzer
                     }
                     else if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(member, out var categories))
                     {
-                        traces.Add(MintSource(at, member, categories, "Member assigned from a source and returned by the callee"));
+                        traces.Add(MintSource(at, member, categories, "Member assigned from a source and returned by the callee", confidence: memberFacts.SourceConfidence.GetValueOrDefault(member, "Medium")));
                     }
                 }
             }
@@ -4753,7 +4809,7 @@ public static partial class DataFlowAnalyzer
             return combined.Append(node.Id);
         }
 
-        private TaintTrace MintSource(IOperation at, string origin, IReadOnlyList<string> categories, string description, SyntaxNode? locationAnchor = null, IMethodSymbol? methodOverride = null, string? originFilePath = null)
+        private TaintTrace MintSource(IOperation at, string origin, IReadOnlyList<string> categories, string description, SyntaxNode? locationAnchor = null, IMethodSymbol? methodOverride = null, string? originFilePath = null, string? confidence = null)
         {
             var pattern = new DataFlowPattern
             {
@@ -4761,6 +4817,9 @@ public static partial class DataFlowAnalyzer
                 Kind = DataFlowPatternKind.Method,
                 Pattern = origin,
                 Category = categories[0],
+                // The originating match's confidence, so a source minted for a summarized return
+                // or a member fact keeps demoting the slices it starts (issue #167).
+                Confidence = confidence ?? "Medium",
                 Description = description
             };
             // An origin-carrying member fact mints at the initializer that assigned it, exactly
@@ -4803,7 +4862,7 @@ public static partial class DataFlowAnalyzer
                 // A member-initializer origin moves the source node to the initializer (line and
                 // file of the assignment), matching the IL pass's placement (issue #131).
                 memberFacts.Origins.TryGetValue(factKey, out var origin);
-                traces.Add(MintSource(operation, factKey, categories, "Member assigned from a source in another method", origin.Anchor, origin.Owner, origin.FilePath));
+                traces.Add(MintSource(operation, factKey, categories, "Member assigned from a source in another method", origin.Anchor, origin.Owner, origin.FilePath, memberFacts.SourceConfidence.GetValueOrDefault(factKey, "Medium")));
             }
 
             if (member is IPropertySymbol { GetMethod: { } getter })
@@ -6181,6 +6240,14 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, string> _methodIdsByFileMethod = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(string Kind, string Path, int Line, int Character), WeaknessCandidate> _unionSwitchFindings = new();
 
+        /// <summary>
+        ///     The lowest confidence of the patterns that made each source node a source, so the
+        ///     slice's severity demotion considers the source's match and not only the sink's
+        ///     (issue #167). The node keeps the patterns' texts for the report; the objects live
+        ///     only here. Single writer, the graph walk is sequential.
+        /// </summary>
+        private readonly Dictionary<string, string> _sourceConfidenceByNodeId = new(StringComparer.Ordinal);
+
         /// <summary>Caller method id → callee method ids, recorded during the operation walk.</summary>
         public IReadOnlyDictionary<string, HashSet<string>> MethodEdges => _methodEdges;
 
@@ -6542,6 +6609,16 @@ public static partial class DataFlowAnalyzer
             {
                 _sinkStatementSpans[node.Id] = SinkStatementSpanFor(syntax);
             }
+            if (isSource && matchedPatterns.Count > 0)
+            {
+                var confidence = "High";
+                foreach (var matched in matchedPatterns)
+                {
+                    confidence = TransparencyBuilder.LowerConfidence(confidence, matched.Confidence);
+                }
+
+                _sourceConfidenceByNodeId[node.Id] = confidence;
+            }
 
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
@@ -6632,6 +6709,13 @@ public static partial class DataFlowAnalyzer
             Claim(result.SliceFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex), span);
             Claim(result.SliceNameFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true), span);
             var patternPurls = new[] { sinkPattern?.Purl, sourceNode?.Purl, sinkNode.Purl }.Where(purl => !string.IsNullOrWhiteSpace(purl));
+            // The slice's confidence is the lower of its endpoints' patterns and the severity
+            // demotion applies once whichever endpoint matched the Low-confidence one (issue
+            // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
+            // with Confidence Low already does.
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(
+                sourceNode is null ? "Medium" : _sourceConfidenceByNodeId.GetValueOrDefault(sourceNode.Id, "Medium"),
+                sinkPattern?.Confidence ?? "Medium");
             result.Slices.Add(new DataFlowSlice
             {
                 Id = $"dfs{++_sliceCounter}",
@@ -6648,8 +6732,8 @@ public static partial class DataFlowAnalyzer
                 SinkArgumentIndex = sinkArgumentIndex,
                 TaintKinds = trace.TaintKinds.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 FieldPaths = trace.FieldPaths.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                Confidence = sinkPattern?.Confidence ?? "Medium",
-                Severity = TransparencyBuilder.SeverityForPattern(sinkPattern?.Category ?? sinkNode.Category, sinkPattern?.Severity, sinkPattern?.Confidence),
+                Confidence = effectiveConfidence,
+                Severity = TransparencyBuilder.SeverityForPattern(sinkPattern?.Category ?? sinkNode.Category, sinkPattern?.Severity, effectiveConfidence),
                 // Invariant culture: a negative argument index formats through the current
                 // culture otherwise, and a Swedish locale rendered "-1" with U+2212 (issue #63).
                 Summary = string.Create(CultureInfo.InvariantCulture, $"Data flows from {firstSource} to {sinkNode.Name} argument {sinkArgumentIndex}.")
