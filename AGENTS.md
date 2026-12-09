@@ -518,6 +518,12 @@ dotnet test ./Dosai.sln
   (`PackageReachabilityAccumulator`): the `PackageReachability` lists keep insertion order for
   byte-stable output while hash sets beside them answer membership, so a purl holding tens of
   thousands of edge ids stays linear instead of quadratic.
+- The cross-pass slice identity (`DataFlowAnalyzer.SliceFingerprint`) holds no lines or columns,
+  because the passes anchor a node differently (Roslyn syntax against the PDB's sequence
+  points), so a key that held them reported every built tree's flow once per pass (issue #162).
+  A key two genuinely distinct flows share (two calls of one sink name from one chain) is
+  resolved by the claimed sink's statement span, and a directive-mapped file decides by key
+  alone.
 
 ## Validation checklist
 

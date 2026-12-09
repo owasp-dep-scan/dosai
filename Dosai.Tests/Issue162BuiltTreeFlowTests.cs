@@ -157,7 +157,9 @@ public sealed class Issue162BuiltTreeFlowTests
     {
         var flows = AnalyzeFlows(CorpusPathOrSkip("issue162-paramlines"));
         Assert.Contains(flows, flow => flow.Key == "Program.cs|args|WriteAllText|cli|file|0");
-        Assert.Contains(flows, flow => flow.Key == "Program.cs|args|ReadAllText|cli|file|0");
+        // The split statement's sink the passes place on the continuation line and on the
+        // statement's start: the span claim, not the sink line, decides its duplicate.
+        Assert.Single(flows, flow => flow.Key == "Program.cs|args|ReadAllText|cli|file|0");
         Assert.Equal([16, 17], flows
             .Where(flow => flow.Key == "Program.cs|input|WriteAllText|input|file|0")
             .Select(flow => flow.Sink.LineNumber)
@@ -192,7 +194,8 @@ public sealed class Issue162BuiltTreeFlowTests
         var flows = AnalyzeFlows(fixture.Root);
         AssertEachFlowReportedOnce(flows);
         Assert.Contains(flows, flow => flow.Key == "Program.cs|args|WriteAllText|cli|file|0");
-        Assert.Contains(flows, flow => flow.Key == "Program.cs|args|ReadAllText|cli|file|0");
+        // The split statement's flow: single even though the passes place its sink lines apart.
+        Assert.Single(flows, flow => flow.Key == "Program.cs|args|ReadAllText|cli|file|0");
         Assert.Equal([16, 17], flows
             .Where(flow => flow.Key == "Program.cs|input|WriteAllText|input|file|0")
             .Select(flow => flow.Sink.LineNumber)
