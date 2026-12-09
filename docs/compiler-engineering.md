@@ -455,12 +455,20 @@ Call graph node IDs are stable signatures rather than lossy `Namespace.Class.Met
 
 ```text
 Namespace.Type.Method(ParameterType1,ParameterType2):ReturnType
+Namespace.Type.Method`Arity(ParamType,ByRefParamType&):ReturnType
 Namespace.Type<T>..ctor(T)
 ```
 
+A generic method's name carries the metadata arity marker (`Method`1`), and a `ref`, `out` or
+`in` parameter's type carries the byref suffix (`int&`) the IL signature decoder spells, so two
+overloads that differ only in the passing convention or in the number of type parameters get
+two ids (issue #164). `GraphIdNormalizer.SignatureKey` strips the arity marker and normalizes
+the predefined type names where IL ids (which spell no method arity) are matched against source
+ones, and keeps the byref suffix so the two spellings of a by-ref member still meet.
+
 Reasons:
 
-- overload-safe
+- overload-safe, by-ref and generic-arity overloads included
 - generic-aware enough for source and callgraph use
 - can map Roslyn calls to declared methods
 - can be used as graph node IDs in GraphML/GEXF

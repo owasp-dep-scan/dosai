@@ -312,18 +312,18 @@ public static class Program
         // matching overload.
         var r = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("R(", StringComparison.Ordinal));
         Assert.Equal("Lib.R(ref int, string)", r.CalledMethod);
-        Assert.Equal("Lib.R(int,string):void", r.TargetId);
+        Assert.Equal("Lib.R(int&,string):void", r.TargetId);
         var parse = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Parse(", StringComparison.Ordinal));
         Assert.Equal("Lib.Parse(string, out long)", parse.CalledMethod);
-        Assert.Equal("Lib.Parse(string,long):int", parse.TargetId);
+        Assert.Equal("Lib.Parse(string,long&):int", parse.TargetId);
         // A ref or out argument passes by reference, so its type must be the parameter's own:
         // an int variable fits neither out double nor ref double, which an implicit
         // conversion would admit.
         var t = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("T(", StringComparison.Ordinal));
-        Assert.Equal("Lib.T(string,int):bool", t.TargetId);
+        Assert.Equal("Lib.T(string,int&):bool", t.TargetId);
         Assert.Equal(AnalysisEvidenceKind.SourceCandidate, t.EvidenceKind);
         var q = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Q(", StringComparison.Ordinal));
-        Assert.Equal("Lib.Q(int,string):void", q.TargetId);
+        Assert.Equal("Lib.Q(int&,string):void", q.TargetId);
         Assert.Equal(AnalysisEvidenceKind.SourceCandidate, q.EvidenceKind);
     }
 

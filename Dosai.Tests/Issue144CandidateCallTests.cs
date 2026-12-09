@@ -263,9 +263,9 @@ public static class Program
         Assert.Contains(candidates, call => call.LineNumber == LineOf(ShapesProgram, "act(") && call.TargetId!.StartsWith("System.Action<T>.Invoke(", StringComparison.Ordinal));
 
         // The call that fails is Select; the ToList on its failed result is a consequence and
-        // gets no row of its own.
+        // gets no row of its own. A generic method's id carries its arity marker (issue #164).
         var selectLine = LineOf(ShapesProgram, ".Select(");
-        Assert.Contains(candidates, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("System.Linq.Enumerable.Select(", StringComparison.Ordinal));
+        Assert.Contains(candidates, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("System.Linq.Enumerable.Select`2(", StringComparison.Ordinal));
         Assert.DoesNotContain(slice.MethodCalls!, call => call.LineNumber == selectLine && call.TargetId!.StartsWith("Unresolved:", StringComparison.Ordinal));
 
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId is "Base..ctor(string)" or "ViaThis..ctor(string)");

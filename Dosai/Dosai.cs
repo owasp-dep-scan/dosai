@@ -136,8 +136,10 @@ public static partial class Dosai
 
     /// <summary>
     /// Generates a unique signature for an IMethodSymbol (Method or Constructor).
-    /// Format: Namespace.ClassName.MethodName[[GenericParams]](ParamType1,ParamType2,...):ReturnType
-    /// For constructors, ReturnType is typically omitted or the class name.
+    /// Format: Namespace.ClassName.MethodName`Arity(ParamType1,ParamType2,...):ReturnType, where
+    /// a generic method's name carries the metadata arity marker (<c>Run`1</c>) and a by-ref,
+    /// out or in parameter's type carries the byref suffix (<c>int&amp;</c>) the IL signatures
+    /// spell. For constructors, ReturnType is typically omitted or the class name.
     /// </summary>
     private static string GenerateMethodSignature(IMethodSymbol? methodSymbol)
     {
@@ -146,18 +148,28 @@ public static partial class Dosai
 
         var method = methodSymbol.ReducedFrom ?? methodSymbol.OriginalDefinition;
         var containingType = NormalizeSymbolName(method.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
+        // A generic method's id carries the arity marker (`Run`1`) so Run<T>(int) and
+        // Run<T1,T2>(int) are two members (issue #164); Roslyn's MetadataName carries no
+        // arity for methods. GraphIdNormalizer.SignatureKey strips the marker where the IL
+        // ids, which spell no method arity, are matched against the source ones.
         var methodName = method.MethodKind switch
         {
             MethodKind.Constructor => ".ctor",
             _ when IsNestedFunction(method) => NestedFunctionName(method),
-            _ => method.MetadataName
+            _ => method.Arity > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{method.MetadataName}`{method.Arity}")
+                : method.MetadataName
         };
         // Constructors and static constructors carry no return type, matching the IL passes'
         // ids (`Ns.T..ctor()`, `Ns.T..cctor()`); a `:void` suffix on the static one used to
         // give it two nodes (issue #130).
         var returnType = method.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor ? "" : NormalizeSymbolName(method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
 
-        var parameters = method.Parameters.Select(p => NormalizeSymbolName(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))).ToList();
+        // A ref, out, in or ref-readonly parameter spells the passing convention the IL
+        // signature decoder writes (`int&`), so Run(int) and Run(ref int) are two members
+        // instead of one id that reports the uncalled overload's calls and sinks (issue #164).
+        var parameters = method.Parameters.Select(p => NormalizeSymbolName(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            + (p.RefKind is not RefKind.None ? "&" : string.Empty)).ToList();
         var paramString = string.Join(",", parameters);
         var signature = $"{containingType}.{methodName}({paramString})";
         if (!string.IsNullOrEmpty(returnType))
@@ -329,7 +341,8 @@ public static partial class Dosai
                         names[(node.SyntaxTree, node.Span, true)] = string.Create(CultureInfo.InvariantCulture, $"<{memberName}>query{++queries}");
                         break;
                     case LocalFunctionStatementSyntax local:
-                        // Arity-free, like every method id (MetadataName carries no arity for methods).
+                        // A local function keeps its source name; the arity marker a generic
+                        // method id carries (`Run`1`) is not part of a nested-function name.
                         var localName = local.Identifier.ValueText;
                         var occurrence = localFunctions[localName] = localFunctions.GetValueOrDefault(localName) + 1;
                         names[(node.SyntaxTree, node.Span, false)] = occurrence == 1
@@ -1386,6 +1399,17 @@ public static partial class Dosai
             if (generic > 0)
             {
                 head = head[..generic];
+            }
+            // A generic method's id carries the arity marker on its name (`Run`1`); the
+            // declaring type ends before the method name, with or without that marker.
+            var end = head.Length;
+            while (end > 0 && char.IsAsciiDigit(head[end - 1]))
+            {
+                end--;
+            }
+            if (end > 0 && end < head.Length && head[end - 1] == '`')
+            {
+                head = head[..(end - 1)];
             }
             var suffix = "." + method.Name;
             return head.EndsWith(suffix, StringComparison.Ordinal) ? head[..^suffix.Length].ToString() : null;
