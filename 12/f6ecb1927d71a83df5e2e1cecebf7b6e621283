@@ -1,0 +1,36 @@
+Dosai/Dosai.cs
+  s_b4367951a1cb68::t_c43433818b03ee 1739-1744,1746,1749-1760,1763-1777
+Dosai/Reachability.cs
+  s_b4367951a1cb68::t_b15775a485a0bf 254,256,260-262
+  s_b4367951a1cb68::t_b5b76aa0ab5b90 114
+  s_b4367951a1cb68::t_2d1e19bdf23769 309-314,316,318,321-323,325-327,335-336
+  s_b4367951a1cb68::t_8b8c0b37dcd7ed 231
+  s_b4367951a1cb68::t_c0d6561a7a3830 2
+  s_b4367951a1cb68::t_20b7735172961a 38-59,70
+  s_b4367951a1cb68::t_53e903395c3463 135-140
+  s_b4367951a1cb68::t_b28251e6e04846 77-93,97-113,115-134,141-230,232-253,255,257-258,263-264,266-308,315,317,319-320,324,337-445
+  s_b4367951a1cb68::t_fc78cdbfabee89 259,265
+  s_b4367951a1cb68::t_cff8bc31b7ac33 328-334
+Dosai.Tests/Issue168OverloadIdentityFallbackTests.cs
+  s_b4367951a1cb68::t_1f9456e2c1e4f2 220-221,244-245
+  s_b4367951a1cb68::t_247817e84e1508 96-119
+  s_b4367951a1cb68::t_618fc7f858ea01 160-219,222-243,246-257
+  s_b4367951a1cb68::t_10b4afe0851f81 1-9,22-95,120-159,258-351
+  s_b4367951a1cb68::t_bc2649c3676e47 10-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "12f6ecb1927d71a83df5e2e1cecebf7b6e621283",
+  "prompts": {},
+  "sessions": {
+    "s_b4367951a1cb68": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_7",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
