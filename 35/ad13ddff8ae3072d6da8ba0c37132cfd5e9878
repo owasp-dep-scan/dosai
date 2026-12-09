@@ -1,0 +1,35 @@
+Dosai.Tests/DataFlowEngineTests.cs
+  s_44ee3abe60caee::t_832badabe3637f 196-200
+Dosai.Tests/Issue165ControlSourceTests.cs
+  s_44ee3abe60caee::t_7abc164781e72e 22-30
+  s_44ee3abe60caee::t_f29ad1f28ffbff 258-261,267
+  s_44ee3abe60caee::t_18256b3d493e2b 283-294
+  s_44ee3abe60caee::t_8d9bb866184a91 149-153,168-187
+  s_44ee3abe60caee::t_09db6f44b88429 56-66
+Dosai/DataFlow.cs
+  s_44ee3abe60caee::t_11e00fe6f38f85 5551-5553,5555-5556
+  s_44ee3abe60caee::t_48662791e96147 5850-5853,5859-5866,5887,5889,5898-5906
+Dosai.Tests/Corpus/README.md
+  s_44ee3abe60caee::t_ff6a24ca0b3cd4 44
+Dosai.Tests/Corpus/setup.sh
+  s_44ee3abe60caee::t_9c420d0d56d5e3 1568-1606,1609
+  s_44ee3abe60caee::t_c0e3c6ea36ec95 1464-1476,1479
+docs/security-analysis.md
+  s_44ee3abe60caee::t_3bb2e5d167e112 169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35ad13ddff8ae3072d6da8ba0c37132cfd5e9878",
+  "prompts": {},
+  "sessions": {
+    "s_44ee3abe60caee": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_10",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
