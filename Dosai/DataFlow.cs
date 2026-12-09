@@ -986,6 +986,16 @@ public static partial class DataFlowAnalyzer
         spans.Add(span);
     }
 
+    /// <summary>
+    ///     Whether a call's target binds nothing: Roslyn's target is a member of the error type
+    ///     it invents for a reference the tree could not resolve (a missing package). No
+    ///     declaring type exists then, so the bare name and the call text are all a pattern can
+    ///     judge, and only the fallbacks kept for that case (<see cref="DataFlowPattern.UnboundOnly" />)
+    ///     may take them (issue #163). One decision for the summary collector's matcher and the
+    ///     graph walk's.
+    /// </summary>
+    private static bool BindsNothing(ISymbol? symbol) => symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
+
     private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
         var collector = new DataFlowSummaryCollector(model, summaries, patterns, callerIndex, methodRoots, memberFacts);
@@ -3171,7 +3181,7 @@ public static partial class DataFlowAnalyzer
 
             // The text fallback of an unbound-only pattern judges only a call that binds nothing,
             // where no declaring type exists to resolve it on (issue #163).
-            var sinkCode = targetMethod is IMethodSymbol { ContainingType: IErrorTypeSymbol }
+            var sinkCode = BindsNothing(targetMethod)
                 ? patterns.Sinks
                 : patterns.Sinks.Where(pattern => !pattern.UnboundOnly);
             var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
@@ -3262,7 +3272,7 @@ public static partial class DataFlowAnalyzer
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
             // The same bound rule the walker's matcher applies: a summary is only derived for an
             // unresolved call from a pattern that matches nothing resolved.
-            var bindsNothing = symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
+            var bindsNothing = DataFlowAnalyzer.BindsNothing(symbol);
             // Rendered only for a Code pattern: the text of a call in a fluent chain spans the whole
             // chain before it, so rendering it eagerly made every chain quadratic.
             string? code = null;
@@ -5525,8 +5535,8 @@ public static partial class DataFlowAnalyzer
         {
             null => true,
             IInvalidOperation => true,
-            IInvocationOperation invocation => invocation.TargetMethod.ContainingType is IErrorTypeSymbol,
-            IObjectCreationOperation creation => creation.Constructor?.ContainingType is IErrorTypeSymbol,
+            IInvocationOperation invocation => DataFlowAnalyzer.BindsNothing(invocation.TargetMethod),
+            IObjectCreationOperation creation => creation.Constructor is { } constructor && DataFlowAnalyzer.BindsNothing(constructor),
             _ => false
         };
 
@@ -5973,10 +5983,9 @@ public static partial class DataFlowAnalyzer
             var name = symbol.Name;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
-            // A call binds nothing when Roslyn's target is a member of the error type it invents
-            // for a reference the tree could not resolve (a missing package): the bare name is
-            // all that is left to match, and only the unbound-only fallbacks may take it.
-            var bindsNothing = symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
+            // Only the unbound-only fallbacks may match a call that binds nothing, where the
+            // bare name is all that is left (issue #163).
+            var bindsNothing = DataFlowAnalyzer.BindsNothing(symbol);
             string? code = null;
             string? attributes = null;
 
