@@ -212,7 +212,13 @@ dotnet test ./Dosai.sln
   builder calls) gives none. Every other build keeps placing a hidden call at the point before it.
   `Dosai.NormalizeTemplateCallsToSourceIds` moves a template call's endpoints onto the source node
   of the same member (`GraphIdNormalizer.SignatureKey`: `System.Int32` and `int`, arity markers
-  and nullable annotations made alike), so a template reaches the `.cs` member it calls. A
+  and nullable annotations made alike), so a template reaches the `.cs` member it calls.
+  `Dosai.NormalizeAssemblyGraphToSourceIds` resolves the other assembly ids whose exact source
+  match is missing through an identity fallback (`GraphIdNormalizer.MethodIdentityKey`) that
+  keeps what distinguishes overloads and refuses an identity several mapped methods share, and
+  an id whose member name instantiates an arity the mapped member does not carry; an id the
+  fallback leaves unmapped keeps its instantiation as the node's `GenericInstantiation`
+  (issue #168). A
   `.razor.cs` code-behind is a `.cs` file the source analysis already read, so its IL copy is
   dropped. A copy group with any member outside `bin/` is read whole whichever copy is analyzed,
   so a build copied to `out/` keeps the rows of issue #79. The embedded portable PDB is read for

@@ -1738,19 +1738,74 @@ public static partial class Dosai
         }
 
         // Instantiated-generic assembly ids (Method<args>) never match a source id exactly:
-        // the instantiation rewrites parameter types too. Index the methods' identity key
-        // (namespace.class.method, instantiation and parameters stripped) so instantiated IL nodes
-        // normalize onto the source original-definition node, keeping the instantiation as metadata.
+        // the instantiation rewrites parameter types too. Index the mapped methods' identity
+        // (declaring type, member name, normalized parameters) so an instantiated IL id
+        // normalizes onto the source original-definition node of the member it names, keeping
+        // the instantiation as metadata. Identities that several mapped methods share stay
+        // unmapped: the fallback must not hand a call to one overload of a name to another
+        // (issue #168), so the first mapping no longer wins by TryAdd. A method-spec call binds
+        // a member of exactly the arity its member name instantiates (`Run<int>` holds one), and
+        // a mapped source id spells that arity on a generic member's name (Run`1), so a mapped
+        // member of another arity cannot be the called one and the id stays unmapped.
         var sourceIdByMethodIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (assemblyId, sourceId) in sourceIdByAssemblyId)
+        var ambiguousMethodIdentities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var mapping in sourceAssemblyMappings)
         {
-            sourceIdByMethodIdentity.TryAdd(GraphIdNormalizer.MethodIdentityKey(assemblyId), sourceId);
+            if (!mapping.IsMapped || string.IsNullOrWhiteSpace(mapping.SourceId) || string.IsNullOrWhiteSpace(mapping.AssemblyId))
+            {
+                continue;
+            }
+
+            // Every mapped row claims its identity, rows that share an assembly id included: two
+            // rows with one assembly id but different source methods (a source member matched by
+            // name onto another member's row) must refuse the identity, which the
+            // per-assembly-id dictionary above would hide by keeping only the first row.
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKey(mapping.AssemblyId!), mapping.SourceId!, sourceIdByMethodIdentity, ambiguousMethodIdentities);
         }
 
-        string? Resolve(string id) =>
-            sourceIdByAssemblyId.TryGetValue(id, out var exact) ? exact :
-            GraphIdNormalizer.HasGenericInstantiation(id) && sourceIdByMethodIdentity.TryGetValue(GraphIdNormalizer.MethodIdentityKey(id), out var byIdentity) ? byIdentity :
-            null;
+        string? Resolve(string id)
+        {
+            if (sourceIdByAssemblyId.TryGetValue(id, out var exact))
+            {
+                return exact;
+            }
+
+            if (!GraphIdNormalizer.HasGenericInstantiation(id))
+            {
+                return null;
+            }
+
+            var identity = GraphIdNormalizer.MethodIdentityKey(id);
+            if (!ambiguousMethodIdentities.Contains(identity)
+                && sourceIdByMethodIdentity.TryGetValue(identity, out var byIdentity)
+                && MemberArityMatches(id, byIdentity))
+            {
+                return byIdentity;
+            }
+
+            return null;
+        }
+
+        // A mapped source id spells the arity marker on a generic member's name (Run`1) and spells
+        // none on a non-generic one, so an id whose member name instantiates another arity names
+        // another member.
+        static bool MemberArityMatches(string id, string sourceId) =>
+            GraphIdNormalizer.MemberGenericArity(id) is not { } arity || arity == GraphIdNormalizer.MemberNameArity(sourceId);
+
+        static void ClaimIdentity(string identity, string sourceId, Dictionary<string, string> map, HashSet<string> ambiguous)
+        {
+            if (map.TryGetValue(identity, out var claimed))
+            {
+                if (!string.Equals(claimed, sourceId, StringComparison.Ordinal))
+                {
+                    ambiguous.Add(identity);
+                }
+            }
+            else
+            {
+                map.Add(identity, sourceId);
+            }
+        }
 
         foreach (var call in assemblyMethodCalls)
         {
