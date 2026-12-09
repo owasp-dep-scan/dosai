@@ -1,11 +1,6 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Depscan;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Emit;
-using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -213,21 +208,11 @@ public sealed class Issue162BuiltTreeFlowTests
         Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
     }
 
-    private static void Emit(TempTree fixture, string dllPath, string source)
-    {
-        var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference).ToList();
-        var programTree = CSharpSyntaxTree.ParseText(SourceText.From(source, Encoding.UTF8), path: Path.Combine(fixture.Root, "Program.cs"));
-        // The SDK's generated global usings (ImplicitUsings enabled by the fixture project):
-        // a separate document, as `dotnet build` produces, so the program tree's lines stay the
-        // fixture's lines.
-        var usingsTree = CSharpSyntaxTree.ParseText(SourceText.From("global using System;\nglobal using System.IO;", Encoding.UTF8), path: Path.Combine(fixture.Root, "obj", "Release", "net11.0", "App.GlobalUsings.g.cs"));
-        var compilation = CSharpCompilation.Create("App",
-            [usingsTree, programTree],
-            references,
-            new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
-        using var dll = File.Create(dllPath);
-        using var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb"));
-        var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
-        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
-    }
+    // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
+    // separate document, as `dotnet build` produces them, so the program tree's lines stay the
+    // fixture's lines.
+    private static void Emit(TempTree fixture, string dllPath, string source) =>
+        EmitFixture.EmitApplication(dllPath, "App",
+            (Path.Combine(fixture.Root, "obj", "Release", "net11.0", "App.GlobalUsings.g.cs"), "global using System;\nglobal using System.IO;"),
+            (Path.Combine(fixture.Root, "Program.cs"), source));
 }

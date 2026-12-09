@@ -1,9 +1,4 @@
-using System.Text;
 using Depscan;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Emit;
-using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -192,7 +187,7 @@ public sealed class Issue167LowConfidenceSourceTests
         Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), Project);
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), DirectProgram);
-        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), DirectProgram);
+        EmitFixture.EmitApplication(Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), "App", (Path.Combine(fixture.Root, "Program.cs"), DirectProgram));
         File.Delete(Path.Combine(fixture.Root, "Program.cs"));
         var patternsPath = Path.Combine(fixture.Root, "patterns.json");
         File.WriteAllText(patternsPath, SourceLowPatterns);
@@ -399,19 +394,5 @@ public sealed class Issue167LowConfidenceSourceTests
         }
 
         return DataFlowAnalyzer.Analyze(fixture.Root, patternsPath);
-    }
-
-    private static void Emit(TempTree fixture, string dllPath, string source)
-    {
-        var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference).ToList();
-        var programTree = CSharpSyntaxTree.ParseText(SourceText.From(source, Encoding.UTF8), path: Path.Combine(fixture.Root, "Program.cs"));
-        var compilation = CSharpCompilation.Create("App",
-            [programTree],
-            references,
-            new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
-        using var dll = File.Create(dllPath);
-        using var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb"));
-        var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
-        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
     }
 }
