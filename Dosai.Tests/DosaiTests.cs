@@ -4184,6 +4184,8 @@ class PurlFlow
         using var tempDirectory = new TemporaryDirectory();
         File.WriteAllText(Path.Combine(tempDirectory.Path, "AdvancedFlow.cs"), """
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 
 class Upload { public FileLike File { get; set; } = new(); }
 class FileLike { public void CopyTo(object stream) { } }
@@ -4195,6 +4197,9 @@ class AdvancedFlow
         var psi = new ProcessStartInfo($"/bin/{args[0]}");
         var upload = new Upload();
         upload.File.CopyTo(new object());
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes(args[0]));
+        using var target = new MemoryStream();
+        source.CopyTo(target);
     }
 
     static void Save(Upload model)
@@ -4211,7 +4216,12 @@ class AdvancedFlow
 
         Assert.NotNull(result);
         Assert.Contains(result.Slices, slice => slice.SinkCategory == "command");
-        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 });
+        // The stream copy is the file sink, its tainted argument the receiver the patterns name
+        // (`this` holds the copied bytes). The app's own CopyTo binds, so the bare-name fallback
+        // must not turn it into one (issue #163).
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 } && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Slices, slice => (nodes[slice.SinkId].Symbol ?? "").Contains("FileLike.CopyTo", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -67,6 +67,16 @@ public sealed class DataFlowPattern
     ///     before; `this` names the receiver.
     /// </summary>
     public List<string> SinkParameters { get; set; } = [];
+    /// <summary>
+    ///     Sinks only: the pattern matches only a call whose target binds nothing, a member of
+    ///     the error type Roslyn invents for a reference the tree could not resolve (a missing
+    ///     package). A resolved call never matches, so a bare method-name fallback cannot make
+    ///     the copies a tree binds (string, Array, the app's own types) file sinks (issue #163).
+    ///     The assembly pass skips the pattern: its metadata always resolves. Kept out of the
+    ///     report, whose description of the pattern carries the same fact.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UnboundOnly { get; set; }
     public string Confidence { get; set; } = "Medium";
     /// <summary>Optional severity override (info/low/medium/high/critical). Empty falls back to the per-category default.</summary>
     public string? Severity { get; set; }
@@ -1767,9 +1777,22 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.FileStream", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File stream operation" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Path.Combine", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Path construction" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "SaveAs", Match = DataFlowMatchKind.Exact, Category = "file", Description = "File upload save" },
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Stream/file copy" },
+            // The real file-writing copy surface, resolved on the method's declaring type (a
+            // MemoryStream's copy declares on Stream): Stream's CopyTo and CopyToAsync, whose
+            // pattern text prefixes both names and every overload's rendered symbol, and
+            // IFormFile's upload copies. `this` names the receiver because an upload's taint is
+            // the file being copied, not the destination stream; `destination`/`target` are the
+            // destination parameters the metadata names.
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Stream.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream copy", SinkParameters = ["this", "destination"] },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "Microsoft.AspNetCore.Http.IFormFile.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Uploaded file copy", SinkParameters = ["this", "target"] },
+            // An unresolved call has no declaring type to match, so its bare name and its text
+            // stay the only file-copy evidence there alone: on a bound tree the same name is
+            // string.CopyTo, Array.CopyTo or the app's own copy, an in-memory move no file
+            // receives, and a TryCopyTo( text is indistinguishable from a CopyTo( one (issue
+            // #163).
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "SaveAs(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File upload save" },
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream/file copy" },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "Server.MapPath", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Server path mapping" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.HttpClient.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP request" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.Json.HttpClientJsonExtensions.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP JSON request", SinkParameters = ["requestUri"] },
@@ -3076,7 +3099,12 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), patterns.Sinks)).ToList();
+            // The text fallback of an unbound-only pattern judges only a call that binds nothing,
+            // where no declaring type exists to resolve it on (issue #163).
+            var sinkCode = targetMethod is IMethodSymbol { ContainingType: IErrorTypeSymbol }
+                ? patterns.Sinks
+                : patterns.Sinks.Where(pattern => !pattern.UnboundOnly);
+            var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
             if (sinkPatterns.Count == 0)
             {
                 return;
@@ -3162,12 +3190,20 @@ public static partial class DataFlowAnalyzer
             var name = symbol.Name;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+            // The same bound rule the walker's matcher applies: a summary is only derived for an
+            // unresolved call from a pattern that matches nothing resolved.
+            var bindsNothing = symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
             // Rendered only for a Code pattern: the text of a call in a fluent chain spans the whole
             // chain before it, so rendering it eagerly made every chain quadratic.
             string? code = null;
 
             foreach (var pattern in candidatePatterns)
             {
+                if (pattern.UnboundOnly && !bindsNothing)
+                {
+                    continue;
+                }
+
                 var value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method => normalizedSymbol,
@@ -4283,7 +4319,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var valueText = _patternIndex.SinkCodeLike.Count == 0 ? null : SyntaxText(value.Syntax);
-            var matchedSinkPatterns = valueText is null ? [] : MatchCode(valueText, _patternIndex.SinkCodeLike).ToList();
+            var matchedSinkPatterns = valueText is null ? [] : MatchCode(valueText, SinkCodeFor(value)).ToList();
             if (matchedSinkPatterns.Count > 0)
             {
                 var sinkNode = graph.AddNode("Sink", GetOperationName(value), value, model, basePath, sourceFilePath, _currentMethod,
@@ -5402,6 +5438,25 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
+        /// <summary>
+        ///     Whether the operation's call binds nothing: an invalid operation, or a call whose
+        ///     target is a member of the error type Roslyn invents for a reference the tree could
+        ///     not resolve (a missing package). Only there may the unbound-only code fallbacks
+        ///     judge the call text, where the declaring type they would resolve on does not exist.
+        /// </summary>
+        private static bool BindsNothing(IOperation? operation) => operation switch
+        {
+            null => true,
+            IInvalidOperation => true,
+            IInvocationOperation invocation => invocation.TargetMethod.ContainingType is IErrorTypeSymbol,
+            IObjectCreationOperation creation => creation.Constructor?.ContainingType is IErrorTypeSymbol,
+            _ => false
+        };
+
+        /// <summary>The code-like sinks a call may be judged by, its unresolved-only ones included only when it binds nothing.</summary>
+        private IEnumerable<DataFlowPattern> SinkCodeFor(IOperation? operation) =>
+            BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLike.Where(pattern => !pattern.UnboundOnly);
+
         private void ProcessCodeSink(IOperation operation, IEnumerable<IArgumentOperation> arguments)
         {
             if (_patternIndex.SinkCodeLike.Count == 0)
@@ -5410,7 +5465,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationText = SyntaxText(operation.Syntax);
-            var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
+            var matchedSinkPatterns = MatchCode(operationText, SinkCodeFor(operation)).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
                 return;
@@ -5478,6 +5533,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationText = BoundedSinkText(operation.Syntax);
+            // The operation binds nothing by construction, so the unresolved-only code fallbacks
+            // judge its text here.
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
@@ -5796,11 +5853,20 @@ public static partial class DataFlowAnalyzer
             var name = symbol.Name;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+            // A call binds nothing when Roslyn's target is a member of the error type it invents
+            // for a reference the tree could not resolve (a missing package): the bare name is
+            // all that is left to match, and only the unbound-only fallbacks may take it.
+            var bindsNothing = symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
             string? code = null;
             string? attributes = null;
 
             foreach (var pattern in candidatePatterns)
             {
+                if (pattern.UnboundOnly && !bindsNothing)
+                {
+                    continue;
+                }
+
                 var value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method => normalizedSymbol,

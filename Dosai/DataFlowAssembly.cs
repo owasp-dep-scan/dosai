@@ -5206,6 +5206,13 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var pattern in candidatePatterns)
             {
+                // The assembly pass resolves every call to metadata, so a pattern kept for the
+                // calls that bind nothing has nothing to add here.
+                if (pattern.UnboundOnly)
+                {
+                    continue;
+                }
+
                 string? value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method or DataFlowPatternKind.Symbol => member.Symbol,
