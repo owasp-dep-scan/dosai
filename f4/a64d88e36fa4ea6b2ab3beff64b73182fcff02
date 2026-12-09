@@ -1,0 +1,38 @@
+Dosai/Dosai.cs
+  s_f1284dd31b855c::t_346162da277e78 1403-1413
+  s_f1284dd31b855c::t_8106dc233001cb 139-142,151-154,159-161,168-172
+  s_f1284dd31b855c::t_98b48992ec6ff0 344-345
+Dosai.Tests/Issue164OverloadMethodIdTests.cs
+  s_f1284dd31b855c::t_fc3f3b71b74cf6 286-287
+  s_f1284dd31b855c::t_15e88b75a8df77 195-199,215
+  s_f1284dd31b855c::t_33eb44cf83f84e 316-317
+  s_f1284dd31b855c::t_f43252f9d3e93e 204,216-222
+  s_f1284dd31b855c::t_18c4dc79f42164 238-239
+  s_f1284dd31b855c::t_871cab3d782fec 247-248,250-251
+  s_f1284dd31b855c::t_3cd701cedabc47 187-188
+  s_f1284dd31b855c::t_edc6e62ef243a6 206
+  s_f1284dd31b855c::t_d80fdc8b284730 1-19,21-118,120-122,125-127,175-186,189-194,200-203,205,207-214,223-237,240-246,249,252-285,288-315,318-332
+  s_f1284dd31b855c::t_fee2d6c938de52 128-174
+  s_f1284dd31b855c::t_ef83320d24a167 119,123-124
+  s_f1284dd31b855c::t_ff420ce8e03eb1 20
+docs/compiler-engineering.md
+  s_f1284dd31b855c::t_1a2c3c8996c971 458,462-468,471
+Dosai.Tests/UnboundCallReviewTests.cs
+  s_f1284dd31b855c::t_0ef6aac6135671 315,318,323,326
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4a64d88e36fa4ea6b2ab3beff64b73182fcff02",
+  "prompts": {},
+  "sessions": {
+    "s_f1284dd31b855c": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_4",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
