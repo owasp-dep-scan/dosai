@@ -28,6 +28,16 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     // casing these lookups use (issue #161).
     private static readonly string[] KnownNamedArguments = ["Route", "Name", "Order", "Roles", "Policy", "AuthenticationSchemes"];
 
+    // The attributes a parameter's binding source is decided from, by their normalized names:
+    // one of the first group takes the parameter out of model binding altogether, else the
+    // first of the second group present names the source, else model binding decides.
+    private static readonly string[] UnboundParameterAttributes = ["FromServices", "BindNever"];
+
+    private static readonly (string Attribute, string Source)[] BindingSourceAttributes =
+    [
+        ("FromRoute", "http-route"), ("FromQuery", "http-query"), ("FromHeader", "http-header"), ("FromForm", "http-form"), ("FromBody", "http-body")
+    ];
+
     public string Id => "aspnetcore-mvc";
 
     public string DisplayName => "ASP.NET Core MVC";
@@ -1233,11 +1243,18 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         {
             var syntax = parameterList.FirstOrDefault(candidate => candidate.Identifier.Text == parameter.Name);
             var vbSyntax = vbParameterList.FirstOrDefault(candidate => candidate.Identifier.Identifier.Text == parameter.Name);
+            // The parameter's attributes by their normalized names, in the syntax its method
+            // declares them; the binding source is decided from the names alone.
+            var attributeNames = syntax is not null
+                ? ProviderHelpers.AttributesOf(syntax.AttributeLists).Select(ProviderHelpers.NormalizeAttributeName).ToList()
+                : vbSyntax is not null
+                    ? vbSyntax.AttributeLists.SelectMany(list => list.Attributes).Select(attribute => ProviderHelpers.NormalizeAttributeName(attribute.Name.ToString())).ToList()
+                    : null;
             var typeName = parameter.Type.ToDisplayString();
             var lineSpan = ((SyntaxNode?)syntax ?? vbSyntax)?.GetLocation().GetLineSpan().StartLinePosition;
             bindings.Add(new ParameterBinding(
                 parameter.Name,
-                syntax is not null ? ExplicitBindingSourceOf(syntax) : vbSyntax is not null ? VisualBasicBindingSourceOf(vbSyntax) : null,
+                attributeNames is null ? null : ExplicitBindingSourceOf(attributeNames),
                 typeName,
                 IsSimpleType(TrimNullable(typeName)),
                 (lineSpan?.Line ?? 0) + 1,
@@ -1245,39 +1262,24 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         }
 
         return bindings;
-
-        static string? ExplicitBindingSourceOf(ParameterSyntax parameter)
-        {
-            var attributes = ProviderHelpers.AttributesOf(parameter.AttributeLists).ToList();
-            if (attributes.Any(a => ProviderHelpers.IsNamed(a, "FromServices") || ProviderHelpers.IsNamed(a, "BindNever")))
-            {
-                return "none";
-            }
-
-            foreach (var (attributeName, source) in new[] { ("FromRoute", "http-route"), ("FromQuery", "http-query"), ("FromHeader", "http-header"), ("FromForm", "http-form"), ("FromBody", "http-body") })
-            {
-                if (attributes.Any(a => ProviderHelpers.IsNamed(a, attributeName)))
-                {
-                    return source;
-                }
-            }
-
-            return null;
-        }
     }
 
-    /// <summary>The explicit binding source of a Visual Basic parameter, read from its attributes.</summary>
-    private static string? VisualBasicBindingSourceOf(Microsoft.CodeAnalysis.VisualBasic.Syntax.ParameterSyntax parameter)
+    /// <summary>
+    ///     The binding source a parameter's attributes name explicitly, decided from their
+    ///     normalized names (<see cref="ProviderHelpers.NormalizeAttributeName(string)" />), so a
+    ///     C# and a Visual Basic parameter go through one decision. Null leaves the source to
+    ///     <see cref="BindingSourceOf(ParameterBinding, IReadOnlyList{string})" />.
+    /// </summary>
+    private static string? ExplicitBindingSourceOf(List<string> attributeNames)
     {
-        var attributes = parameter.AttributeLists.SelectMany(list => list.Attributes).ToList();
-        if (attributes.Any(a => ProviderHelpers.IsVisualBasicNamed(a, "FromServices") || ProviderHelpers.IsVisualBasicNamed(a, "BindNever")))
+        if (attributeNames.Any(name => UnboundParameterAttributes.Contains(name, StringComparer.OrdinalIgnoreCase)))
         {
             return "none";
         }
 
-        foreach (var (attributeName, source) in new[] { ("FromRoute", "http-route"), ("FromQuery", "http-query"), ("FromHeader", "http-header"), ("FromForm", "http-form"), ("FromBody", "http-body") })
+        foreach (var (attributeName, source) in BindingSourceAttributes)
         {
-            if (attributes.Any(a => ProviderHelpers.IsVisualBasicNamed(a, attributeName)))
+            if (attributeNames.Contains(attributeName, StringComparer.OrdinalIgnoreCase))
             {
                 return source;
             }

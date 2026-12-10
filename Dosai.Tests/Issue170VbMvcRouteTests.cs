@@ -151,6 +151,35 @@ End Namespace
         Assert.Equal(declaringType, own.DeclaringType);
     }
 
+    // A Visual Basic parameter's binding attributes read like a C# parameter's: an attribute
+    // names where the value is bound from where the template alone would make it a route value,
+    // and a parameter without one stays bound to the route.
+    [Fact]
+    public void ParameterBindingAttributes_AreReadFromVisualBasicParameters()
+    {
+        using var fixture = new VbWebFixture(controllers: """
+Imports Microsoft.AspNetCore.Mvc
+
+Namespace VbWeb
+    <Route("api/search/{page}/{name}/{id}")>
+    Public Class SearchController
+        Inherits ControllerBase
+
+        <HttpGet>
+        Public Function Find(<FromQuery> page As Integer, <FromHeader> name As String, id As Integer) As IActionResult
+            Return Ok()
+        End Function
+    End Class
+End Namespace
+""");
+
+        var find = Assert.Single(ApiEndpointRows.Scan(fixture.Root).ApiEndpoints ?? [], endpoint => endpoint.MethodName == "Find");
+        Assert.Equal("/api/search/{page}/{name}/{id}", find.Path);
+        Assert.Equal(
+            new Dictionary<string, string?> { ["page"] = "Query", ["name"] = "Header", ["id"] = "Route" },
+            (find.RouteParameters ?? []).ToDictionary(parameter => parameter.Name, parameter => parameter.BindingSource, StringComparer.Ordinal));
+    }
+
     /// <summary>The reproducer's controller deriving from another base: the base's declaration inside the namespace, and the line the controller derives from it with.</summary>
     private static string ControllersWith(string baseBlock, string derives) => $$"""
         Imports Microsoft.AspNetCore.Mvc
