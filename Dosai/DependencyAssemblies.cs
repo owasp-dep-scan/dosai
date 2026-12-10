@@ -148,8 +148,11 @@ internal sealed class DependencyAssemblies
         // a tree names it a dependency. A root that holds nothing but package repository
         // content asks about those packages the same way (the repository folder itself, or one
         // package's folder of all its versions): no application exists under it that the
-        // packages could be dependencies of.
-        var askedAboutThesePackages = PackageFolderHoldsTheScanRoot(fullPath) || !RootHoldsApplicationCode();
+        // packages could be dependencies of. The root question is asked only for a file the
+        // resolver places under a package folder: the rule it guards cannot apply to any other
+        // file, and the walk the answer may start must not become part of every scan.
+        var askedAboutThesePackages = _resolver.Value.ResolvePackageFolder(fullPath) is { } packageFolder &&
+            (FolderIsTheScanRootOrSitsAboveIt(packageFolder) || !RootHoldsApplicationCode());
         if (!askedAboutThesePackages && _resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
         {
             return AssemblyEvidence.Dependency;
@@ -171,9 +174,9 @@ internal sealed class DependencyAssemblies
     /// <summary>
     ///     Whether anything under the scan root is application code rather than package
     ///     repository content: a source, template, project or restore-output file, or an
-    ///     assembly outside every package folder. Memoized once, and computed only when a file
-    ///     under an in-root package folder is classified, so a tree without package folders
-    ///     never walks. Read and written on the same single thread as
+    ///     assembly outside every package folder. Memoized once, and asked only for a file the
+    ///     resolver places under a package folder, so a tree without package folders never
+    ///     walks and a tree with them walks once. Read and written on the same single thread as
     ///     <see cref="_evidenceByPath" />.
     /// </summary>
     private bool RootHoldsApplicationCode()
@@ -188,7 +191,9 @@ internal sealed class DependencyAssemblies
 
     private bool HoldsApplicationCode(string root)
     {
-        foreach (var file in SafeFileRead.EnumerateTreeFiles(root, "*"))
+        // The default pattern, so the walk shares the remembered (root, "*.*") pair with every
+        // other reader of the tree instead of adding a pair of its own.
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(root))
         {
             // Package repository content is not application code even when a package ships
             // source of its own.
@@ -218,15 +223,13 @@ internal sealed class DependencyAssemblies
     }
 
     /// <summary>
-    ///     Whether the package repository folder of <paramref name="fullPath" /> is the scan root or
-    ///     sits above it, so the scan targets that package's own folder and the caller asked about
-    ///     its content.
+    ///     Whether <paramref name="packageFolder" /> is the scan root or sits above it, so the
+    ///     scan targets that package's own folder and the caller asked about its content.
     /// </summary>
-    private bool PackageFolderHoldsTheScanRoot(string fullPath) =>
+    private bool FolderIsTheScanRootOrSitsAboveIt(string packageFolder) =>
         _root is not null &&
-        _resolver.Value.ResolvePackageFolder(fullPath) is { } folder &&
-        (string.Equals(folder, _root, SafeFileRead.PathComparison) ||
-            (_root + Path.DirectorySeparatorChar).StartsWith(folder + Path.DirectorySeparatorChar, SafeFileRead.PathComparison));
+        (string.Equals(packageFolder, _root, SafeFileRead.PathComparison) ||
+            (_root + Path.DirectorySeparatorChar).StartsWith(packageFolder + Path.DirectorySeparatorChar, SafeFileRead.PathComparison));
 
     /// <summary>The build output (a directory holding <c>*.deps.json</c>) at or above <paramref name="directory" /> within the scan root.</summary>
     private BuildOutput? OutputFor(string? directory)
