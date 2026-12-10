@@ -339,10 +339,12 @@ dotnet test ./Dosai.sln
   extension, and the longest matching name wins over a symbol's first segment. Enrichment resolves the lists on the
   worker team, so `Resolve` must also stay read-only: no memo tables filled while resolving
   (the per-location project memo is a concurrent cache of a pure function, and so are the
-  package-folder purl and folder memos `Resolve` fills through `ResolvePackageFolderAssembly`
-  and `ResolvePackageFolder`, whose input, the declared restore folders, `Create` alone
-  writes). Pass every record's file as `location`: each project has its own package tables and a record resolves in its own
-  project first, so two projects on two versions of a package each keep theirs (issue #72).
+  package-folder purl and folder memos: `Resolve` fills the purl memo through
+  `ResolvePackageFolderAssembly`, and `DependencyAssemblies.Classify` and `HoldsApplicationCode`
+  fill the folder memo through `ResolvePackageFolder`, whose input, the declared restore
+  folders, `Create` alone writes). Pass every record's file as `location`: each project has its
+  own package tables and a record resolves in its own project first, so two projects on two
+  versions of a package each keep theirs (issue #72).
   A project whose package closure is known (restore output, `packages.lock.json`,
   `packages.config`) never falls through to the tree-wide tables: another project's package of
   a framework assembly's name is not its own (issue #82). The exception is a name the project

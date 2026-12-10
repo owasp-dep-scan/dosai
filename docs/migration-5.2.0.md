@@ -2,10 +2,10 @@
 
 Schema 5.2.0 ships with Dosai 5.2.0, the December 2026 batch of report fixes. It builds on
 [migration-5.1.0.md](migration-5.1.0.md); a consumer moving from 5.0.0 reads both guides. No
-property is added, renamed or removed. The changes are in the values of existing rows. Two of
+property is added, renamed or removed. The changes are in the values of existing rows. Three of
 them change ids a consumer may have matched: the method ids of by-ref and generic overloads
-reach every id that names such a method, and the id of a CLI entry point ends with the path of
-its file.
+reach every id that names such a method, the id of a CLI entry point ends with the path of
+its file, and on an assembly-only scan a private entry method takes the inventory's spelling.
 
 ## Method ids of by-ref and generic overloads (issue #164, behavioral, breaking for those ids)
 
@@ -37,12 +37,15 @@ it, and reachability from the real entry point came out empty.
 
 An assembly row is a CLI entry point now only when the assembly itself names it
 (`Assembly.EntryPoint`). Its row joins `Methods` when the public-member inventory lacks it, and
-no other member of that assembly is reported. The `Main`/`<Main>$` name match still decides
-source rows, where the compilation knows the real entry point, and an assembly row folds onto
-the source row of the member it names only when the assembly is the tree's own build, so a
-`bin/` folder inside a scanned source tree gives one entry point per `Main` instead of two rows
-in two spellings. A tree whose build is an `async Task Main` reports two: the source `Main` and
-the assembly's `<Main>` wrapper are two methods.
+no other member of that assembly is reported as an entry point. The `Main`/`<Main>$` name
+match still decides source rows, where the compilation knows the real entry point, and an
+assembly row folds onto the source row of the member it names only when the assembly is the
+tree's own build, so a `bin/` folder inside a scanned source tree gives one entry point per
+`Main` instead of two rows in two spellings. A tree whose build is an `async Task Main` reports
+two: the source `Main` and the assembly's `<Main>` wrapper are two methods. The wrapper's entry
+point reaches only itself there, because the call graph leaves the tree's `bin/` folder to the
+source analysis, which knows nothing of the compiler's wrapper; reachability of the application
+is read from the source row of `Main`.
 
 The id of a CLI entry point ends with the path of the row's file, relative to the scan root:
 `ep:Cli#::Program.Main(string[]):System.Threading.Tasks.Task<int>@Program.cs` for a source row,
@@ -50,6 +53,17 @@ and for an assembly row the assembly's path, as in
 `ep:Cli#::.Program.<Main>(System.String[]):System.Int32@bin/Debug/net11.0/App.dll`. Two
 applications in one scan root spell the `dotnet new console` entry point alike (global-namespace
 `Program.<Main>$`), and the path keeps their ids apart, so each keeps its own reachability walk.
+
+A private entry method, which no scan reported before, is named in the inventory's spelling:
+`Program.<Main>(string[]):int` is `.Program.<Main>(System.String[]):System.Int32`, and the
+`dotnet new console` wrapper `Program.<Main>$(string[])` is
+`.Program.<Main>(System.String[]):System.Void`. The new spelling is in the entry method's
+call-graph node id, in the source ids of its `MethodCalls` rows and in its `Reachability.NodeId`,
+and its reachability row gains depth 0. A public entry method was already named that way, so
+only the suffix of its entry-point id changes for it. The
+`dataflows` command keeps its own rule, the `cli` source nodes of a method named `Main` or
+`<Main>$`, so its `EntryPoints` do not change.
+
 The frozen graph-export goldens `callgraph.graphml` and `callgraph.gexf` are regenerated for
 this change.
 
