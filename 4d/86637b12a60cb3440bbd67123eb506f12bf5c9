@@ -1,0 +1,24 @@
+docs/migration-5.2.0.md
+  s_a1a441275c39a1::t_94ab28c4e65e4b 140-143
+  s_a1a441275c39a1::t_eb42c57f2a4457 112-118
+AGENTS.md
+  s_a1a441275c39a1::t_0af27187e33e4e 255-256,315,339-342
+README.md
+  s_a1a441275c39a1::t_772e6d97000887 11,307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d86637b12a60cb3440bbd67123eb506f12bf5c9",
+  "prompts": {},
+  "sessions": {
+    "s_a1a441275c39a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7c5a9903-8ee7-4f5f-a1c9-c3f93fecb07e-actor_8_1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
