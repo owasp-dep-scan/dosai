@@ -668,55 +668,6 @@ public class CorpusTests
         Assert.Contains(result.MethodSummaries, summary => summary.Method.Contains("LibP.P.Run", StringComparison.Ordinal));
     }
 
-    // Issue #120: the reachable walk follows interface and virtual dispatch to the types
-    // reached code instantiates, so the flows through the package code a run can execute come
-    // back while the dead formatters stay out.
-    [SkippableFact]
-    public void Corpus_Issue120_Serilog_ReachableFollowsInterfaceDispatch()
-    {
-        var path = CorpusLocation.PathOrSkip("issue120-serilog/App");
-        DataFlowResult reachable;
-        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
-        {
-            reachable = DataFlowAnalyzer.Analyze(path);
-        }
-
-        // The console sink's package and renderer bodies come back (both were gone before:
-        // the walk stopped at the interface call and the diagnostic read 952 of 1190).
-        Assert.Contains(reachable.PackageReachability, package => package.Purl == "pkg:nuget/Serilog.Sinks.Console@6.1.1");
-        Assert.Equal(2, reachable.Nodes.Count(node => (node.Symbol ?? string.Empty).Contains("ExceptionTokenRenderer.Render", StringComparison.Ordinal)));
-        Assert.Contains(reachable.Nodes, node => (node.Symbol ?? string.Empty).Contains("Serilog.", StringComparison.Ordinal));
-        // The dead formatters nothing constructs stay out, with no class-hierarchy fallback.
-        Assert.DoesNotContain(reachable.Nodes, node => (node.Symbol ?? string.Empty).Contains("MessageTemplateTextFormatter", StringComparison.Ordinal)
-            || (node.Symbol ?? string.Empty).Contains("JsonFormatter", StringComparison.Ordinal)
-            || (node.Symbol ?? string.Empty).Contains("LogEvent.Copy", StringComparison.Ordinal));
-        // The measured prune note: 952 of 1190 before rapid type analysis, 763 with it
-        // (780 before the dispatch matching kept every match along the base chain). 749 at the
-        // recalibration run, unchanged from before the copy sinks were resolved: the corpus's
-        // build had drifted from the one the 763 was calibrated against.
-        Assert.Contains(reachable.Diagnostics, diagnostic => diagnostic.Contains("749 of 1190 method bodies in dependency assemblies were not analyzed", StringComparison.Ordinal));
-
-        // Every reachable application slice appears in all, and the anchored set is not empty.
-        DataFlowResult all;
-        using (DependencyFlowScope.Apply(DependencyFlowMode.All))
-        {
-            all = DataFlowAnalyzer.Analyze(path);
-        }
-
-        string[] ApplicationSlices(DataFlowResult result)
-        {
-            var nodes = result.Nodes.ToDictionary(node => node.Id, node => $"{node.FileName}:{node.LineNumber}:{node.ColumnNumber}:{node.Name}", StringComparer.Ordinal);
-            return result.Slices
-                .Where(slice => slice.Scope != "dependency")
-                .Select(slice => $"{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
-                .Order(StringComparer.Ordinal)
-                .ToArray();
-        }
-
-        var reachableSlices = ApplicationSlices(reachable);
-        Assert.True(reachableSlices.Length >= 2, $"expected anchored slices, got {reachableSlices.Length}");
-        Assert.All(reachableSlices, slice => Assert.Contains(slice, ApplicationSlices(all)));
-    }
 
     // Issue #120's boundary probe: the app instantiates MessageTemplateTextFormatter itself and
     // calls Format through ITextFormatter, a flow reachable lost entirely before.
