@@ -1,0 +1,25 @@
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  s_a1a441275c39a1::t_92b6199ff5806e 293-306,308-309,311-313
+  s_a1a441275c39a1::t_c1bf4e1eb2567a 307,310
+  s_a1a441275c39a1::t_ee2db5ed01f6ce 116-135
+Dosai/DataFlow.cs
+  s_a1a441275c39a1::t_e3077b156a275b 6684,6689-6693,6697,6700
+Dosai.Tests/EmitFixture.cs
+  s_a1a441275c39a1::t_39f35191f4c876 29-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1cb2f324d1ab424cf5acac693e44b01fbf63937d",
+  "prompts": {},
+  "sessions": {
+    "s_a1a441275c39a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7c5a9903-8ee7-4f5f-a1c9-c3f93fecb07e-actor_8_1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
