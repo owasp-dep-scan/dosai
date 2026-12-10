@@ -1,0 +1,32 @@
+Dosai.Tests/Issue175AliasedProjectTypesTests.cs
+  s_39463abc975d4f::t_0f7d7aeb1d3b8d 213-218
+  s_39463abc975d4f::t_aeb8201939d1b7 159
+  s_39463abc975d4f::t_bcda7627c9b5f5 243-245
+  s_39463abc975d4f::t_0d9da623e65538 263-271
+  s_39463abc975d4f::t_7585efd85abbc6 1-158,160-185,188-191,193-210,212,220-221,227-240,242,247-260,262,273-275
+  s_39463abc975d4f::t_68f9234b82ac1c 186-187
+  s_39463abc975d4f::t_28bc2616c7e2c6 192
+  s_39463abc975d4f::t_38ff7cc6b85674 211
+  s_39463abc975d4f::t_4f8159090ac2f9 219
+  s_39463abc975d4f::t_c6e6bf66b60003 222-226
+  s_39463abc975d4f::t_f8eb2e08318208 241
+  s_39463abc975d4f::t_5aeffe2d172ec6 246
+  s_39463abc975d4f::t_ffac7adfea4d47 261
+  s_39463abc975d4f::t_020d0e96798056 272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5dc472fb3647c1e97b6f4b6abf49f0d8fc4277e2",
+  "prompts": {},
+  "sessions": {
+    "s_39463abc975d4f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2fc6217d-9abf-4d7b-9410-405ea4aae101",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
