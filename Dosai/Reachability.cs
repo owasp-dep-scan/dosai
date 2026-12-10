@@ -68,6 +68,31 @@ internal static partial class GraphIdNormalizer
         return key.Replace("?", string.Empty, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    ///     A single name without the generic arity marker metadata puts on its end
+    ///     (<c>Crud</c> for the type <c>Crud`1</c>, <c>Run</c> for the method <c>Run`1</c>). A
+    ///     name that carries none comes back as it is, so a name that merely ends in digits is
+    ///     left alone. <see cref="SignatureKey" /> drops every marker of a whole id; this one is
+    ///     for a name that must keep the markers of the names inside it.
+    /// </summary>
+    public static ReadOnlySpan<char> WithoutArityMarker(ReadOnlySpan<char> name)
+    {
+        var end = name.Length;
+        while (end > 0 && char.IsAsciiDigit(name[end - 1]))
+        {
+            end--;
+        }
+
+        return end > 0 && end < name.Length && name[end - 1] == '`' ? name[..(end - 1)] : name;
+    }
+
+    /// <summary><see cref="WithoutArityMarker(ReadOnlySpan{char})" /> over a string, the same instance when nothing is stripped.</summary>
+    public static string WithoutArityMarker(string name)
+    {
+        var stripped = WithoutArityMarker(name.AsSpan());
+        return stripped.Length == name.Length ? name : stripped.ToString();
+    }
+
     public static bool HasGenericInstantiation(string id) => id.Contains('<', StringComparison.Ordinal) || id.Contains('`', StringComparison.Ordinal);
 
     /// <summary>

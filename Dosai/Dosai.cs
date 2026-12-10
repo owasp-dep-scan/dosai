@@ -1400,17 +1400,9 @@ public static partial class Dosai
             {
                 head = head[..generic];
             }
-            // A generic method's id carries the arity marker on its name (`Run`1`); the
-            // declaring type ends before the method name, with or without that marker.
-            var end = head.Length;
-            while (end > 0 && char.IsAsciiDigit(head[end - 1]))
-            {
-                end--;
-            }
-            if (end > 0 && end < head.Length && head[end - 1] == '`')
-            {
-                head = head[..(end - 1)];
-            }
+            // A generic method's id carries the arity marker on its name (`Run`1`): without it
+            // the declaring type ends before the method name.
+            head = GraphIdNormalizer.WithoutArityMarker(head);
             var suffix = "." + method.Name;
             return head.EndsWith(suffix, StringComparison.Ordinal) ? head[..^suffix.Length].ToString() : null;
         }

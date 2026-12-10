@@ -135,7 +135,7 @@ public static partial class ApiEndpointAnalyzer
                     // The declaring type is a metadata name, so a generic base carries the arity
                     // marker (Crud`1) the syntax-only pass's source name (Crud) lacks.
                     covered.Add((endpoint.FilePath ?? string.Empty, typeName, method));
-                    var plain = WithoutArityMarker(typeName);
+                    var plain = GraphIdNormalizer.WithoutArityMarker(typeName);
                     if (plain.Length != typeName.Length)
                     {
                         covered.Add((endpoint.FilePath ?? string.Empty, plain, method));
@@ -154,12 +154,6 @@ public static partial class ApiEndpointAnalyzer
                                endpoint.ClassName is not { Length: > 0 } typeName ||
                                !covered.Contains((endpoint.FilePath ?? string.Empty, typeName, method)))
             .ToList();
-
-        static string WithoutArityMarker(string metadataName)
-        {
-            var tick = metadataName.IndexOf('`', StringComparison.Ordinal);
-            return tick < 0 ? metadataName : metadataName[..tick];
-        }
     }
 
     private static void AnalyzeVisualBasic(string basePath, string sourceFile, string text, List<ApiEndpoint> endpoints)

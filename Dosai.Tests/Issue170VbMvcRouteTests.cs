@@ -103,14 +103,81 @@ End Namespace
         Assert.Equal("/api/vbtools/own", action.Path);
     }
 
-    /// <summary>The reproducer tree: the web project and its controllers, with extra types appended inside the namespace when a case needs them.</summary>
+    // The syntax-only row of an inherited action is dropped because the provider's row names
+    // the base that declares the action. That name is the base's metadata name, which is the
+    // base's own name alone: a generic base carries its arity marker there, a nested base
+    // carries no declaring chain, and a base whose name merely ends in digits keeps its
+    // digits. Each shape must leave the provider's row as the only one.
+    [Theory]
+    [InlineData("""
+    Public MustInherit Class CrudController(Of T)
+        Inherits ControllerBase
+
+        <HttpGet("own")>
+        Public Function Own() As IActionResult
+            Return Ok()
+        End Function
+    End Class
+    """, "Inherits CrudController(Of String)", "CrudController`1")]
+    [InlineData("""
+    Public Class Outer
+        Public MustInherit Class CrudController(Of T)
+            Inherits ControllerBase
+
+            <HttpGet("own")>
+            Public Function Own() As IActionResult
+                Return Ok()
+            End Function
+        End Class
+    End Class
+    """, "Inherits Outer.CrudController(Of String)", "CrudController`1")]
+    [InlineData("""
+    Public MustInherit Class ToolsBase2
+        Inherits ControllerBase
+
+        <HttpGet("own")>
+        Public Function Own() As IActionResult
+            Return Ok()
+        End Function
+    End Class
+    """, "Inherits ToolsBase2", "ToolsBase2")]
+    public void InheritedAction_DeclaredOnAGenericOrNestedBase_LeavesOnlyTheProvidersRow(string baseBlock, string derives, string declaringType)
+    {
+        using var fixture = new VbWebFixture(controllers: ControllersWith(baseBlock, derives));
+
+        ApiEndpointRows.AssertRows(ApiEndpointRows.Of(fixture.Root, endpoint => endpoint.MethodName == "Own"),
+            "GET /api/vbtools/own VbToolsController.Own");
+        var own = Assert.Single(ApiEndpointRows.Scan(fixture.Root).ApiEndpoints ?? [], endpoint => endpoint.MethodName == "Own");
+        Assert.Equal(declaringType, own.DeclaringType);
+    }
+
+    /// <summary>The reproducer's controller deriving from another base: the base's declaration inside the namespace, and the line the controller derives from it with.</summary>
+    private static string ControllersWith(string baseBlock, string derives) => $$"""
+        Imports Microsoft.AspNetCore.Mvc
+
+        Namespace VbWeb
+        {{baseBlock}}
+
+            <Route("api/vbtools")>
+            Public Class VbToolsController
+                {{derives}}
+            End Class
+        End Namespace
+        """;
+
+    /// <summary>
+    ///     The reproducer tree: the web project and its controllers. A case appends types inside
+    ///     the namespace with <paramref name="extraTypes" />, or brings its own controllers with
+    ///     <paramref name="controllers" />.
+    /// </summary>
     private sealed class VbWebFixture : TempTree
     {
-        public VbWebFixture(string extraTypes = "") : base("issue170")
+        public VbWebFixture(string extraTypes = "", string? controllers = null) : base("issue170")
         {
             File.WriteAllText(Path.Combine(Root, "VbWeb.vbproj"), VbProject);
-            File.WriteAllText(Path.Combine(Root, "Controllers.vb"),
-                extraTypes.Length == 0 ? Controllers : Controllers.Replace("End Namespace", extraTypes + "End Namespace", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(Root, "Controllers.vb"), controllers ?? (extraTypes.Length == 0
+                ? Controllers
+                : Controllers.Replace("End Namespace", extraTypes + "End Namespace", StringComparison.Ordinal)));
         }
     }
 }
