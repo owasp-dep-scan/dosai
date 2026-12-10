@@ -1,0 +1,27 @@
+Dosai/DependencyAssemblies.cs
+  s_f0ff0c54d5f707::t_c787accc91ae4b 177-179
+  s_f0ff0c54d5f707::t_01359a765e4c95 194-196
+  s_f0ff0c54d5f707::t_7d9be86d4bf20e 151-155
+  s_f0ff0c54d5f707::t_e962a2d6501c2f 226-227,229,231-232
+Dosai.Tests/WalkCountTests.cs
+  s_f0ff0c54d5f707::t_ec2e8155906d6a 2
+  s_f0ff0c54d5f707::t_a48efe352a69b0 112-114,117
+  s_f0ff0c54d5f707::t_c5c4d6f38b71f1 115
+  s_f0ff0c54d5f707::t_ed817384d4a0de 116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "109b89c1a47903d855e2e1301c8d66799678eafa",
+  "prompts": {},
+  "sessions": {
+    "s_f0ff0c54d5f707": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-e769626f-4112-49bf-b0e6-9057775b1246-actor_8_1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
