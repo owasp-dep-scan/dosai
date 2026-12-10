@@ -78,8 +78,9 @@ public sealed class ApiEndpoint
 ///     Best-effort VB.NET endpoint extraction. Endpoint detection moved to the framework
 ///     provider model (see Dosai/Frameworks/Providers), and since issue #170 VB MVC controllers
 ///     are provider-driven like the C# ones. This analyzer keeps only the rows no provider
-///     owns, through <see cref="WithoutFrameworkCoverage" />, and answers alone when a VB
-///     compilation binds nothing. Documented in docs/frameworks.md.
+///     owns, through <see cref="WithoutFrameworkCoverage" />: every row of a tree for which the
+///     providers emit no endpoint, and each row no provider endpoint names. Documented in
+///     docs/frameworks.md.
 /// </summary>
 public static partial class ApiEndpointAnalyzer
 {
@@ -115,7 +116,7 @@ public static partial class ApiEndpointAnalyzer
     ///     inherited action, which is the type the syntax-only pass names; its metadata arity
     ///     marker is stripped, so a generic base still matches its source name. Rows the
     ///     provider did not cover stay: a verb-attributed method on a type that is no
-    ///     controller, and every row of a Visual Basic tree whose compilation binds nothing.
+    ///     controller, and every row of a tree for which the providers emit no endpoint.
     /// </summary>
     public static List<ApiEndpoint> WithoutFrameworkCoverage(List<ApiEndpoint> endpoints, IReadOnlyList<ApiEndpoint> frameworkEndpoints)
     {

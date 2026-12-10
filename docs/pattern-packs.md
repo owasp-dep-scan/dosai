@@ -312,7 +312,9 @@ produces a CWE-stamped `WeaknessCandidate` kind (see [security analysis](./secur
 Every slice and weakness candidate carries `Severity` (`info|low|medium|high`), defaulting by sink
 category: injection primitives (command/sql/file/xss/xxe/ldap/xpath/nosql/template/crypto family)
 are `high`; exposure classes (redirect/header/prompt/rpc) are `medium`; log/redos are `low`.
-Pattern authors can override with the pattern's optional `Severity` field. A match from a
-Low-confidence pattern is demoted one severity rank, so heuristic fallbacks (Razor `Html.Raw(`
-code text, logger extension heuristics) never trip a `NewHighSeveritySlices` CI gate on their own.
+Pattern authors can override the default with a sink pattern's optional `Severity` field. A slice
+carries the lower of its source's and its sink's pattern confidence (issue #167), and a `Low`
+confidence is demoted one severity rank, so heuristic fallbacks (Razor `Html.Raw(` code text, the
+WebForms control-name source, logger extension heuristics) never trip a
+`NewHighSeveritySlices` CI gate on their own, whichever end of the flow they matched.
 The `diff` command is severity-aware and reports a `RiskDelta` including `NewHighSeveritySlices`.

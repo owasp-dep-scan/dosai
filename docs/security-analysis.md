@@ -241,10 +241,10 @@ Endpoints are emitted in `ApiEndpoints` from the `methods` command.
 
 Supported patterns:
 
-- Controller attributes: `[Route]`, `[HttpGet]`, `[HttpPost]`, etc.
+- Controller attributes: `[Route]`, `[HttpGet]`, `[HttpPost]`, etc., read for C# and Visual Basic controllers alike (a Visual Basic controller's class route and inherited actions come from its compilation, issue #170)
 - Minimal APIs: `MapGet`, `MapPost`, `MapPut`, `MapDelete`, `MapPatch`, `MapMethods`
-- VB.NET HTTP/route attributes
-- absolute URLs in source
+- Visual Basic HTTP/route attributes that no provider owns, such as a verb attribute on a type that is no controller
+- absolute URLs in source, listed in each endpoint's `RawUrls`
 
 Example:
 

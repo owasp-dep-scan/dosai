@@ -111,9 +111,10 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         // Visual Basic controllers take the same symbol-driven model (issue #170): the tree's
         // VB compilation binds the ASP.NET reference packs like the C# ones, so the class
         // routes, the inheritance rules and the verb attributes read from symbols exactly as
-        // they do for C#. Only the declaration and attribute syntax differs, and the route
-        // registrations below stay C#-only, where the legacy analyzer keeps the rows no
-        // provider emits for VB.
+        // they do for C#. Only the declaration and attribute syntax differs. The conventional
+        // route registrations above are still read from C# alone (a best-effort area in
+        // docs/frameworks.md): a Visual Basic project that registers them in VB gets its
+        // attribute-routed actions and no rows for its conventional ones.
         foreach (var tree in ctx.VisualBasicTrees)
         {
             var model = ctx.GetSemanticModel(tree)!;

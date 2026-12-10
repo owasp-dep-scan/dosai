@@ -143,10 +143,18 @@ dotnet test ./Dosai.sln
   dispatch index's buckets and lookup memo) are per compilation and are dropped as soon as
   the symbol loop has merged.
 - Method ids come from `Dosai.FormatMethodSignature` (source rendering through
-  `SourceRenderCache.Signature`). Anonymous and local functions are named after their declaring
-  member by `Dosai.NestedFunctionName` (`<Run>lambda2`, `<Run>Helper`); a lambda's symbol name
-  is empty and a local function's only unique in its scope, so never build a call-graph id or
-  node name from `IMethodSymbol.Name` directly - use `SourceRenderCache.MemberName`.
+  `SourceRenderCache.Signature`). A generic method's name carries the metadata arity marker
+  (`Run`1`) and a `ref`, `out` or `in` parameter's type the byref suffix the IL signature decoder
+  writes (`int&`), so overloads that differ only by the passing convention or by the number of
+  type parameters are two members in every id-bearing output (issue #164; Roslyn's `MetadataName`
+  carries no arity for methods). `GraphIdNormalizer.WithoutArityMarker` strips the trailing marker
+  of one name (`Dosai.DeclaringTypeOf`, the Visual Basic coverage key of
+  `ApiEndpointAnalyzer.WithoutFrameworkCoverage`); `SignatureKey` drops every marker of an id
+  where the IL ids, which spell no method arity, meet the source ones. Anonymous and local
+  functions are named after their declaring member by `Dosai.NestedFunctionName` (`<Run>lambda2`,
+  `<Run>Helper`); a lambda's symbol name is empty and a local function's only unique in its scope,
+  so never build a call-graph id or node name from `IMethodSymbol.Name` directly - use
+  `SourceRenderCache.MemberName`.
 - Graph de-duplication and ordering go through `GraphAssembly`: an `EdgeSiteKey` struct
   instead of a concatenated key string per edge, stable in-place sorts instead of `OrderBy`
   chains (`ParallelSort.StableSort`: runs sorted on the worker team and merged along merge
@@ -235,7 +243,13 @@ dotnet test ./Dosai.sln
   output: classify them through `DependencyAssemblies` (built from source or a `project`
   library in the nearest `*.deps.json` is application code, everything else in that output is
   a dependency, restore metadata by whole name decides without a `*.deps.json`, a single-file
-  target is the application). IL nodes from dependencies carry `Properties["scope"]`, a slice
+  target is the application), and a file under a package repository folder is its package's
+  dependency whatever the tables say (issue #160: `PackageUrlResolver.ResolvePackageFolderAssembly`
+  reads both restore layouts, `packages/<id>.<version>/` and `packages/<lowercased id>/<version>/`,
+  and the folders a `project.assets.json` `packageFolders` entry declares, and `Classify` asks it
+  before the built-from-source name match, so a committed package of a tree-built project stays
+  the package's; never exclude a `packages/` folder to get there, a real call into its lib must
+  keep its binding). IL nodes from dependencies carry `Properties["scope"]`, a slice
   whose every node does is `Scope: dependency` with severity capped at low
   (`TransparencyBuilder.DependencySeverity`), and every derived fact that ranks findings
   (weaknesses, dangerous-API and package reachability, agent context, diff) must honour it.
@@ -283,6 +297,29 @@ dotnet test ./Dosai.sln
   keyword list is one vectorized ordinal `SearchValues` search; keep its answers exactly the
   per-keyword `Contains` loop's). Never cache syntax nodes across trees: a node list pins the Roslyn
   red trees the walks let the collector reclaim (2.4 GB on dotnet/runtime).
+- The MVC provider runs for Visual Basic compilations too (issue #170): `AppliesTo` accepts
+  `ctx.VisualBasic`, its trees come from `FrameworkContext.VisualBasicTrees` and their
+  declarations from `FrameworkContext.VisualBasicDeclarations<T>` (the VB counterparts of
+  `CSharpTrees` and `Declarations<T>`), and the controller decision, class routes, action
+  inheritance and verb attributes read the VB compilation's symbols exactly as they read C#'s.
+  Only what anchors on syntax has a VB form: `DeclaredHeaderOf` finds the Sub/Function statement
+  that opens a method block, and `DeclaredTypeOf` reads a class block's type through the Visual
+  Basic overload of `GetDeclaredSymbol` (the base method that takes any node binds as well, but
+  the build reports RS1039 on it).
+  `RouteScope.ProjectOf` maps a `.vb` source to its `.vbproj`, so the per-project scoping of
+  issue #173 holds for VB. `ApiEndpointAnalyzer` is the syntax-only remainder for Visual Basic:
+  `methods` (`Dosai.cs`) and `dataflows` (`DataFlow.cs`) pass its rows through
+  `ApiEndpointAnalyzer.WithoutFrameworkCoverage`, which drops a row only where a provider
+  endpoint names the same method on the same type in the same file, the provider's row by its
+  declaring type's metadata name, so nothing is silenced wholesale and a tree for which the
+  providers emit no endpoint keeps every row. The conventional route registrations
+  (`MapControllerRoute` and the like) are still read from C# alone, a best-effort area listed
+  in docs/frameworks.md: a Visual Basic project that registers them in VB gets its
+  attribute-routed actions and no rows for its conventional ones. An attribute whose class does
+  not bind (a tree with no ASP.NET reference) reports its constant constructor arguments but no
+  named ones, so `ReadAttribute` recovers a VB attribute's `Name:=` assignments from its own
+  syntax when the data carries none, keyed under the property names the readers query
+  (issue #161).
 - `PackageUrlResolver.Resolve` runs for every method, call, node and edge: keep it free of
   per-call splits, concatenations, substrings, regexes and scans over every known package (it
   probes the qualified name's dotted prefixes against the package tables through span lookups,
@@ -565,6 +602,26 @@ When adding a new source/sink:
 2. Add a focused test showing source-to-sink reachability.
 3. If the pattern compensates for unresolved references, document why.
 4. Prefer `Name` or `Method` pattern kinds for symbol-resolved APIs; use `Code` only as a fallback.
+
+Two `DataFlowPattern` flags bound a pattern that stands in for a reference the tree could not
+resolve. `UnboundOnly` (sinks) restricts a pattern to a call whose target binds nothing, a member
+of the error type Roslyn invents for an unresolved reference; the assembly pass skips such
+patterns because its metadata always resolves (issue #163: the bare `CopyTo` name and the
+`CopyTo(` text stay file sinks there alone, and the real copies resolve on their declaring
+type). `ReceiverNameOnly` (sources) applies a pattern to a member read whose receiver is a field
+or resolves to nothing, and on a bound read a symbol match of the same category supersedes it
+(issue #165: a local or parameter named like a control is not one). Decide that a call binds
+nothing through `DataFlowAnalyzer.BindsNothing`, never inline: the summary collector's matcher,
+the graph walk's matcher and the sink text fallback share it.
+
+A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
+severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
+lowest confidence of the patterns that made a source node a source in its `SourceConfidenceTable`
+where it creates the node and reads it in `AddSlice`; `DataFlowMethodSummary.ReturnSourceConfidence`
+and `OutSourceConfidence` and `DataFlowMemberFacts.SourceConfidence` carry an originating match's
+confidence into the patterns `MintSource` and the out-parameter seed mint, so a source one call
+away keeps demoting. A source pattern's severity override stays unused: the report claims the
+confidence, not the severity.
 
 ## Crediting contributors
 

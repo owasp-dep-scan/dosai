@@ -1411,12 +1411,12 @@ echo "==> Issue #129 fixture ready at ${ISSUE129}"
 # and whose ReadAllText statement runs over two lines. The source pass anchors a
 # parameter on Roslyn syntax (the enclosing block's opening brace) and a sink on the
 # invocation, while the IL pass anchors both on PDB sequence points (the statement's
-# start), so the cross-pass fingerprint's line components never match and both passes'
-# slices survive. Twice feeds two calls of one sink name from one parameter chain, the
-# collision a line-free cross-pass key has to keep apart (the source walk reports the
-# chain at its first sink, so the second call's flow exists only in the IL pass). Ask is
-# the mechanism control: a flow both passes place on the same lines is dropped as a
-# duplicate today.
+# start), so the two passes place the nodes of one flow lines apart: a cross-pass key
+# that held lines reported the flow once per pass. Twice feeds two calls of one sink
+# name from one parameter chain, the collision a line-free cross-pass key has to keep
+# apart (the source walk reports the chain at its first sink, so the second call's flow
+# exists only in the IL pass). Ask is the mechanism control: a flow both passes place
+# on the same lines, which must stay one slice.
 echo "==> issue162-paramlines (issue #162 repro: a parameter source, a statement split over two lines, and two calls of one sink, built)"
 ISSUE162="${CORPUS_ROOT}/issue162-paramlines"
 rm -rf "${ISSUE162}"
@@ -1464,10 +1464,11 @@ echo "==> issue162 fixture ready at ${ISSUE162}"
 # Writes the issue #165 repro: the report's Windows Forms form (Desk), a WPF window
 # (Wpf) and the report's Visual Basic variant (Vb), restore only. Each handler passes
 # three reads of TextBox fields to Process.Start: one named with the conventional txt
-# prefix the built-in webforms name pattern matches, one named with a leading
-# underscore and one read through this. (Me. in the VB variant), which the anchored
-# pattern misses although the fields' type is what decides. Restore and nothing else:
-# the defect is in the source pass, so a build adds nothing to it, and the source pass
+# prefix, one named with a leading underscore and one read through this. (Me. in the
+# VB variant). Before the fix only the first was a source, because the built-in
+# source judged a control read by the receiver's conventional name alone; all three
+# must now be sources whatever the field is called. Restore and nothing else: the
+# defect is in the source pass, so a build adds nothing to it, and the source pass
 # never reads a build's output for an unbuilt tree. EnableWindowsTargeting lets
 # restore fetch the WindowsDesktop reference pack outside Windows, so
 # System.Windows.Forms and System.Windows.Controls bind. The VB variant needs the
