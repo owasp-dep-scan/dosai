@@ -1,5 +1,3 @@
-using System.Text.Json;
-using Depscan;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -52,21 +50,6 @@ Namespace VbWeb
 End Namespace
 """;
 
-    /// <summary>The endpoint rows of the two actions, in the report's own "verb path class.method" form.</summary>
-    private static List<string> ActionRows(string path)
-    {
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
-        return (slice.ApiEndpoints ?? [])
-            .Where(endpoint => endpoint.MethodName is "Own" or "Run")
-            .Select(endpoint => $"{endpoint.HttpMethod} {endpoint.Path} {endpoint.ClassName}.{endpoint.MethodName}")
-            .Order(StringComparer.Ordinal)
-            .ToList();
-    }
-
-    private static void AssertRows(List<string> actual, params string[] expected) =>
-        Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(actual, StringComparer.Ordinal),
-            $"expected [{string.Join(" | ", expected.Order(StringComparer.Ordinal))}] got [{string.Join(" | ", actual)}]");
-
     [Fact]
     public void ClassRoute_PrefixesTheActionTemplates()
     {
@@ -74,7 +57,7 @@ End Namespace
         // Run; the class-level <Route("api/vbtools")> prefixes both templates.
         using var fixture = new VbWebFixture();
 
-        AssertRows(ActionRows(fixture.Root),
+        ApiEndpointRows.AssertRows(ApiEndpointRows.Of(fixture.Root, endpoint => endpoint.MethodName is "Own" or "Run"),
             "GET /api/vbtools/own VbToolsController.Own",
             "GET /api/vbtools/run VbToolsController.Run");
     }
@@ -86,7 +69,7 @@ End Namespace
         // controller that exposes it and carries the declaring type, like ASP.NET's
         // ControllerActionDescriptor and like the C# provider's rows.
         using var fixture = new VbWebFixture();
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = ApiEndpointRows.Scan(fixture.Root);
         var run = Assert.Single(slice.ApiEndpoints ?? [], endpoint => endpoint.MethodName == "Run");
 
         Assert.Equal("VbToolsController", run.ClassName);
@@ -112,7 +95,7 @@ End Namespace
     End Class
 """);
 
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = ApiEndpointRows.Scan(fixture.Root);
         var endpoints = slice.ApiEndpoints ?? [];
         var helper = Assert.Single(endpoints, endpoint => endpoint.ClassName == "HelperService" && endpoint.MethodName == "Own");
         Assert.Equal("/own", helper.Path);

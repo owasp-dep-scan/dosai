@@ -1,5 +1,3 @@
-using System.Text.Json;
-using Depscan;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -109,19 +107,8 @@ End Class
 """;
 
     /// <summary>The endpoint rows of one controller, in the report's own "verb path class.method" form.</summary>
-    private static List<string> ControllerRows(string path, string className)
-    {
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
-        return (slice.ApiEndpoints ?? [])
-            .Where(endpoint => endpoint.ClassName == className)
-            .Select(endpoint => $"{endpoint.HttpMethod} {endpoint.Path} {endpoint.ClassName}.{endpoint.MethodName}")
-            .Order(StringComparer.Ordinal)
-            .ToList();
-    }
-
-    private static void AssertRows(List<string> actual, params string[] expected) =>
-        Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(actual, StringComparer.Ordinal),
-            $"expected [{string.Join(" | ", expected.Order(StringComparer.Ordinal))}] got [{string.Join(" | ", actual)}]");
+    private static List<string> ControllerRows(string path, string className) =>
+        ApiEndpointRows.Of(path, endpoint => endpoint.ClassName == className);
 
     [Fact]
     public void ReproducerActions_MapOneRowPerVerbUnderTheClassRoute()
@@ -131,7 +118,7 @@ End Class
         // and the class route prefixes every path.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Root, "OrdersController"),
+        ApiEndpointRows.AssertRows(ControllerRows(fixture.Root, "OrdersController"),
             "GET /api/Orders OrdersController.List",
             "GET /api/Orders/{id} OrdersController.One",
             "POST /api/Orders/bulk OrdersController.Bulk");
@@ -143,7 +130,7 @@ End Class
         // All three endpoints have the authorization of the class (the issue's own check),
         // which reads the class-level <Authorize>, not only the method's own attributes.
         using var fixture = new BareVbTreeFixture();
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = ApiEndpointRows.Scan(fixture.Root);
         var rows = (slice.ApiEndpoints ?? []).Where(endpoint => endpoint.ClassName == "OrdersController").ToList();
 
         Assert.Equal(3, rows.Count);
@@ -160,7 +147,7 @@ End Class
         using var fixture = new BareVbTreeFixture();
 
         var accepting = ControllerRows(fixture.Root, "ReportsController").Where(row => row.Contains("Accepting", StringComparison.Ordinal)).ToList();
-        AssertRows(accepting,
+        ApiEndpointRows.AssertRows(accepting,
             "GET /reports/Accepting/accept ReportsController.Accepting",
             "POST /reports/Accepting/accept ReportsController.Accepting");
     }
@@ -175,7 +162,7 @@ End Class
         using var fixture = new BareVbTreeFixture();
 
         var others = ControllerRows(fixture.Root, "ReportsController").Where(row => !row.Contains("Accepting", StringComparison.Ordinal)).ToList();
-        AssertRows(others,
+        ApiEndpointRows.AssertRows(others,
             "ANY /reports/Daily ReportsController.Daily",
             "GET /reports/Named ReportsController.Named",
             "ANY /reports/Bulk2/bulk2 ReportsController.Bulk2");
@@ -191,11 +178,11 @@ End Class
         // role, checked by running the same controller.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Audit", StringComparison.Ordinal)).ToList(),
+        ApiEndpointRows.AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Audit", StringComparison.Ordinal)).ToList(),
             "GET /api/Staff/audit StaffController.Audit",
             "POST /api/Staff/audit StaffController.Audit");
 
-        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(fixture.Root), Roadmap.RoadmapTemporaryDirectory.JsonOptions)!;
+        var slice = ApiEndpointRows.Scan(fixture.Root);
         var audit = Assert.Single((slice.ApiEndpoints ?? []).Where(endpoint => endpoint.MethodName == "Audit" && endpoint.HttpMethod == "GET"));
         Assert.Equal(["Managers"], audit.Roles);
         Assert.True(audit.AuthorizationRequired, "Audit lost the class Authorize");
@@ -208,7 +195,7 @@ End Class
         // the action's Route and the two attributes map one endpoint, GET /api/Staff/special.
         using var fixture = new BareVbTreeFixture();
 
-        AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Mixed", StringComparison.Ordinal)).ToList(),
+        ApiEndpointRows.AssertRows(ControllerRows(fixture.Root, "StaffController").Where(row => row.Contains("Mixed", StringComparison.Ordinal)).ToList(),
             "GET /api/Staff/special StaffController.Mixed");
     }
 
