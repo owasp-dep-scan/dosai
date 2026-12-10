@@ -1,0 +1,25 @@
+AGENTS.md
+  s_39463abc975d4f::t_30f32829829329 342-347
+Dosai.Tests/Goldens/README.md
+  s_39463abc975d4f::t_ceb650f148bc67 26-29
+docs/migration-5.2.0.md
+  s_39463abc975d4f::t_051789c16b4bc5 5,7-8
+  s_39463abc975d4f::t_d36ee97251b820 62-63
+  s_39463abc975d4f::t_0d9ba58ea69f40 40-48,56-61,64-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2c9c7579dfbcf0c151eaaa3984bf47cf46d4d627",
+  "prompts": {},
+  "sessions": {
+    "s_39463abc975d4f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2fc6217d-9abf-4d7b-9410-405ea4aae101",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
