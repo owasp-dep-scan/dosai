@@ -1,0 +1,25 @@
+Dosai.Tests/ApiEndpointRows.cs
+  s_2d07d04e6583a1::t_d2146ea4a72bd9 1-45
+Dosai.Tests/Issue161VbActionRouteTests.cs
+  s_2d07d04e6583a1::t_d46b4e54e2ec64 110-111,121,133,150,165,181,185,198
+Dosai.Tests/Issue170VbMvcRouteTests.cs
+  s_2d07d04e6583a1::t_1d508b72874f50 60,72,98
+Dosai.Tests/Issue173ConventionalRouteScopingTests.cs
+  s_2d07d04e6583a1::t_a086b07840f4ce 306,325,356,376,392,417,436,452,469,485,501,518,535,548,577,605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e03d795245b4e25121b67a5f515bcf23ecf9f7ad",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
