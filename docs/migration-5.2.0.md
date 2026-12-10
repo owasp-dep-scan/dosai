@@ -2,8 +2,10 @@
 
 Schema 5.2.0 ships with Dosai 5.2.0, the December 2026 batch of report fixes. It builds on
 [migration-5.1.0.md](migration-5.1.0.md); a consumer moving from 5.0.0 reads both guides. No
-property is added, renamed or removed. The changes are in the values of existing rows, and one
-of them, the method ids of by-ref and generic overloads, reaches every id that names a method.
+property is added, renamed or removed. The changes are in the values of existing rows. Two of
+them change ids a consumer may have matched: the method ids of by-ref and generic overloads
+reach every id that names such a method, and the id of a CLI entry point ends with the path of
+its file.
 
 ## Method ids of by-ref and generic overloads (issue #164, behavioral, breaking for those ids)
 
@@ -23,6 +25,51 @@ A consumer that matched the old id of such a method no longer finds it. The call
 an overload nobody calls are no longer attributed to its sibling, the uncalled overload is
 listed in `DeadCode`, and an exploit chain no longer runs from an entry point to a sink in a
 method no entry point reaches. `docs/compiler-engineering.md` describes the id format.
+
+## The CLI entry point of an assembly is the method the assembly names (issue #166, behavioral)
+
+`methods` took the CLI entry points of assembly rows from the public-member inventory, so every
+row named `Main` or `<Main>$` became an entry point. The entry method is usually private, a
+declared `Main` or the compiler's `<Main>` wrapper of top-level statements and of
+`async Task Main`, and the inventory holds public members only. An assembly scan missed its
+entry point, listed an enum's literal field named `Main` as an entry point with no method behind
+it, and reachability from the real entry point came out empty.
+
+An assembly row is a CLI entry point now only when the assembly itself names it
+(`Assembly.EntryPoint`). Its row joins `Methods` when the public-member inventory lacks it, and
+no other member of that assembly is reported. The `Main`/`<Main>$` name match still decides
+source rows, where the compilation knows the real entry point, and an assembly row folds onto
+the source row of the member it names only when the assembly is the tree's own build, so a
+`bin/` folder inside a scanned source tree gives one entry point per `Main` instead of two rows
+in two spellings. A tree whose build is an `async Task Main` reports two: the source `Main` and
+the assembly's `<Main>` wrapper are two methods.
+
+The id of a CLI entry point ends with the path of the row's file, relative to the scan root:
+`ep:Cli#::Program.Main(string[]):System.Threading.Tasks.Task<int>@Program.cs` for a source row,
+and for an assembly row the assembly's path, as in
+`ep:Cli#::.Program.<Main>(System.String[]):System.Int32@bin/Debug/net11.0/App.dll`. Two
+applications in one scan root spell the `dotnet new console` entry point alike (global-namespace
+`Program.<Main>$`), and the path keeps their ids apart, so each keeps its own reachability walk.
+The frozen graph-export goldens `callgraph.graphml` and `callgraph.gexf` are regenerated for
+this change.
+
+## A call keeps the overload it calls (issue #168, fix)
+
+On a tree that holds a build of its own projects, the call graph matches the IL record of a
+call onto the source method by id. An id that names a generic instantiation never matches a
+source id exactly, so it goes through a fallback. That fallback keyed a method by its name with
+every generic group and arity marker stripped, and the first mapping under a key won, so the IL
+record of a call to one overload was rewritten onto another overload of the same name,
+sometimes onto a member of another class: `Main` gained an edge to a method nothing calls, the
+overload really called lost its edge, and an overload nobody calls dropped out of `DeadCode`.
+
+The fallback key now keeps the parameter list, with the spellings the renderers choose
+differently made alike, and refuses an identity that several mapped methods share, or that
+instantiates a generic arity the mapped member does not have. A refused id stays unmapped and
+keeps its instantiated form in `MethodNode.GenericInstantiation`. Reports of such trees carry
+the edges between the overloads actually called, list an uncalled overload in `DeadCode` again,
+and name some calls by their instantiated id where they named a sibling overload before.
+`docs/compiler-engineering.md` describes the key.
 
 ## Visual Basic MVC controllers read the model ASP.NET routes by (issues #170 and #161, behavioral)
 
