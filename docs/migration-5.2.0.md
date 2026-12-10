@@ -144,4 +144,7 @@ application whose source never calls it. A file under `packages/<id>.<version>/`
 `packages/<lowercased id>/<version>/`, or under a folder that a `project.assets.json`
 `packageFolders` entry declares is now that package's dependency whatever the restore tables
 say: its rows stay out of `Methods`, `MethodCalls` and `CallGraph`, its purl names the package,
-and a real call into the package still binds and carries the purl.
+and a real call into the package still binds and carries the purl. The rule stops at the scan
+root: a `--path` that is itself a package repository folder, in either layout, analyzes that
+package as the application, so `Methods`, `MethodCalls` and `CallGraph` answer its own content
+instead of coming out empty.

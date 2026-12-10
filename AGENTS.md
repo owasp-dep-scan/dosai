@@ -254,7 +254,9 @@ dotnet test ./Dosai.sln
   reads both restore layouts, `packages/<id>.<version>/` and `packages/<lowercased id>/<version>/`,
   and the folders a `project.assets.json` `packageFolders` entry declares, and `Classify` asks it
   before the built-from-source name match, so a committed package of a tree-built project stays
-  the package's; never exclude a `packages/` folder to get there, a real call into its lib must
+  the package's; a folder that is the scan root or sits above it is the package the caller asked
+  about, so its files are the application's, like a single-file target; never exclude a
+  `packages/` folder to get there, a real call into its lib must
   keep its binding). IL nodes from dependencies carry `Properties["scope"]`, a slice
   whose every node does is `Scope: dependency` with severity capped at low
   (`TransparencyBuilder.DependencySeverity`), and every derived fact that ranks findings

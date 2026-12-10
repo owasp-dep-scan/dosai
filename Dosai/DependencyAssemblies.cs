@@ -17,7 +17,9 @@ namespace Depscan;
 ///         name, or when it sits in a package repository folder (issue #160), which names its
 ///         package and version whatever the restore tables say. An assembly the tree builds from
 ///         source is always the application's, and so is every assembly when the scan targets a
-///         single file: the caller asked about that file.
+///         single file: the caller asked about that file. The package-folder rule stops at the
+///         scan root the same way: a folder that is the root or sits above it is the package the
+///         caller asked about, so its content is the application's, not a dependency's.
 ///     </para>
 ///     <para>
 ///         The IL pass analyzes one file of each set of byte-identical copies (issue #83), and the
@@ -137,7 +139,12 @@ internal sealed class DependencyAssemblies
         // tools included, and the folder decides over the name: the copy restored into
         // packages/<id>.<version>/ is the package's released build even when its simple name is
         // also a project's assembly name, and the project's own build output sits elsewhere.
-        if (_resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
+        // A folder that is the scan root or sits above it is different: the caller pointed the
+        // scan at that package, as a single-file scan points at one file, so its content is the
+        // application the caller asked about and neither the folder nor a restore table of such
+        // a tree names it a dependency.
+        var askedAboutThisPackage = PackageFolderHoldsTheScanRoot(fullPath);
+        if (!askedAboutThisPackage && _resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
         {
             return AssemblyEvidence.Dependency;
         }
@@ -152,8 +159,19 @@ internal sealed class DependencyAssemblies
             return output.IsProjectAssembly(fullPath) ? AssemblyEvidence.Application : AssemblyEvidence.Dependency;
         }
 
-        return _resolver.Value.ResolvePackagedAssembly(fullPath) is not null ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
+        return !askedAboutThisPackage && _resolver.Value.ResolvePackagedAssembly(fullPath) is not null ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
     }
+
+    /// <summary>
+    ///     Whether the package repository folder of <paramref name="fullPath" /> is the scan root or
+    ///     sits above it, so the scan targets that package's own folder and the caller asked about
+    ///     its content.
+    /// </summary>
+    private bool PackageFolderHoldsTheScanRoot(string fullPath) =>
+        _root is not null &&
+        _resolver.Value.ResolvePackageFolder(fullPath) is { } folder &&
+        (string.Equals(folder, _root, SafeFileRead.PathComparison) ||
+            (_root + Path.DirectorySeparatorChar).StartsWith(folder + Path.DirectorySeparatorChar, SafeFileRead.PathComparison));
 
     /// <summary>The build output (a directory holding <c>*.deps.json</c>) at or above <paramref name="directory" /> within the scan root.</summary>
     private BuildOutput? OutputFor(string? directory)

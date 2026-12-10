@@ -210,6 +210,7 @@ public sealed partial class PackageUrlResolver
     // packages' own content (issue #160), even when no restore table names the file.
     private readonly List<string> _restorePackageFolders = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _packageFolderPurlsByPath = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _packageFoldersByPath = new(StringComparer.Ordinal);
     private string _root = string.Empty;
 
     private PackageUrlResolver()
@@ -802,6 +803,17 @@ public sealed partial class PackageUrlResolver
             ? null
             : _packageFolderPurlsByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path) is { } folder ? BuildNuGetPurl(folder.Name, folder.Version) : null, this);
 
+    /// <summary>
+    ///     The package repository folder the file at <paramref name="assemblyPath" /> sits under, the
+    ///     folder whose id and version spell the purl <see cref="ResolvePackageFolderAssembly" />
+    ///     returns; null when the file is under none. Pure in the path and the declared folders,
+    ///     so the per-path memo is a cache of one answer whichever thread computes it.
+    /// </summary>
+    public string? ResolvePackageFolder(string? assemblyPath) =>
+        string.IsNullOrWhiteSpace(assemblyPath)
+            ? null
+            : _packageFoldersByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path)?.Folder, this);
+
     /// <summary>The package folders the tree's restore output declares, as paths inside the scan root. Filled while the restore output is read, read-only afterwards.</summary>
     private void RecordRestorePackageFolders(string filePath, JsonElement root)
     {
@@ -831,19 +843,19 @@ public sealed partial class PackageUrlResolver
     }
 
     /// <summary>
-    ///     The package and version a path's package repository folder names, the restore output's
-    ///     declared folders first and the <c>packages</c> folder of a packages.config repository
-    ///     second. Pure in the path and the declared folders, so the per-path memo is a cache of
-    ///     one answer whichever thread computes it.
+    ///     The package repository folder a path sits under and the package and version it names, the
+    ///     restore output's declared folders first and the <c>packages</c> folder of a packages.config
+    ///     repository second. Pure in the path and the declared folders, so the per-path memo is a
+    ///     cache of one answer whichever thread computes it.
     /// </summary>
-    private (string Name, string Version)? PhysicalPackageFolderOf(string path)
+    private (string Folder, string Name, string Version)? PhysicalPackageFolderOf(string path)
     {
         var full = Path.IsPathFullyQualified(path) ? path : Path.Combine(_root, path);
         foreach (var folder in _restorePackageFolders)
         {
             if (RemainderAfter(full, folder) is { } remainder && PackageFolderIdOf(remainder) is { } declared)
             {
-                return declared;
+                return (Path.Join(folder, PrefixThroughSegments(remainder, declared.Folders)), declared.Name, declared.Version);
             }
         }
 
@@ -853,11 +865,48 @@ public sealed partial class PackageUrlResolver
             if (segments[index].Equals("packages", StringComparison.OrdinalIgnoreCase) &&
                 PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical)
             {
-                return physical;
+                return (PrefixThroughSegments(full, index + 1 + physical.Folders), physical.Name, physical.Version);
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    ///     The part of <paramref name="path" /> that ends at the end of its
+    ///     <paramref name="segmentCount" />-th non-empty segment, trailing separators trimmed, so a
+    ///     package's own folder keeps the separators of the path it was cut out of. Segments split
+    ///     on both separators, as <see cref="PhysicalPackageFolderOf" /> splits.
+    /// </summary>
+    private static string PrefixThroughSegments(string path, int segmentCount)
+    {
+        var offset = 0;
+        var seen = 0;
+        while (offset < path.Length && seen < segmentCount)
+        {
+            while (offset < path.Length && path[offset] is '/' or '\\')
+            {
+                offset++;
+            }
+
+            var start = offset;
+            while (offset < path.Length && path[offset] is not ('/' or '\\'))
+            {
+                offset++;
+            }
+
+            if (offset > start)
+            {
+                seen++;
+            }
+        }
+
+        while (offset > 0 && path[offset - 1] is '/' or '\\')
+        {
+            offset--;
+        }
+
+        return path[..offset];
     }
 
     /// <summary>
@@ -877,12 +926,14 @@ public sealed partial class PackageUrlResolver
     }
 
     /// <summary>
-    ///     The package and version the content directly under a repository folder belongs to:
-    ///     <c>&lt;id&gt;.&lt;version&gt;</c> is the packages.config restore's one-folder layout,
-    ///     split by <see cref="SplitIdVersionFolder" />, and a folder whose whole name is a
-    ///     version is a v3 restore's <c>&lt;lowercased id&gt;/&lt;version&gt;</c> pair.
+    ///     The package and version the content directly under a repository folder belongs to and
+    ///     how many folders spell them: <c>&lt;id&gt;.&lt;version&gt;</c> is the packages.config
+    ///     restore's one-folder layout, split by <see cref="SplitIdVersionFolder" />, and a folder
+    ///     whose whole name is a version is a v3 restore's <c>&lt;lowercased id&gt;/&lt;version&gt;</c>
+    ///     pair. The count says where the package's own folder ends, so a caller can compare that
+    ///     folder against the scan root.
     /// </summary>
-    private static (string Name, string Version)? PackageFolderIdOf(string remainder)
+    private static (string Name, string Version, int Folders)? PackageFolderIdOf(string remainder)
     {
         var segments = remainder.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length < 2)
@@ -892,10 +943,10 @@ public sealed partial class PackageUrlResolver
 
         if (SplitIdVersionFolder(segments[0]) is { } split)
         {
-            return split;
+            return (split.Name, split.Version, 1);
         }
 
-        return segments.Length >= 3 && PackageFolderVersionRegex().IsMatch(segments[1]) ? (segments[0], segments[1]) : null;
+        return segments.Length >= 3 && PackageFolderVersionRegex().IsMatch(segments[1]) ? (segments[0], segments[1], 2) : null;
     }
 
     /// <summary>

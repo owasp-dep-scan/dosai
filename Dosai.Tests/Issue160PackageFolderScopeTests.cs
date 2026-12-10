@@ -290,6 +290,49 @@ public sealed class Issue160PackageFolderScopeTests
         Assert.DoesNotContain(slice.AssemblyInformation ?? [], assembly => assembly.Name == "Shop");
     }
 
+    [Fact]
+    public void Methods_TheDotLayoutFolderItselfAsTheScanRoot_AnswersThatPackage()
+    {
+        // The reporter pointed `methods` at one package of the tree's packages folder and got an
+        // empty answer: every file under that root sits in a package repository folder, so the
+        // rule of issue #160 classified the package the caller asked about as a dependency and
+        // scoped it out of its own scan. The folder that is the scan root is the package the
+        // caller asked about, so its lib and its tools are analyzed as the application.
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(Path.Combine(fixture.Root, "packages", "EntityFramework.6.2.0"));
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.dll" && method.Name == "Greet");
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.PowerShell.dll" && method.Name == "Describe");
+        Assert.Contains(slice.AssemblyInformation ?? [], assembly => ToolAssemblyNames.Contains(assembly.Name, StringComparer.Ordinal));
+        // The PowerShell tool calls the package's lib; the call keeps its rows and its nodes.
+        Assert.Contains(slice.MethodCalls ?? [], row => (row.CalledMethod ?? "").Contains("Greet", StringComparison.Ordinal));
+        Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName is "EntityFramework.dll" or "EntityFramework.PowerShell.dll");
+    }
+
+    [Fact]
+    public void Methods_TheV3LayoutFolderItselfAsTheScanRoot_AnswersThatPackage()
+    {
+        // The global-packages layout (~/.nuget/packages/<lowercased id>/<version>) is matched by
+        // the packages segment of the path alone, no restore output declaring it, and a scan
+        // root there must answer that package's own content too, not come out empty.
+        using var fixture = new TempTree("issue160");
+        var package = Path.Combine(fixture.Root, "packages", "contoso.analyzers", "1.0.0");
+        var lib = Path.Combine(package, "lib", "net8.0");
+        var tools = Path.Combine(package, "tools", "net472");
+        Directory.CreateDirectory(lib);
+        Directory.CreateDirectory(tools);
+        var libAssembly = EmitFixture.Emit(lib, "Contoso.Analyzers", AnalyzerLibSource, Path.Combine(fixture.Root, "Contoso.Analyzers.cs"));
+        EmitFixture.Emit(tools, "Contoso.Analyzers.CodeFixes", AnalyzerToolSource, Path.Combine(fixture.Root, "Contoso.Analyzers.CodeFixes.cs"), libAssembly);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(package);
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "Contoso.Analyzers.dll" && method.Name == "Check");
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "Contoso.Analyzers.CodeFixes.dll");
+        Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName is "Contoso.Analyzers.dll" or "Contoso.Analyzers.CodeFixes.dll");
+    }
+
     private static bool IsUnderPackages(string? path) =>
         path is not null && path.Replace('\\', '/').StartsWith("packages/", StringComparison.Ordinal);
 
