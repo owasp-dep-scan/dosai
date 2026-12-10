@@ -6681,18 +6681,23 @@ public static partial class DataFlowAnalyzer
 
         // The statement whose sequence point the assembly pass anchors the same call at: the
         // sink's enclosing statement, else its arrow clause or initializer, else the node's own
-        // lines. A compound statement's span would also cover the statements embedded in it,
+        // lines. A C# compound statement's span would also cover the statements embedded in it,
         // and the source walk reports a chain at its first sink only, so a sink in a compound
         // statement's header claims the header's part alone (an if/while/do condition, a for
         // header part, a foreach/using/lock/switch expression): a whole-statement claim would
         // swallow a different call site inside an embedded statement, whose flow only the
-        // assembly pass claims. Line directives map the PDB's lines away from these physical
-        // ones, which the part's own mapped span reports.
+        // assembly pass claims. A Visual Basic compound statement needs no such narrowing: its
+        // header (an If, Using or For statement) is a statement of its own above the block, so
+        // the ancestor walk already claims the header line alone, and a call on a continuation
+        // line still claims the whole statement that spans them both. Line directives map the
+        // PDB's lines away from these physical ones, which the part's own mapped span reports.
         private static SinkStatementSpan SinkStatementSpanFor(SyntaxNode syntax)
         {
             var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.StatementSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.EqualsValueSyntax>().FirstOrDefault()
                 ?? syntax;
             span = HeaderHoldingTheSink(span, syntax) ?? span;
             var location = span.GetLocation();

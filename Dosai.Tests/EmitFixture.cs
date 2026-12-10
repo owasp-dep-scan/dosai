@@ -26,6 +26,28 @@ internal static class EmitFixture
     public static string EmitApplication(string dllPath, string assemblyName, params (string Document, string Text)[] trees) =>
         Compile(dllPath, assemblyName, trees, [], new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
 
+    /// <summary>
+    ///     Compiles Visual Basic source trees into the build of an application at
+    ///     <paramref name="dllPath" />, with its portable PDB beside it, and returns that path: the
+    ///     Visual Basic twin of <see cref="EmitApplication" />.
+    /// </summary>
+    public static string EmitApplicationVisualBasic(string dllPath, string assemblyName, params (string Document, string Text)[] trees)
+    {
+        var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference).ToList();
+        var compilation = Microsoft.CodeAnalysis.VisualBasic.VisualBasicCompilation.Create(assemblyName,
+            trees.Select(tree => Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree.ParseText(SourceText.From(tree.Text, Encoding.UTF8), path: tree.Document)),
+            references,
+            new Microsoft.CodeAnalysis.VisualBasic.VisualBasicCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
+        using (var dll = File.Create(dllPath))
+        using (var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb")))
+        {
+            var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+            Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+        }
+
+        return dllPath;
+    }
+
     private static string Compile(string dllPath, string assemblyName, (string Document, string Text)[] trees, string[] referencePaths, CSharpCompilationOptions options)
     {
         var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference)

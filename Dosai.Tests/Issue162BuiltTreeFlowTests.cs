@@ -113,6 +113,26 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
+    // The Visual Basic twin of the split statement: the sink call starts on the statement's
+    // continuation line, so the source pass anchors the sink there and the assembly pass at the
+    // Dim line, and only a claim of the whole statement spans them both.
+    private const string ContinuationLineVisualBasicSource = """
+        Imports System.Diagnostics
+
+        Public Module Program
+
+            Public Sub Main(ByVal args As String())
+                Run(args(0))
+            End Sub
+
+            Public Sub Run(ByVal input As String)
+                Dim started As Process =
+                    Process.Start(input)
+            End Sub
+
+        End Module
+        """;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Converters = { new JsonStringEnumConverter() }
@@ -268,6 +288,27 @@ public sealed class Issue162BuiltTreeFlowTests
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
                 .Order()
                 .ToList());
+    }
+
+    // The Visual Basic twin, on a build emitted in process: the continuation line's sink is the
+    // chain's first and only reported site, once, by the source pass.
+    [Fact]
+    public void DataFlows_EmittedBuild_VisualBasicContinuationLineFlow_IsReportedOnce()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.vb"), ContinuationLineVisualBasicSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.vbproj"), ProjectSource);
+        EmitFixture.EmitApplicationVisualBasic(Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), "App",
+            (Path.Combine(fixture.Root, "Program.vb"), ContinuationLineVisualBasicSource));
+
+        var flows = AnalyzeFlows(fixture.Root);
+        AssertEachFlowReportedOnce(flows);
+        // The sink sits on the continuation line (line 11) and the statement starts on the line
+        // above, so only a claim of the whole statement drops the assembly pass's duplicate.
+        var flow = Assert.Single(flows, flow => flow.Key == "Program.vb|input|Start|input|command|0");
+        Assert.Equal(11, flow.Sink.LineNumber);
+        Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
     }
 
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
