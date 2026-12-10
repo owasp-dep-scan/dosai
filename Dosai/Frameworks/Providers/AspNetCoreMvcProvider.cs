@@ -126,7 +126,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 {
                     // Claim the type so later providers (legacy-web) do not double-report it.
                     ctx.HandledTypeIds.Add($"{tree.FilePath}:{typeBlock.ClassStatement.Identifier.Text}");
-                    AddCandidate(candidates, scope, DeclaredTypeOf(model, typeBlock)?.OriginalDefinition, tree.FilePath,
+                    AddCandidate(candidates, scope, ClassBlockTypeOf(model, typeBlock)?.OriginalDefinition, tree.FilePath,
                         typeBlock.ClassStatement.GetLocation().GetLineSpan().StartLinePosition.Line + 1, rawUrls, confidence);
                 }
             }
@@ -545,8 +545,10 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     ///     The type a Visual Basic class block declares, read through the Visual Basic overloads
     ///     of <c>GetDeclaredSymbol</c>; null when the model binds none. The C# reads go through
     ///     the C# overloads of the same call, which the provider's usings bring into scope.
+    ///     Named for the block it reads, unlike <c>Dosai.DeclaringTypeOf</c>, which reads a
+    ///     declaring type out of a method id.
     /// </summary>
-    private static INamedTypeSymbol? DeclaredTypeOf(SemanticModel model, Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax typeBlock) =>
+    private static INamedTypeSymbol? ClassBlockTypeOf(SemanticModel model, Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax typeBlock) =>
         Microsoft.CodeAnalysis.VisualBasic.VisualBasicExtensions.GetDeclaredSymbol(model, typeBlock);
 
     /// <summary>
@@ -565,7 +567,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             return false;
         }
 
-        var symbol = DeclaredTypeOf(model, typeBlock);
+        var symbol = ClassBlockTypeOf(model, typeBlock);
         if (symbol is not null && ProviderHelpers.DerivesFromAny(symbol, "ApiController"))
         {
             // Web API 2 (System.Web.Http.ApiController): owned by the legacy-web provider.
@@ -764,7 +766,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                       .Select(attribute => attribute.FirstPositional).OfType<string>().FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
         var controllerName = RouteTemplateResolver.ControllerName(typeName);
-        var namespaceName = symbol.ContainingNamespace?.ToDisplayString();
+        // The global namespace renders alike for both languages (C# spells it
+        // `<global namespace>` and Visual Basic `Global`), so a controller's service and
+        // operation ids do not depend on its language.
+        var containingNamespace = symbol.ContainingNamespace;
+        var namespaceName = containingNamespace is { IsGlobalNamespace: true } ? "<global namespace>" : containingNamespace?.ToDisplayString();
         var serviceId = FrameworkIds.Service("aspnetcore-mvc", namespaceName, controllerName);
         var service = new ServiceComponent
         {

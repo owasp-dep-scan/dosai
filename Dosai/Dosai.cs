@@ -992,11 +992,13 @@ public static partial class Dosai
             DebugLog.Count("framework services", frameworkResult.Services.Count);
             DebugLog.Count("framework ai components", frameworkResult.AiComponents.Count);
             DebugLog.Count("framework entry points", frameworkResult.EntryPoints.Count);
-            // ApiEndpointAnalyzer now only covers what no provider owns: every C# endpoint, and
-            // since #170 every Visual Basic endpoint a provider emits. The analyzer's rows a
-            // provider covered are dropped, so entry points are not built twice for the same
-            // endpoint (a second, MethodId-less copy of the provider endpoint). Entry points are
-            // therefore built from the analyzer's remaining endpoints ALONE.
+            // ApiEndpointAnalyzer covers what no provider owns, the way the data-flow pass
+            // words it: providers own every C# endpoint and, since #170, the Visual Basic MVC
+            // controllers, and the analyzer keeps the rest (it reads Visual Basic files alone).
+            // The analyzer's rows a provider covered are dropped, so entry points are not built
+            // twice for the same endpoint (a second, MethodId-less copy of the provider
+            // endpoint). Entry points are therefore built from the analyzer's remaining
+            // endpoints ALONE.
             legacyEndpoints = DebugLog.Measure("methods.legacy-api-endpoints", () => ApiEndpointAnalyzer.WithoutFrameworkCoverage(ApiEndpointAnalyzer.GetApiEndpoints(path), frameworkResult.ApiEndpoints));
             DebugLog.Count("legacy analyzer api endpoints (VB remainder)", legacyEndpoints.Count);
             apiEndpoints = frameworkResult.ApiEndpoints.Concat(legacyEndpoints).ToList();

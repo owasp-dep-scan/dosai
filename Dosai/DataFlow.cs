@@ -2475,9 +2475,14 @@ public static partial class DataFlowAnalyzer
         // time, or its slices and nodes would be reported twice.
         private ILocalFunctionOperation? _rootLocalFunction;
 
-        // Whether any source pattern judges the receiver's name: the cheap gate that keeps
-        // MatchSourceExpression from rendering an expression's text when none can match.
-        private readonly bool _receiverNameSources = patterns.Sources.Any(pattern => pattern.ReceiverNameOnly);
+        // Precomputed once, against per-invocation Where enumerations (the data-flow
+        // performance note routes repeated lookups through subsets): the sinks a bound call's
+        // text may be judged by, the sources a resolved symbol may be judged by, and the
+        // receiver-name fallbacks the receiver rule gates (issue #165). The graph walk holds
+        // the same subsets in its DataFlowPatternIndex.
+        private readonly DataFlowPattern[] _boundOnlySinks = patterns.Sinks.Where(pattern => !pattern.UnboundOnly).ToArray();
+        private readonly DataFlowPattern[] _sourceSymbols = patterns.Sources.Where(pattern => !pattern.ReceiverNameOnly).ToArray();
+        private readonly DataFlowPattern[] _sourceReceiverNames = patterns.Sources.Where(pattern => pattern.ReceiverNameOnly).ToArray();
 
         public void VisitRoot(IOperation operation)
         {
@@ -3104,18 +3109,21 @@ public static partial class DataFlowAnalyzer
             // binds nothing, it is held back until the resolved symbol and the type have had
             // their say, and a binding of its category supersedes it.
             List<DataFlowPattern>? nameFallbacks = null;
-            if (_receiverNameSources && ReceiverIsFieldOrUnbound(value))
+            if (_sourceReceiverNames.Length > 0 && ReceiverIsFieldOrUnbound(value))
             {
                 var expressionText = value.Syntax.ToString();
-                foreach (var pattern in patterns.Sources.Where(pattern => pattern.ReceiverNameOnly && PatternMatches(expressionText, pattern)))
+                foreach (var pattern in _sourceReceiverNames)
                 {
-                    (nameFallbacks ??= []).Add(pattern);
+                    if (PatternMatches(expressionText, pattern))
+                    {
+                        (nameFallbacks ??= []).Add(pattern);
+                    }
                 }
             }
 
             if (GetReferencedSymbol(value) is { } symbol)
             {
-                foreach (var pattern in MatchSymbol(symbol, value.Syntax, patterns.Sources.Where(pattern => !pattern.ReceiverNameOnly)))
+                foreach (var pattern in MatchSymbol(symbol, value.Syntax, _sourceSymbols))
                 {
                     nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
@@ -3243,9 +3251,9 @@ public static partial class DataFlowAnalyzer
 
             // The text fallback of an unbound-only pattern judges only a call that binds nothing,
             // where no declaring type exists to resolve it on (issue #163).
-            var sinkCode = BindsNothing(targetMethod)
+            IEnumerable<DataFlowPattern> sinkCode = BindsNothing(targetMethod)
                 ? patterns.Sinks
-                : patterns.Sinks.Where(pattern => !pattern.UnboundOnly);
+                : _boundOnlySinks;
             var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
             if (sinkPatterns.Count == 0)
             {
@@ -5589,7 +5597,7 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>The code-like sinks a call may be judged by, its unresolved-only ones included only when it binds nothing.</summary>
         private IEnumerable<DataFlowPattern> SinkCodeFor(IOperation? operation) =>
-            BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLike.Where(pattern => !pattern.UnboundOnly);
+            BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLikeBoundOnly;
 
         /// <summary>
         ///     The sources a read's resolved symbol may be judged by. The receiver-name fallback is
@@ -5597,7 +5605,7 @@ public static partial class DataFlowAnalyzer
         ///     a binding-based match of the same category supersedes it there.
         /// </summary>
         private IEnumerable<DataFlowPattern> SourceSymbolsFor() =>
-            _patternIndex.Sources.Where(pattern => !pattern.ReceiverNameOnly);
+            _patternIndex.SourceSymbols;
 
         private void ProcessCodeSink(IOperation operation, IEnumerable<IArgumentOperation> arguments)
         {
@@ -6292,7 +6300,10 @@ public static partial class DataFlowAnalyzer
             SourceAttributes = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Attribute).ToArray();
             SourceTypes = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Type).ToArray();
             SourceCode = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Code).ToArray();
+            SourceSymbols = Sources.Where(pattern => !pattern.ReceiverNameOnly).ToArray();
+            SourceReceiverNames = Sources.Where(pattern => pattern.ReceiverNameOnly).ToArray();
             SinkCodeLike = Sinks.Where(IsCodeLike).ToArray();
+            SinkCodeLikeBoundOnly = Sinks.Where(pattern => IsCodeLike(pattern) && !pattern.UnboundOnly).ToArray();
             SanitizerCodeLike = Sanitizers.Where(IsCodeLike).ToArray();
             HardeningSanitizersByCategory = Sanitizers
                 .Where(pattern => pattern.Category is not null && pattern.Category.EndsWith("-hardening", StringComparison.Ordinal))
@@ -6308,7 +6319,10 @@ public static partial class DataFlowAnalyzer
         public IReadOnlyList<DataFlowPattern> SourceAttributes { get; }
         public IReadOnlyList<DataFlowPattern> SourceTypes { get; }
         public IReadOnlyList<DataFlowPattern> SourceCode { get; }
+        public IReadOnlyList<DataFlowPattern> SourceSymbols { get; }
+        public IReadOnlyList<DataFlowPattern> SourceReceiverNames { get; }
         public IReadOnlyList<DataFlowPattern> SinkCodeLike { get; }
+        public IReadOnlyList<DataFlowPattern> SinkCodeLikeBoundOnly { get; }
         public IReadOnlyList<DataFlowPattern> SanitizerCodeLike { get; }
         public IReadOnlyDictionary<string, List<DataFlowPattern>> HardeningSanitizersByCategory { get; }
 
