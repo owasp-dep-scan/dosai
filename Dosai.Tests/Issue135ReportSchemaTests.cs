@@ -20,7 +20,7 @@ public sealed class Issue135ReportSchemaTests
     private static readonly string[] Reports = ["methods", "dataflows"];
 
     private static string CheckedInSchemaPath(string report) =>
-        Path.Combine(AppContext.BaseDirectory, $"dosai-{report}-5.1.0.schema.json");
+        Path.Combine(AppContext.BaseDirectory, $"dosai-{report}-5.2.0.schema.json");
 
     [Fact]
     public void CheckedInSchemas_MatchWhatTheGeneratorProduces()
@@ -40,7 +40,7 @@ public sealed class Issue135ReportSchemaTests
 
         Assert.True(mismatches.Count == 0,
             "The checked-in schemas are out of date with the result types. Regenerate them with: " +
-            string.Join(" ", mismatches.Select(report => $"dotnet run --project ./Dosai/Dosai.csproj -- schema --report {report} --o schema/dosai-{report}-5.1.0.schema.json")));
+            string.Join(" ", mismatches.Select(report => $"dotnet run --project ./Dosai/Dosai.csproj -- schema --report {report} --o schema/dosai-{report}-5.2.0.schema.json")));
     }
 
     public static TheoryData<string> Fixtures()

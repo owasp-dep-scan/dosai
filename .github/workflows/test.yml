@@ -455,8 +455,8 @@ jobs:
           Dosai/dosai-linux-arm64-full/Dosai-linux-arm64-full
           Dosai/dosai-linux-musl-x64-full/Dosai-linux-musl-x64-full
           Dosai/dosai-linux-musl-arm64-full/Dosai-linux-musl-arm64-full
-          schema/dosai-methods-5.1.0.schema.json
-          schema/dosai-dataflows-5.1.0.schema.json
+          schema/dosai-methods-5.2.0.schema.json
+          schema/dosai-dataflows-5.2.0.schema.json
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

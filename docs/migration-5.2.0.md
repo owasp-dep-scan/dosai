@@ -1,0 +1,100 @@
+# Migration to schema 5.2.0
+
+Schema 5.2.0 ships with Dosai 5.2.0, the December 2026 batch of report fixes. It builds on
+[migration-5.1.0.md](migration-5.1.0.md); a consumer moving from 5.0.0 reads both guides. No
+property is added, renamed or removed. The changes are in the values of existing rows, and one
+of them, the method ids of by-ref and generic overloads, reaches every id that names a method.
+
+## Method ids of by-ref and generic overloads (issue #164, behavioral, breaking for those ids)
+
+The method id took its name from Roslyn's `MetadataName`, which carries no generic arity for
+methods, and rendered every parameter as its type alone, so `ref`, `out` and `in` never reached
+the id. Two overloads that differed only by the passing convention or by the number of type
+parameters shared one id, and the call graph held one node for both.
+
+An id now carries the metadata arity marker on a generic method's name (`Run`1`) and spells the
+passing convention of a `ref`, `out`, `in` or `ref readonly` parameter as the by-ref suffix the
+IL signature decoder writes (`int&`). Every id-bearing output renders through
+`FormatMethodSignature`, so `Methods[].SourceSignature`, the call-graph node ids, the
+data-flow caller, callee and sink ids and the framework providers' `MethodIds` move together
+and stay one id per member.
+
+A consumer that matched the old id of such a method no longer finds it. The calls and sinks of
+an overload nobody calls are no longer attributed to its sibling, the uncalled overload is
+listed in `DeadCode`, and an exploit chain no longer runs from an entry point to a sink in a
+method no entry point reaches. `docs/compiler-engineering.md` describes the id format.
+
+## Visual Basic MVC controllers read the model ASP.NET routes by (issues #170 and #161, behavioral)
+
+A source scan of a Visual Basic ASP.NET Core web project reported MVC endpoints without the
+controller's class-level `[Route]` prefix and named an action inherited from a base controller
+after the base class. The MVC provider now runs for Visual Basic compilations as it does for
+C#: a class `[Route]` prefixes its actions' templates, an inherited action names the deriving
+controller with the base as `DeclaringType`, and the per-project route scoping of issue #173
+holds for Visual Basic controllers as well. Reports of C# trees are unchanged.
+
+The syntax-only rows are kept only where no provider endpoint names the same method in the
+same file and type, so a verb-attributed method of a type that is no controller keeps its row.
+
+On a tree with no project file, where the compilation binds no ASP.NET reference, the named
+arguments of a Visual Basic attribute are read from the attribute's own syntax. The name is
+matched case-insensitively over `Route`, `Name`, `Order`, `Roles`, `Policy` and
+`AuthenticationSchemes`, and a `Nothing` literal fills nothing, the way ASP.NET reads null.
+`<AcceptVerbs("GET", "POST", Route:="accept")>` therefore maps both verbs under the class
+route with the template appended, the list ASP.NET Core builds for the same controller.
+
+## One flow per built tree (issue #162, fix)
+
+On a built tree, `dataflows` reported one flow twice whenever the source pass and the assembly
+pass anchored one of its nodes on different lines, because the key that pairs the two passes
+held the source and sink line numbers. The key now holds the files, the sink name, the
+categories and the argument index, and each claimed key carries the claimed sink's statement
+span. Reports of built trees carry fewer duplicate `Slices`; a tree that is only parsed is
+unchanged.
+
+## File copy sinks match the real copy surface (issue #163, behavioral)
+
+The default pattern pack matched the bare `CopyTo` name against every method and the `CopyTo(`
+text against every call, so `string.CopyTo`, `Array.CopyTo`, `ReadOnlySpan<char>.CopyTo` and a
+`CopyTo` on the application's own type came out as `cli->file` flows although the application
+writes no file, and `IFormFile.CopyToAsync` matched neither pattern.
+
+The file sinks now name `System.IO.Stream.CopyTo`, `System.IO.Stream.CopyToAsync`,
+`System.IO.FileInfo.CopyTo` and the upload copies of
+`Microsoft.AspNetCore.Http.IFormFile`; the sink's tainted parameters are the receiver and the
+destination argument. The bare `CopyTo` name and the `CopyTo(` text stay sinks for calls that
+bind nothing only, through the new `UnboundOnly` flag of a sink pattern. Reports lose the
+slices of in-memory copies, gain the `http->file` slice of an upload copy, and a package whose
+application flows all ended at an in-memory copy drops to `Low` reachability confidence.
+
+## A slice carries the lower of its endpoints' confidence (issue #167, fix)
+
+`Slices[].Confidence` is the lower of the source pattern's and the sink pattern's confidence,
+and the one-rank severity demotion of a `Low` confidence applies when either endpoint matched
+it. A flow that starts at the built-in WebForms control-name source, or at a `Low` confidence
+source of a custom pattern file, no longer keeps severity `high`. Method summaries and member
+facts carry the lowest confidence of the source patterns behind their categories, so a source
+propagated across methods keeps it.
+
+## Windows Forms and WPF control values are sources by their type (issue #165, behavioral)
+
+The built-in `webforms` sources judged a control read by the conventional name of its receiver
+alone, so a text box was a source when its field was called `txtViewer` and not when the field
+was called `_viewer`, and a `Dictionary` loop variable named `input` read through `.Value`
+became a source for a program that reads nothing from outside.
+
+Three namespace patterns now judge a bound control read on its declaring type, for
+`System.Web.UI`, `System.Windows.Forms` and `System.Windows.Controls`, at `Medium`
+confidence. The conventional-name pattern stays as the fallback for a read whose receiver is a
+field or resolves to nothing, through the new `ReceiverNameOnly` flag of a source pattern, at
+`Low` confidence. `docs/pattern-packs.md` lists the pattern set as it now is.
+
+## Assemblies in a package repository folder are the package's own (issue #160, fix)
+
+`methods` read the package's own tool assemblies under an in-tree `packages/` folder as the
+application's code, and reported the package reachable with `High` confidence for an
+application whose source never calls it. A file under `packages/<id>.<version>/`, under
+`packages/<lowercased id>/<version>/`, or under a folder that a `project.assets.json`
+`packageFolders` entry declares is now that package's dependency whatever the restore tables
+say: its rows stay out of `Methods`, `MethodCalls` and `CallGraph`, its purl names the package,
+and a real call into the package still binds and carries the purl.

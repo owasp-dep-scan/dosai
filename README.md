@@ -205,7 +205,9 @@ Building Dosai itself still requires the .NET 11 SDK (11.0.x); a .NET 10 SDK can
 current target frameworks. Analyzed source may target anything from `netstandard1.x` and
 `net4x` through `net11.0` - older targets are parsed and analyzed with the same fidelity; see
 [Migration to schema 5.1.0](./docs/migration-5.1.0.md) for the output changes that shipped with
-this behavior.
+this behavior. [Migration to schema 5.2.0](./docs/migration-5.2.0.md) lists the output changes
+of 5.2.0: the ids of by-ref and generic overloads, Visual Basic MVC routes, file copy sinks,
+control sources and package folders.
 
 ### Querying JSON
 

@@ -659,6 +659,7 @@ The `docs` directory doubles as a Docsify site (see `docs/index.html`, `docs/_si
 - Migration to schema 4.1.0 (additive; supersedes the unreleased 4.0.1): `docs/migration-4.1.0.md`
 - Migration to schema 5.0.0 (.NET 11 / C# 15; additive output changes): `docs/migration-5.0.md`
 - Migration to schema 5.1.0 (structured attribute arguments, TFM-aware analysis): `docs/migration-5.1.0.md`
+- Migration to schema 5.2.0 (overload ids, VB endpoints, copy sinks, control sources, package folders): `docs/migration-5.2.0.md`
 - Data-flow custom patterns: `docs/dataflow-patterns.md`
 - Built-in data-flow pattern packs: `docs/pattern-packs.md`
 - PURL/supply-chain details: `docs/supply-chain-purl.md`

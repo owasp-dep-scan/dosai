@@ -747,13 +747,13 @@ This sequence validates compilation, method inventory, graph export integrity, d
 ## Report schemas (issue #135)
 
 The `methods` and `dataflows` reports have JSON Schema files checked in under `schema/`:
-`dosai-methods-5.1.0.schema.json` and `dosai-dataflows-5.1.0.schema.json` (draft 2020-12),
+`dosai-methods-5.2.0.schema.json` and `dosai-dataflows-5.2.0.schema.json` (draft 2020-12),
 also attached to every GitHub release. A consumer such as dep-scan can validate a report
 before reading it and test its adapter against the schema instead of recorded samples:
 
 ```python
 import jsonschema
-schema = jsonschema.validators.validator_for(json.load(open("dosai-methods-5.1.0.schema.json")))
+schema = jsonschema.validators.validator_for(json.load(open("dosai-methods-5.2.0.schema.json")))
 schema.validate(json.load(open("methods.json")))
 ```
 
@@ -765,8 +765,8 @@ files after changing a report type with the maintainer `schema` command, and the
 fails until the checked-in copy matches:
 
 ```shell
-dotnet run --project ./Dosai -- schema --report methods --o schema/dosai-methods-5.1.0.schema.json
-dotnet run --project ./Dosai -- schema --report dataflows --o schema/dosai-dataflows-5.1.0.schema.json
+dotnet run --project ./Dosai -- schema --report methods --o schema/dosai-methods-5.2.0.schema.json
+dotnet run --project ./Dosai -- schema --report dataflows --o schema/dosai-dataflows-5.2.0.schema.json
 ```
 
 The schemas describe the reports; the reports do not reference them (no `$schema` property is
