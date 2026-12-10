@@ -79,11 +79,11 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
-    // The compound-statement shapes of the review: an if condition and a using header hold a
-    // chain's first sink while an embedded statement holds its second. The source walk reports
-    // each chain at its first sink, so the claim must cover the header part alone: a claim of
-    // the whole statement swallowed the embedded statement's call site, and the flow only the
-    // assembly pass finds disappeared (one slice where each site owes one).
+    // Compound statements whose headers hold a chain's first sink while an embedded statement
+    // holds its second (an if condition, a using header). The source walk reports each chain
+    // at its first sink, so the claim must cover the header part alone: a claim of the whole
+    // statement would swallow the embedded statement's call site, and the flow only the
+    // assembly pass finds would disappear (one slice where each site owes one).
     private const string CompoundStatementSource = """
         namespace FlowApp;
 
@@ -113,13 +113,12 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
-    // The keyword-plus-line-break shapes of the second review: the header expression starts
-    // below its keyword, so the assembly pass anchors the call on the keyword's line while the
-    // source pass anchors it on the call's own line, and a claim of the header part alone let
-    // the duplicate through. One method per shape, each reporting its flow once; the do shape
-    // holds the third review's line-broken `while (`, and the if shape also calls from its
-    // embedded statement, whose flow only the assembly pass claims and the keyword-line claim
-    // must not swallow.
+    // Compound statements whose header expression starts below the keyword (after `if (`,
+    // `else if (`, `while (`, `lock (`, `switch (`, and a do statement's `while (`): the
+    // assembly pass anchors the call on the keyword's line while the source pass anchors it
+    // on the call's own line, so the claim must span both. One method per shape, each
+    // reporting its flow once, and the if shape also calls from its embedded statement, whose
+    // flow only the assembly pass claims and the keyword-line claim must not swallow.
     private const string KeywordLineBreakSource = """
         namespace FlowApp;
 
@@ -342,10 +341,10 @@ public sealed class Issue162BuiltTreeFlowTests
         Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
     }
 
-    // The compound-statement shapes of the review, on a build emitted in process: each shape's
-    // embedded statement keeps the flow only the assembly pass claims (lines 15 and 23, whose
-    // sink a whole-statement span used to swallow), beside the source pass's slice at the
-    // header's sink, the chain's first (lines 13 and 21).
+    // The compound-statement fixture on a build emitted in process: each shape's embedded
+    // statement keeps the flow only the assembly pass claims (lines 15 and 23, whose sink a
+    // whole-statement span would swallow), beside the source pass's slice at the header's
+    // sink, the chain's first (lines 13 and 21).
     [Fact]
     public void DataFlows_EmittedBuild_CompoundStatementHeadersClaimTheirPartAlone()
     {

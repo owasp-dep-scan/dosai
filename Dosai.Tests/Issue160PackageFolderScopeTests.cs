@@ -336,10 +336,10 @@ public sealed class Issue160PackageFolderScopeTests
     [Fact]
     public void Methods_TheRepositoryFolderItselfAsTheScanRoot_AnswersItsPackages()
     {
-        // The review's second shape: a scan root at the repository folder, above every
-        // package's own folder. Nothing under it is application code, so the packages are what
-        // the caller asked about, the rule scopes nothing out, and the name heuristic decides
-        // again with its diagnostic, as it did before issue #160's rule existed.
+        // A scan root at the repository folder, above every package's own folder: nothing
+        // under it is application code, so the packages are what the caller asked about, the
+        // rule scopes nothing out, and the name heuristic decides again with its diagnostic,
+        // as it did before issue #160's rule existed.
         using var fixture = new TempTree("issue160");
         WriteTree(fixture.Root, AppSource);
 
@@ -355,9 +355,9 @@ public sealed class Issue160PackageFolderScopeTests
     [Fact]
     public void Methods_TheV3LayoutIdFolderOfAllVersionsAsTheScanRoot_AnswersThem()
     {
-        // The review's third shape: a scan root at one package's id folder, above its version
-        // folders. Both versions are the caller's subject, and neither is scoped out as a
-        // dependency of an application that does not exist under the root.
+        // A scan root at one package's id folder, above its version folders: both versions are
+        // the caller's subject, and neither is scoped out as a dependency of an application
+        // that does not exist under the root.
         using var fixture = new TempTree("issue160");
         var id = Path.Combine(fixture.Root, "packages", "contoso.analyzers");
         // Each version carries its own assembly version, as a real package's builds do: the
