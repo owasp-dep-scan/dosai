@@ -1,0 +1,20 @@
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_2d07d04e6583a1::t_cd7583035ed692 1226-1227,1230-1233
+  s_2d07d04e6583a1::t_0ee5f789f2b5f0 1289-1302,1305
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96a405de1966aa305d5712bea54330366b456a25",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
