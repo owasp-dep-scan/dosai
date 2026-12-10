@@ -1,0 +1,52 @@
+Dosai/ReportSchema.cs
+  s_39463abc975d4f::t_9abb67756e2f5f 47
+Dosai/Transparency.cs
+  s_39463abc975d4f::t_1a0b6fdf9c0687 8
+docs/_sidebar.md
+  s_39463abc975d4f::t_e023e710ca3eb3 22
+docs/agent-workflows.md
+  s_39463abc975d4f::t_a15b5d3aea9416 195
+docs/THREAT_MODEL.md
+  s_39463abc975d4f::t_686f12078791cd 88
+docs/README.md
+  s_39463abc975d4f::t_4e47ce5b490e76 63
+Dosai/Dosai.csproj
+  s_39463abc975d4f::t_94b18b2d342175 21
+Dosai.Tests/Goldens/graph-exports/crypto-cyclonedx.json
+  s_39463abc975d4f::t_6017fd15e6e603 13
+Dosai.Tests/Issue135ReportSchemaTests.cs
+  s_39463abc975d4f::t_c504a9f7192a8e 23,43
+docs/migration-5.2.0.md
+  s_39463abc975d4f::t_9e6164ad8dda57 1-100
+AGENTS.md
+  s_39463abc975d4f::t_bdf7eda38f43e2 662
+Dosai.Tests/DosaiTests.cs
+  s_39463abc975d4f::t_b68755b56002b5 4672
+README.md
+  s_39463abc975d4f::t_db9f77d0d91487 208-210
+docs/commands.md
+  s_39463abc975d4f::t_06b53ad306fe55 750,769
+  s_39463abc975d4f::t_9f0d139a230404 756,768
+.github/workflows/test.yml
+  s_39463abc975d4f::t_ff3ec7101eadf0 458-459
+schema/dosai-dataflows-5.2.0.schema.json
+  s_39463abc975d4f::t_749db7f1545e5f 3
+schema/dosai-methods-5.2.0.schema.json
+  s_39463abc975d4f::t_99661ade42ca1c 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "523b9f6e4a884a350b2ecc9e4b6cb51313f04fb6",
+  "prompts": {},
+  "sessions": {
+    "s_39463abc975d4f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_2fc6217d-9abf-4d7b-9410-405ea4aae101",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
