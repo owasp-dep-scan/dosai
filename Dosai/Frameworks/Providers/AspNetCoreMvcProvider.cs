@@ -1223,17 +1223,15 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     private List<ParameterBinding> ParametersOf(FrameworkContext ctx, IMethodSymbol method)
     {
         var bindings = new List<ParameterBinding>();
-        var reference = method.DeclaringSyntaxReferences.FirstOrDefault();
-        var parameters = reference?.GetSyntax() is MethodDeclarationSyntax declaration ? (SeparatedSyntaxList<ParameterSyntax>?)declaration.ParameterList.Parameters : null;
+        var header = DeclaredHeaderOf(method.DeclaringSyntaxReferences.FirstOrDefault());
+        var parameters = header is MethodDeclarationSyntax declaration ? (SeparatedSyntaxList<ParameterSyntax>?)declaration.ParameterList.Parameters : null;
         var model = parameters is not null && parameters.Value.Any() ? ctx.GetSemanticModel(parameters.Value.First().SyntaxTree) : null;
         var parameterList = parameters ?? default;
-        // A Visual Basic method declares its parameters on the Sub/Function header of its
-        // block; the read mirrors the C# one, the attributes on each parameter included
-        // (issue #170).
-        var vbParameters = reference?.GetSyntax() switch
+        // A Visual Basic method declares its parameters on the Sub/Function statement of its
+        // block, its header; the read mirrors the C# one, the attributes on each parameter
+        // included (issue #170).
+        var vbParameters = header switch
         {
-            Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax vbBlock =>
-                (Microsoft.CodeAnalysis.SeparatedSyntaxList<Microsoft.CodeAnalysis.VisualBasic.Syntax.ParameterSyntax>?)vbBlock.SubOrFunctionStatement.ParameterList.Parameters,
             Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodStatementSyntax vbStatement =>
                 (Microsoft.CodeAnalysis.SeparatedSyntaxList<Microsoft.CodeAnalysis.VisualBasic.Syntax.ParameterSyntax>?)vbStatement.ParameterList.Parameters,
             _ => null
@@ -1288,19 +1286,23 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         return null;
     }
 
+    /// <summary>
+    ///     The syntax node a method's declaration is read from: the C# method declaration, or
+    ///     for Visual Basic the Sub/Function statement that opens its block and carries its
+    ///     parameters and its location (issue #170). Null for a method the tree declares in
+    ///     neither language.
+    /// </summary>
+    private static SyntaxNode? DeclaredHeaderOf(SyntaxReference? reference) => reference?.GetSyntax() switch
+    {
+        MethodDeclarationSyntax declaration => declaration,
+        Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax vbBlock => vbBlock.SubOrFunctionStatement,
+        Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodStatementSyntax vbStatement => vbStatement,
+        _ => null
+    };
+
     private (string FilePath, int Line, int Column) LocationOf(FrameworkContext ctx, IMethodSymbol method)
     {
-        var reference = method.DeclaringSyntaxReferences.FirstOrDefault();
-        // A Visual Basic method's declared node is its block; the Sub/Function header carries
-        // the location (issue #170).
-        var node = reference?.GetSyntax() switch
-        {
-            MethodDeclarationSyntax declaration => (SyntaxNode?)declaration,
-            Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax vbBlock => vbBlock.SubOrFunctionStatement,
-            Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodStatementSyntax vbStatement => vbStatement,
-            _ => null
-        };
-        if (node is null)
+        if (DeclaredHeaderOf(method.DeclaringSyntaxReferences.FirstOrDefault()) is not { } node)
         {
             return (string.Empty, 0, 0);
         }
