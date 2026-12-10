@@ -1,0 +1,32 @@
+Dosai/Dosai.cs
+  s_e7fbd9150a5023::t_6e828b3a618b84 702
+  s_e7fbd9150a5023::t_f4a3e0da443b54 1049-1053,1059-1064
+Dosai/Transparency.cs
+  s_e7fbd9150a5023::t_70d404a50215a4 281
+  s_e7fbd9150a5023::t_e406f5751866ef 319-324,326,332,338-341,343-346,348-349
+AGENTS.md
+  s_e7fbd9150a5023::t_540043d9a100bd 540-549
+docs/commands.md
+  s_e7fbd9150a5023::t_e5af6c0d60094e 152
+Dosai.Tests/Issue166CliEntryPointTests.cs
+  s_e7fbd9150a5023::t_517c2a10e0dcf5 75-78
+  s_e7fbd9150a5023::t_1168dd30d0a327 139-228
+Dosai.Tests/Issue155IlInventoryPathTests.cs
+  s_e7fbd9150a5023::t_1e242b17546430 79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e47de0feaf1bfe993a1e2d5da28062603d02500c",
+  "prompts": {},
+  "sessions": {
+    "s_e7fbd9150a5023": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_5_2",
+        "model": "GLM-5.3-Flash"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
