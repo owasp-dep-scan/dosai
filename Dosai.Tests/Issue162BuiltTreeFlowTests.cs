@@ -116,7 +116,10 @@ public sealed class Issue162BuiltTreeFlowTests
     // The keyword-plus-line-break shapes of the second review: the header expression starts
     // below its keyword, so the assembly pass anchors the call on the keyword's line while the
     // source pass anchors it on the call's own line, and a claim of the header part alone let
-    // the duplicate through. One method per shape, each reporting its flow once.
+    // the duplicate through. One method per shape, each reporting its flow once; the do shape
+    // holds the third review's line-broken `while (`, and the if shape also calls from its
+    // embedded statement, whose flow only the assembly pass claims and the keyword-line claim
+    // must not swallow.
     private const string KeywordLineBreakSource = """
         namespace FlowApp;
 
@@ -129,6 +132,7 @@ public sealed class Issue162BuiltTreeFlowTests
                 InWhile(args[2]);
                 InLock(args[3]);
                 InSwitch(args[4]);
+                InDo(args[5]);
             }
 
             public static void InIf(string input)
@@ -136,6 +140,7 @@ public sealed class Issue162BuiltTreeFlowTests
                 if (
                     System.Diagnostics.Process.Start(input) != null)
                 {
+                    System.Diagnostics.Process.Start(input);
                 }
             }
 
@@ -175,6 +180,15 @@ public sealed class Issue162BuiltTreeFlowTests
                     case 0:
                         break;
                 }
+            }
+
+            public static void InDo(string input)
+            {
+                do
+                {
+                }
+                while (
+                    System.Diagnostics.Process.Start(input) != null);
             }
         }
         """;
@@ -377,9 +391,10 @@ public sealed class Issue162BuiltTreeFlowTests
         Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
     }
 
-    // The five keyword-plus-line-break shapes on a build emitted in process: each header's
-    // flow is reported once, by the source pass, at the call's own line, and the assembly
-    // pass's duplicate on the keyword's line is dropped.
+    // The keyword-plus-line-break shapes on a build emitted in process: each header's flow is
+    // reported once, by the source pass, at the call's own line, the assembly pass's duplicate
+    // on the keyword's line (the if, else if, while, lock, switch and do-while keywords) is
+    // dropped, and the if shape's embedded call keeps its assembly-pass flow at its own line.
     [Fact]
     public void DataFlows_EmittedBuild_KeywordLineBreakHeaders_ClaimTheKeywordLineToo()
     {
@@ -392,7 +407,7 @@ public sealed class Issue162BuiltTreeFlowTests
         var flows = AnalyzeFlows(fixture.Root);
         AssertEachFlowReportedOnce(flows);
         Assert.Equal(
-            ["17 SourceRoslynDirect", "28 SourceRoslynDirect", "36 SourceRoslynDirect", "45 SourceRoslynDirect", "53 SourceRoslynDirect"],
+            ["18 SourceRoslynDirect", "20 AssemblyIlDirect", "30 SourceRoslynDirect", "38 SourceRoslynDirect", "47 SourceRoslynDirect", "55 SourceRoslynDirect", "68 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
