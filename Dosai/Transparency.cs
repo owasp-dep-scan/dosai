@@ -278,7 +278,7 @@ public static class TransparencyBuilder
     /// </summary>
     internal static bool IsCliEntryPointName(string? name) => name is "Main" or "<Main>$";
 
-    public static List<EntryPoint> BuildEntryPoints(IEnumerable<ApiEndpoint> apiEndpoints, IEnumerable<Method>? methods = null)
+    public static List<EntryPoint> BuildEntryPoints(IEnumerable<ApiEndpoint> apiEndpoints, IEnumerable<Method>? methods = null, string? root = null)
     {
         var entries = new List<EntryPoint>();
         var index = 0;
@@ -316,26 +316,37 @@ public static class TransparencyBuilder
             // read from an assembly is one only when the assembly itself named it (issue #166):
             // the public-member inventory holds every public member that shares the name and
             // misses the private Main, so the name alone decided neither the entry point's
-            // presence nor its absence. The source row of a method the inventory also read wins,
-            // so a build left inside a source tree reports one entry point for one Main instead
-            // of two rows in two id spellings.
+            // presence nor its absence. An assembly row folds onto the source row of the member
+            // it names only when the assembly is the build of that source, so a build left
+            // inside a source tree reports one entry point for one Main instead of two rows in
+            // two id spellings; two applications in one scan root share the dotnet new console
+            // entry-point name (global-namespace Program.<Main>$), and each keeps the entry
+            // point the assembly it was built from names, with its own reachability walk.
             var cliMethods = new List<Method>();
-            var claimedNames = new HashSet<(string? Namespace, string? Class, string? Name)>();
+            var sourceNames = new HashSet<(string? Namespace, string? Class, string? Name)>();
             foreach (var method in methods)
             {
                 if (method.SourceSignature is not null && IsCliEntryPointName(method.Name))
                 {
                     cliMethods.Add(method);
-                    claimedNames.Add(MemberNameIdentity(method));
+                    sourceNames.Add(MemberNameIdentity(method));
                 }
             }
 
             foreach (var method in methods)
             {
-                if (method.IsAssemblyEntryPoint && claimedNames.Add(MemberNameIdentity(method)))
+                if (!method.IsAssemblyEntryPoint) continue;
+                if (sourceNames.Contains(MemberNameIdentity(method))
+                    && (root is null || method.FullPath is not { } fullPath
+                        || TreeFrameworks.IsBuiltFromSource(root, fullPath)))
                 {
-                    cliMethods.Add(method);
+                    // The member the source analysis already read, from the build of that
+                    // source. A row whose build nothing in the tree owns (a copy dropped beside
+                    // the sources) keeps the entry point the assembly named.
+                    continue;
                 }
+
+                cliMethods.Add(method);
             }
 
             foreach (var method in cliMethods)

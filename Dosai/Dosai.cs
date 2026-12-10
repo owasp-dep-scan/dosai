@@ -699,7 +699,7 @@ public static partial class Dosai
         {
             EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping, stage.TreeBoundAssemblyNames);
         }
-        var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
+        var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods, path), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
         using (DebugLog.Phase("methods.method-identities"))
         {
@@ -1046,14 +1046,22 @@ public static partial class Dosai
 
     /// <summary>
     ///     Identity of an entry point independent of who discovered it: kind, verb, route and the
-    ///     method it dispatches to. Deliberately excludes file paths and line numbers so the signature
-    ///    , and therefore the derived id, is reproducible.
+    ///     method it dispatches to. Deliberately excludes line numbers so the signature, and
+    ///     therefore the derived id, is reproducible. A Cli signature names the row's file
+    ///     (root-relative, so it survives a tree moved elsewhere): two applications spell the
+    ///     dotnet new console entry point alike (global-namespace Program.&lt;Main&gt;$), and each
+    ///     keeps its own id and reachability walk (issue #166).
     /// </summary>
     private static string EntryPointSignature(EntryPoint entryPoint)
     {
         var target = entryPoint.MethodId
                      ?? $"{entryPoint.Namespace}.{entryPoint.ClassName}.{entryPoint.MethodName}";
-        return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}";
+        if (entryPoint.Kind != "Cli")
+        {
+            return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}";
+        }
+
+        return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}@{entryPoint.Path ?? entryPoint.FileName ?? string.Empty}";
     }
 
     /// <summary>

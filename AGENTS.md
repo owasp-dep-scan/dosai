@@ -537,6 +537,16 @@ dotnet test ./Dosai.sln
 - Synthetic syntax trees (the implicit-usings tree) have no file behind them: never read a
   tree back from disk by `tree.FilePath` without excluding them.
 - Keep edge endpoints valid: every graph edge must reference existing nodes.
+- CLI entry points of assembly rows come from the assembly itself (issue #166):
+  `FillAssemblyRead` reads `Assembly.EntryPoint`, adds the entry method's row when the
+  public-member inventory lacks it, and marks it (`Method.IsAssemblyEntryPoint`), while the
+  `Main`/`<Main>$` name match decides only source rows. `BuildEntryPoints` folds an assembly
+  row onto the source row of the member it names only when the assembly is the tree's own
+  build (`TreeFrameworks.IsBuiltFromSource`), and a Cli signature names the row's file: two
+  applications in one scan root share the `dotnet new console` entry-point name
+  (global-namespace `Program.<Main>$`) and each keeps its own id and reachability walk. An
+  `async Task Main` image names the compiler's private `<Main>` wrapper, which the assembly
+  side reports and whose IL calls `Main`, so a merged tree reports both spellings.
 - Preserve JSON compatibility unless a task explicitly allows breaking changes.
 - PURL enrichment must be best-effort and must never fail analysis.
 - Add tests for every new analysis heuristic.

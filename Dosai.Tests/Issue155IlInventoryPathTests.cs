@@ -76,6 +76,7 @@ public sealed class Issue155IlInventoryPathTests
         // root-relative path as the inventory rows the entry point was copied from.
         var entry = Assert.Single((slice.EntryPoints ?? []).Where(ep => ep.Path?.EndsWith("App.dll", StringComparison.Ordinal) == true));
         Assert.Equal("out/App.dll", entry.Path);
+        Assert.Equal("<Main>", entry.MethodName);
         Assert.NotNull(entry.MethodId);
     }
 

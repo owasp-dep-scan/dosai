@@ -72,8 +72,10 @@ public sealed class Issue166CliEntryPointTests
         Assert.Equal("App", entryPoint.Namespace);
         Assert.NotNull(entryPoint.MethodId);
         // The real entry point drives reachability; on the old name match nothing was
-        // reachable because the reported entry point named no call-graph node.
-        Assert.Contains(slice.Reachability ?? [], facts => facts.Reachable && facts.NodeId.Contains("Program.Main", StringComparison.Ordinal));
+        // reachable because the reported entry point named no call-graph node. The report's
+        // own reachability evidence is the Process.Start call at depth 1 from Main.
+        Assert.Contains(slice.Reachability ?? [], facts => facts.Reachable && facts.DepthFromEntryPoint == 0 && facts.NodeId.Contains("Program.Main", StringComparison.Ordinal));
+        Assert.Contains(slice.Reachability ?? [], facts => facts.Reachable && facts.DepthFromEntryPoint == 1 && facts.NodeId.Contains("Process.Start", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -132,6 +134,96 @@ public sealed class Issue166CliEntryPointTests
         var cli = (slice.EntryPoints ?? []).Where(entryPoint => entryPoint.Kind == "Cli").ToList();
 
         Assert.Empty(cli);
+    }
+
+    [Fact]
+    public void Methods_AssemblyScan_InstanceMethodNamedMainIsNotAnEntryPoint()
+    {
+        // The report's Menu.Main variant beside the real entry point: the public instance
+        // method named Main is a member of the inventory, but only the method the assembly
+        // itself names is the entry point (issue #166).
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        IlDataFlowParityTests.EmitAssembly(fixture.Path, """
+            namespace App;
+
+            internal class Program
+            {
+                private static void Main(string[] args)
+                {
+                    System.Diagnostics.Process.Start(args[0]);
+                }
+            }
+
+            public class Menu
+            {
+                public void Main() { }
+            }
+            """, outputKind: OutputKind.ConsoleApplication, assemblyName: "App");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var cli = (slice.EntryPoints ?? []).Where(entryPoint => entryPoint.Kind == "Cli").ToList();
+
+        var entryPoint = Assert.Single(cli, row => row.ClassName == "Program" && row.MethodName == "Main");
+        Assert.Equal("App", entryPoint.Namespace);
+        Assert.NotNull(entryPoint.MethodId);
+        Assert.DoesNotContain(cli, row => row.ClassName == "Menu");
+        Assert.DoesNotContain(cli, row => row.MethodId is null);
+    }
+
+    [Fact]
+    public void Methods_AssemblyScan_PropertyAndEventNamedMainAreNotEntryPoints()
+    {
+        // The report: a property or an event named Main gives the same line as the field; only
+        // the assembly's own entry point is one (issue #166).
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        IlDataFlowParityTests.EmitAssembly(fixture.Path, """
+            namespace App;
+
+            internal class Program
+            {
+                private static void Main(string[] args)
+                {
+                    System.Diagnostics.Process.Start(args[0]);
+                }
+            }
+
+            public class Menu
+            {
+                public string Main { get; set; } = "";
+            }
+
+            public class Bell
+            {
+                public event System.EventHandler Main;
+            }
+            """, outputKind: OutputKind.ConsoleApplication, assemblyName: "App");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var cli = (slice.EntryPoints ?? []).Where(entryPoint => entryPoint.Kind == "Cli").ToList();
+
+        var entryPoint = Assert.Single(cli, row => row.ClassName == "Program" && row.MethodName == "Main");
+        Assert.NotNull(entryPoint.MethodId);
+        Assert.DoesNotContain(cli, row => row.ClassName is "Menu" or "Bell");
+        Assert.DoesNotContain(cli, row => row.MethodId is null);
+    }
+
+    [Fact]
+    public void Methods_TwoApplicationsInOneScanRoot_KeepEachEntryPoint()
+    {
+        // Two executables in one scan root share the dotnet new console entry-point name
+        // (global-namespace Program.<Main>$); each keeps the entry point the assembly it was
+        // built from names, so neither application loses its reachability start (issue #166).
+        using var fixture = new IlDataFlowParityTests.TempDir();
+        IlDataFlowParityTests.EmitAssembly(fixture.Path, "System.Console.WriteLine(\"first\");", outputKind: OutputKind.ConsoleApplication, assemblyName: "First");
+        IlDataFlowParityTests.EmitAssembly(fixture.Path, "System.Console.WriteLine(\"second\");", outputKind: OutputKind.ConsoleApplication, assemblyName: "Second");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var cli = (slice.EntryPoints ?? []).Where(entryPoint => entryPoint.Kind == "Cli").ToList();
+
+        Assert.Equal(2, cli.Count);
+        Assert.Single(cli, row => row.MethodName == "<Main>$" && row.Path?.EndsWith("First.dll", StringComparison.Ordinal) == true);
+        Assert.Single(cli, row => row.MethodName == "<Main>$" && row.Path?.EndsWith("Second.dll", StringComparison.Ordinal) == true);
+        Assert.All(cli, row => Assert.NotNull(row.MethodId));
     }
 
     [Fact]
