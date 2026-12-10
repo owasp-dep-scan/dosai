@@ -879,10 +879,8 @@ public sealed partial class PackageUrlResolver
     /// <summary>
     ///     The package and version the content directly under a repository folder belongs to:
     ///     <c>&lt;id&gt;.&lt;version&gt;</c> is the packages.config restore's one-folder layout,
-    ///     split at the first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is
-    ///     AWSSDK.S3 3.7.0), and a folder whose whole name is a version is a v3 restore's
-    ///     <c>&lt;lowercased id&gt;/&lt;version&gt;</c> pair. The same split
-    ///     <see cref="PackageFolderOf" /> makes of a path through <c>lib</c> or <c>tools</c>.
+    ///     split by <see cref="SplitIdVersionFolder" />, and a folder whose whole name is a
+    ///     version is a v3 restore's <c>&lt;lowercased id&gt;/&lt;version&gt;</c> pair.
     /// </summary>
     private static (string Name, string Version)? PackageFolderIdOf(string remainder)
     {
@@ -892,7 +890,21 @@ public sealed partial class PackageUrlResolver
             return null;
         }
 
-        var folder = segments[0];
+        if (SplitIdVersionFolder(segments[0]) is { } split)
+        {
+            return split;
+        }
+
+        return segments.Length >= 3 && PackageFolderVersionRegex().IsMatch(segments[1]) ? (segments[0], segments[1]) : null;
+    }
+
+    /// <summary>
+    ///     The package and version a folder name spells as <c>&lt;id&gt;.&lt;version&gt;</c>:
+    ///     split at the first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is
+    ///     AWSSDK.S3 3.7.0). Null when no dot splits it so.
+    /// </summary>
+    private static (string Name, string Version)? SplitIdVersionFolder(string folder)
+    {
         for (var dot = folder.IndexOf('.', StringComparison.Ordinal); dot > 0; dot = folder.IndexOf('.', dot + 1))
         {
             if (PackageFolderVersionRegex().IsMatch(folder.AsSpan(dot + 1)))
@@ -901,7 +913,7 @@ public sealed partial class PackageUrlResolver
             }
         }
 
-        return segments.Length >= 3 && PackageFolderVersionRegex().IsMatch(segments[1]) ? (segments[0], segments[1]) : null;
+        return null;
     }
 
     /// <summary>
@@ -1585,8 +1597,8 @@ public sealed partial class PackageUrlResolver
 
     /// <summary>
     ///     The package and version a file in a <c>packages.config</c> repository folder belongs to:
-    ///     the folder above its <c>lib</c>, <c>ref</c> or <c>runtimes</c> directory, split at the
-    ///     first dot whose remainder is a version (<c>AWSSDK.S3.3.7.0</c> is AWSSDK.S3 3.7.0). A
+    ///     the folder above its <c>lib</c>, <c>ref</c> or <c>runtimes</c> directory, split by
+    ///     <see cref="SplitIdVersionFolder" /> (<c>AWSSDK.S3.3.7.0</c> is AWSSDK.S3 3.7.0). A
     ///     folder whose whole name is a version is the v3 layout's <c>&lt;version&gt;</c>, so its
     ///     id is the folder above it (<c>clock/1.0.0/lib/</c> is clock 1.0.0, not a package 1).
     /// </summary>
@@ -1611,12 +1623,9 @@ public sealed partial class PackageUrlResolver
                 continue;
             }
 
-            for (var dot = folder.IndexOf('.', StringComparison.Ordinal); dot > 0; dot = folder.IndexOf('.', dot + 1))
+            if (SplitIdVersionFolder(folder) is { } split)
             {
-                if (PackageFolderVersionRegex().IsMatch(folder.AsSpan(dot + 1)))
-                {
-                    return (folder[..dot], folder[(dot + 1)..]);
-                }
+                return split;
             }
         }
 
