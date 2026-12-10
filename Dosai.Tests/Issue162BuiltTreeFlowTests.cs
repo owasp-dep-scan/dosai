@@ -113,6 +113,72 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
+    // The keyword-plus-line-break shapes of the second review: the header expression starts
+    // below its keyword, so the assembly pass anchors the call on the keyword's line while the
+    // source pass anchors it on the call's own line, and a claim of the header part alone let
+    // the duplicate through. One method per shape, each reporting its flow once.
+    private const string KeywordLineBreakSource = """
+        namespace FlowApp;
+
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                InIf(args[0]);
+                InElseIf(args[1]);
+                InWhile(args[2]);
+                InLock(args[3]);
+                InSwitch(args[4]);
+            }
+
+            public static void InIf(string input)
+            {
+                if (
+                    System.Diagnostics.Process.Start(input) != null)
+                {
+                }
+            }
+
+            public static void InElseIf(string input)
+            {
+                if (false)
+                {
+                }
+                else if (
+                    System.Diagnostics.Process.Start(input) != null)
+                {
+                }
+            }
+
+            public static void InWhile(string input)
+            {
+                while (
+                    System.Diagnostics.Process.Start(input) != null)
+                {
+                    break;
+                }
+            }
+
+            public static void InLock(string input)
+            {
+                lock (
+                    System.Diagnostics.Process.Start(input) ?? new object())
+                {
+                }
+            }
+
+            public static void InSwitch(string input)
+            {
+                switch (
+                    System.Diagnostics.Process.Start(input)?.ExitCode)
+                {
+                    case 0:
+                        break;
+                }
+            }
+        }
+        """;
+
     // The Visual Basic twin of the split statement: the sink call starts on the statement's
     // continuation line, so the source pass anchors the sink there and the assembly pass at the
     // Dim line, and only a claim of the whole statement spans them both.
@@ -309,6 +375,29 @@ public sealed class Issue162BuiltTreeFlowTests
         var flow = Assert.Single(flows, flow => flow.Key == "Program.vb|input|Start|input|command|0");
         Assert.Equal(11, flow.Sink.LineNumber);
         Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
+    }
+
+    // The five keyword-plus-line-break shapes on a build emitted in process: each header's
+    // flow is reported once, by the source pass, at the call's own line, and the assembly
+    // pass's duplicate on the keyword's line is dropped.
+    [Fact]
+    public void DataFlows_EmittedBuild_KeywordLineBreakHeaders_ClaimTheKeywordLineToo()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), KeywordLineBreakSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), KeywordLineBreakSource);
+
+        var flows = AnalyzeFlows(fixture.Root);
+        AssertEachFlowReportedOnce(flows);
+        Assert.Equal(
+            ["17 SourceRoslynDirect", "28 SourceRoslynDirect", "36 SourceRoslynDirect", "45 SourceRoslynDirect", "53 SourceRoslynDirect"],
+            flows
+                .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
     }
 
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a

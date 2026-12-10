@@ -6730,14 +6730,17 @@ public static partial class DataFlowAnalyzer
         // sink's enclosing statement, else its arrow clause or initializer, else the node's own
         // lines. A C# compound statement's span would also cover the statements embedded in it,
         // and the source walk reports a chain at its first sink only, so a sink in a compound
-        // statement's header claims the header's part alone (an if/while/do condition, a for
-        // header part, a foreach/using/lock/switch expression): a whole-statement claim would
-        // swallow a different call site inside an embedded statement, whose flow only the
-        // assembly pass claims. A Visual Basic compound statement needs no such narrowing: its
-        // header (an If, Using or For statement) is a statement of its own above the block, so
-        // the ancestor walk already claims the header line alone, and a call on a continuation
-        // line still claims the whole statement that spans them both. Line directives map the
-        // PDB's lines away from these physical ones, which the part's own mapped span reports.
+        // statement's header claims from the statement's first line through the header part's
+        // last (an if/while/do condition, a for header part, a foreach/using/lock/switch
+        // expression): the embedded statements stay outside, and the keyword's line is inside,
+        // where the assembly pass anchors a header whose expression starts below it. A
+        // whole-statement claim would swallow a different call site inside an embedded
+        // statement, whose flow only the assembly pass claims. A Visual Basic compound
+        // statement needs no such narrowing: its header (an If, Using or For statement) is a
+        // statement of its own above the block, so the ancestor walk already claims the header
+        // line alone, and a call on a continuation line still claims the whole statement that
+        // spans them both. Line directives map the PDB's lines away from these physical ones,
+        // which the part's own mapped span reports.
         private static SinkStatementSpan SinkStatementSpanFor(SyntaxNode syntax)
         {
             var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
@@ -6746,7 +6749,25 @@ public static partial class DataFlowAnalyzer
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.EqualsValueSyntax>().FirstOrDefault()
                 ?? syntax;
-            span = HeaderHoldingTheSink(span, syntax) ?? span;
+            if (HeaderHoldingTheSink(span, syntax) is { } header)
+            {
+                // The assembly pass anchors the call at the statement's first sequence point,
+                // which sits on the keyword's line when the header expression starts below it
+                // (`if (`, `else if (`, `while (`, `lock (`, `switch (` and a line break), so
+                // the claim runs from the statement's first line through the header part's
+                // last, the embedded statements still outside it. A do statement's condition
+                // follows its embedded statement, so a keyword-to-header range there would
+                // swallow the body; its call anchors on its own line, and the condition's own
+                // lines claim it.
+                var headerLocation = header.GetLocation();
+                var headerLines = headerLocation.GetLineSpan();
+                var startLine = span is Microsoft.CodeAnalysis.CSharp.Syntax.DoStatementSyntax
+                    ? headerLines.StartLinePosition.Line
+                    : Math.Min(span.GetLocation().GetLineSpan().StartLinePosition.Line, headerLines.StartLinePosition.Line);
+                var mappedHeader = headerLocation.GetMappedLineSpan();
+                return new SinkStatementSpan(startLine + 1, headerLines.EndLinePosition.Line + 1, mappedHeader.StartLinePosition.Line != headerLines.StartLinePosition.Line);
+            }
+
             var location = span.GetLocation();
             var lineSpan = location.GetLineSpan();
             var mappedSpan = location.GetMappedLineSpan();
