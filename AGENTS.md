@@ -252,7 +252,8 @@ dotnet test ./Dosai.sln
   target is the application), and a file under a package repository folder is its package's
   dependency whatever the tables say (issue #160: `PackageUrlResolver.ResolvePackageFolderAssembly`
   reads both restore layouts, `packages/<id>.<version>/` and `packages/<lowercased id>/<version>/`,
-  and the folders a `project.assets.json` `packageFolders` entry declares, and `Classify` asks it
+  and the folders a `project.assets.json` `packageFolders` entry declares, through concurrent
+  memo caches of a pure function whose input `Create` alone writes, and `Classify` asks it
   before the built-from-source name match, so a committed package of a tree-built project stays
   the package's; a folder that is the scan root or sits above it is the package the caller asked
   about, so its files are the application's, like a single-file target; never exclude a
@@ -311,7 +312,7 @@ dotnet test ./Dosai.sln
   `CSharpTrees` and `Declarations<T>`), and the controller decision, class routes, action
   inheritance and verb attributes read the VB compilation's symbols exactly as they read C#'s.
   Only what anchors on syntax has a VB form: `DeclaredHeaderOf` finds the Sub/Function statement
-  that opens a method block, and `DeclaredTypeOf` reads a class block's type through the Visual
+  that opens a method block, and `ClassBlockTypeOf` reads a class block's type through the Visual
   Basic overload of `GetDeclaredSymbol` (the base method that takes any node binds as well, but
   the build reports RS1039 on it).
   `RouteScope.ProjectOf` maps a `.vb` source to its `.vbproj`, so the per-project scoping of
@@ -335,8 +336,10 @@ dotnet test ./Dosai.sln
   aliases for packages, no truncating `Castle.Core` to `Castle` as if `.Core` were an
   extension, and the longest matching name wins over a symbol's first segment. Enrichment resolves the lists on the
   worker team, so `Resolve` must also stay read-only: no memo tables filled while resolving
-  (the per-location project memo is a concurrent cache of a pure function). Pass every record's
-  file as `location`: each project has its own package tables and a record resolves in its own
+  (the per-location project memo is a concurrent cache of a pure function, and so are the
+  package-folder purl and folder memos `Resolve` fills through `ResolvePackageFolderAssembly`
+  and `ResolvePackageFolder`, whose input, the declared restore folders, `Create` alone
+  writes). Pass every record's file as `location`: each project has its own package tables and a record resolves in its own
   project first, so two projects on two versions of a package each keep theirs (issue #72).
   A project whose package closure is known (restore output, `packages.lock.json`,
   `packages.config`) never falls through to the tree-wide tables: another project's package of

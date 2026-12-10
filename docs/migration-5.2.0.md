@@ -109,8 +109,13 @@ writes no file, and `IFormFile.CopyToAsync` matched neither pattern.
 The file sinks now name `System.IO.Stream.CopyTo`, `System.IO.Stream.CopyToAsync`,
 `System.IO.FileInfo.CopyTo` and the upload copies of
 `Microsoft.AspNetCore.Http.IFormFile`; the sink's tainted parameters are the receiver and the
-destination argument. The bare `CopyTo` name and the `CopyTo(` text stay sinks for calls that
-bind nothing only, through the new `UnboundOnly` flag of a sink pattern. Reports lose the
+destination argument, except `System.IO.FileInfo.CopyTo`, whose `destFileName` argument alone
+is tainted. The bare `CopyTo` name and the `CopyTo(` text stay sinks for calls that
+bind nothing only, through the new `UnboundOnly` flag of the built-in sink patterns, which a
+custom pattern file cannot set: the flag is kept out of the report and out of the pattern
+files' schema. `Patterns[]` in the `dataflows` report lists the pack as it now is: the two
+`CopyTo` rows renamed (`Stream copy`, `Unresolved stream/file copy`) and the file-copy and
+upload-copy rows added. Reports lose the
 slices of in-memory copies, gain the `http->file` slice of an upload copy, and a package whose
 application flows all ended at an in-memory copy drops to `Low` reachability confidence.
 
@@ -132,9 +137,10 @@ became a source for a program that reads nothing from outside.
 
 Three namespace patterns now judge a bound control read on its declaring type, for
 `System.Web.UI`, `System.Windows.Forms` and `System.Windows.Controls`, at `Medium`
-confidence. The conventional-name pattern stays as the fallback for a read whose receiver is a
-field or resolves to nothing, through the new `ReceiverNameOnly` flag of a source pattern, at
-`Low` confidence. The receiver rule holds in the summary collector too, the way the graph
+confidence. The conventional-name pattern stays as the fallback, at `Low` confidence, for a
+read whose receiver is a field or resolves to nothing, through the new `ReceiverNameOnly`
+flag of the built-in source pattern: like `UnboundOnly`, the flag is kept out of the report,
+so a custom pattern file cannot set it. The receiver rule holds in the summary collector too, the way the graph
 walk's matcher applies it, so a helper that reads `input.Value` off a parameter seeds no
 `webforms` source across the method boundary, whatever carries the value back: a return, an
 `out` assignment or a field write. `docs/pattern-packs.md` lists the pattern set as it now is.
