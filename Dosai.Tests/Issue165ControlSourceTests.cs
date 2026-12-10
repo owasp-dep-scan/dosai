@@ -110,6 +110,39 @@ public sealed class Issue165ControlSourceTests
         }
         """;
 
+    // Run 2 of the reproducer, across method boundaries: the parameter named like a control is
+    // read only inside helpers, so the summary collector decides, and its value crosses back
+    // through a return, an out assignment and a field write. The program's only value is a
+    // constant KeyValuePair, so nothing in it reads from outside.
+    private const string HelperBoundariesProgram = """
+        using System.Collections.Generic;
+        using System.Diagnostics;
+
+        namespace App;
+
+        public static class Program
+        {
+            private static string held = "";
+
+            public static void Main()
+            {
+                var pair = new KeyValuePair<string, string>("k", "v");
+                Process.Start(Get(pair));
+                string taken;
+                Take(pair, out taken);
+                Process.Start(taken);
+                Set(pair);
+                Process.Start(held);
+            }
+
+            public static string Get(KeyValuePair<string, string> input) => input.Value;
+
+            public static void Take(KeyValuePair<string, string> input, out string value) => value = input.Value;
+
+            public static void Set(KeyValuePair<string, string> input) => held = input.Value;
+        }
+        """;
+
     // Run 3 of the reproducer: a WebForms code-behind analyzed with no reference assemblies, so
     // System.Web.UI.WebControls.TextBox resolves to nothing and the conventional name is all
     // that is left for the read. The two calls differ only in the this. qualification.
@@ -211,6 +244,34 @@ public sealed class Issue165ControlSourceTests
             .ToList();
         Assert.True(slices.Count == 0,
             "the console program was reported as a webforms flow although it reads nothing from outside:\n" + string.Join("\n", slices));
+    }
+
+    // The same rule across method boundaries, where the summary collector decides: before it
+    // shared the receiver rule, the helper's `input.Value` read seeded a webforms source into
+    // the summary and the program's constant pair reached the command sink as a webforms flow
+    // through the return, the out assignment and the field write.
+    [Fact]
+    public void DataFlows_HelperReadingAParameterNamedLikeAControl_IsNotAWebFormsSource()
+    {
+        using var fixture = new TempTree("issue165");
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), HelperBoundariesProgram);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+
+        var sources = nodes.Values
+            .Where(node => node.IsSource && node.Code == "input.Value")
+            .Select(node => $"{node.Code} matched {string.Join(" and ", node.MatchedPatterns)}")
+            .ToList();
+        Assert.True(sources.Count == 0,
+            "the helper's parameter named input became a source although the program reads nothing from outside:\n" + string.Join("\n", sources));
+
+        var slices = result.Slices
+            .Where(slice => slice.SourceCategory == "webforms")
+            .Select(slice => $"{slice.Severity} {slice.SourceCategory}->{slice.SinkCategory} {nodes[slice.SourceId].Code}")
+            .ToList();
+        Assert.True(slices.Count == 0,
+            "the helper-boundaries program was reported as a webforms flow although it reads nothing from outside:\n" + string.Join("\n", slices));
     }
 
     // Run 3 of the reproducer, the unbound case the pattern's comment says the name match exists

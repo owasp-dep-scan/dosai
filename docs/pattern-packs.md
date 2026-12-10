@@ -54,7 +54,7 @@ These patterns are always loaded before optional packs.
 | `Method`    | `Regex`    | `System.Web.UI.(WebControls\|HtmlControls).\w+.(Text\|Value\|SelectedValue)`               | `webforms`   | ASP.NET WebForms control values.            |
 | `Method`    | `Regex`    | `System.Windows.Forms.\w+.(Text\|Value\|SelectedValue)`                                    | `webforms`   | Windows Forms control values.               |
 | `Method`    | `Regex`    | `System.Windows.Controls.\w+.(Text\|Value\|SelectedValue)`                                 | `webforms`   | WPF control values.                         |
-| `Code`      | `Regex`    | `(this.\|Me.)?(txt\|tbx\|textbox\|ddl\|dropdown\|hdn\|hidden\|input)*.(Text\|Value\|SelectedValue)` | `webforms`   | Unbound fallback (Confidence Low): a control read by its conventional name, a field or a receiver that binds nothing. |
+| `Code`      | `Regex`    | `(this.\|Me.)?(txt\|tbx\|textbox\|ddl\|dropdown\|hdn\|hidden\|input)*.(Text\|Value\|SelectedValue)` | `webforms`   | Unbound fallback (Confidence Low): a member read whose receiver is a field or binds nothing, in the direct walk and in method summaries alike. |
 | `Code`      | `Contains` | `.SelectedItem.Value`                                                                      | `webforms`   | ASP.NET WebForms selected value.            |
 | `Type`      | `Contains` | `Grpc.Core.ServerCallContext`                                                              | `rpc`        | gRPC server call context.                   |
 

@@ -134,7 +134,10 @@ Three namespace patterns now judge a bound control read on its declaring type, f
 `System.Web.UI`, `System.Windows.Forms` and `System.Windows.Controls`, at `Medium`
 confidence. The conventional-name pattern stays as the fallback for a read whose receiver is a
 field or resolves to nothing, through the new `ReceiverNameOnly` flag of a source pattern, at
-`Low` confidence. `docs/pattern-packs.md` lists the pattern set as it now is.
+`Low` confidence. The receiver rule holds in the summary collector too, the way the graph
+walk's matcher applies it, so a helper that reads `input.Value` off a parameter seeds no
+`webforms` source across the method boundary, whatever carries the value back: a return, an
+`out` assignment or a field write. `docs/pattern-packs.md` lists the pattern set as it now is.
 
 ## Assemblies in a package repository folder are the package's own (issue #160, fix)
 

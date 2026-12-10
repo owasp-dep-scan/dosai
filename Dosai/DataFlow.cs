@@ -996,6 +996,39 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private static bool BindsNothing(ISymbol? symbol) => symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
 
+    /// <summary>
+    ///     Whether the operation's call binds nothing: an invalid operation, or a call whose
+    ///     target is a member of the error type Roslyn invents for a reference the tree could
+    ///     not resolve (a missing package). Only there may the unbound-only code fallbacks
+    ///     judge the call text, where the declaring type they would resolve on does not exist.
+    ///     Beside <see cref="BindsNothing(ISymbol)" /> because the summary collector's matcher
+    ///     and the graph walk's decide it alike.
+    /// </summary>
+    private static bool BindsNothing(IOperation? operation) => operation switch
+    {
+        null => true,
+        IInvalidOperation => true,
+        IInvocationOperation invocation => BindsNothing(invocation.TargetMethod),
+        IObjectCreationOperation creation => creation.Constructor is { } constructor && BindsNothing(constructor),
+        _ => false
+    };
+
+    /// <summary>
+    ///     Whether the receiver of a member read is a field or resolves to nothing: the reads
+    ///     a receiver-name source may judge (issue #165). A WebForms page without its
+    ///     references leaves its designer field's type unresolved, and the read itself binds
+    ///     as an invalid operation, exactly what <see cref="BindsNothing(IOperation)" />
+    ///     admits; a field keeps its conventional name whatever the tree binds. A local or a
+    ///     parameter has a declaring type its name says nothing about, so a Dictionary loop
+    ///     variable named <c>input</c> is not a control. One decision for the summary
+    ///     collector's matcher and the graph walk's, so a summary carries across a method
+    ///     boundary the same source a direct read would.
+    /// </summary>
+    private static bool ReceiverIsFieldOrUnbound(IOperation operation) =>
+        BindsNothing(operation) ||
+        (operation is IMemberReferenceOperation { Instance: not null } memberReference &&
+         (memberReference.Instance is IFieldReferenceOperation || memberReference.Instance.Type is IErrorTypeSymbol));
+
     private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
         var collector = new DataFlowSummaryCollector(model, summaries, patterns, callerIndex, methodRoots, memberFacts);
@@ -2442,6 +2475,10 @@ public static partial class DataFlowAnalyzer
         // time, or its slices and nodes would be reported twice.
         private ILocalFunctionOperation? _rootLocalFunction;
 
+        // Whether any source pattern judges the receiver's name: the cheap gate that keeps
+        // MatchSourceExpression from rendering an expression's text when none can match.
+        private readonly bool _receiverNameSources = patterns.Sources.Any(pattern => pattern.ReceiverNameOnly);
+
         public void VisitRoot(IOperation operation)
         {
             if (operation is ILocalFunctionOperation localFunction)
@@ -3061,10 +3098,26 @@ public static partial class DataFlowAnalyzer
                 yield return forwardedHeaderPattern;
             }
 
+            // The receiver rule the graph walk's matcher applies (issue #165), so a summary
+            // carries across a method boundary the same source a direct read would: the
+            // receiver-name fallback judges only a member read whose receiver is a field or
+            // binds nothing, it is held back until the resolved symbol and the type have had
+            // their say, and a binding of its category supersedes it.
+            List<DataFlowPattern>? nameFallbacks = null;
+            if (_receiverNameSources && ReceiverIsFieldOrUnbound(value))
+            {
+                var expressionText = value.Syntax.ToString();
+                foreach (var pattern in patterns.Sources.Where(pattern => pattern.ReceiverNameOnly && PatternMatches(expressionText, pattern)))
+                {
+                    (nameFallbacks ??= []).Add(pattern);
+                }
+            }
+
             if (GetReferencedSymbol(value) is { } symbol)
             {
-                foreach (var pattern in MatchSymbol(symbol, value.Syntax, patterns.Sources))
+                foreach (var pattern in MatchSymbol(symbol, value.Syntax, patterns.Sources.Where(pattern => !pattern.ReceiverNameOnly)))
                 {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
             }
@@ -3072,7 +3125,16 @@ public static partial class DataFlowAnalyzer
             var typeName = Normalize(value.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             foreach (var pattern in patterns.Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Type && PatternMatches(typeName, pattern)))
             {
+                nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                 yield return pattern;
+            }
+
+            if (nameFallbacks is not null)
+            {
+                foreach (var pattern in nameFallbacks)
+                {
+                    yield return pattern;
+                }
             }
         }
 
@@ -5525,38 +5587,9 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        /// <summary>
-        ///     Whether the operation's call binds nothing: an invalid operation, or a call whose
-        ///     target is a member of the error type Roslyn invents for a reference the tree could
-        ///     not resolve (a missing package). Only there may the unbound-only code fallbacks
-        ///     judge the call text, where the declaring type they would resolve on does not exist.
-        /// </summary>
-        private static bool BindsNothing(IOperation? operation) => operation switch
-        {
-            null => true,
-            IInvalidOperation => true,
-            IInvocationOperation invocation => DataFlowAnalyzer.BindsNothing(invocation.TargetMethod),
-            IObjectCreationOperation creation => creation.Constructor is { } constructor && DataFlowAnalyzer.BindsNothing(constructor),
-            _ => false
-        };
-
         /// <summary>The code-like sinks a call may be judged by, its unresolved-only ones included only when it binds nothing.</summary>
         private IEnumerable<DataFlowPattern> SinkCodeFor(IOperation? operation) =>
             BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLike.Where(pattern => !pattern.UnboundOnly);
-
-        /// <summary>
-        ///     Whether the receiver of a member read is a field or resolves to nothing: the reads
-        ///     a receiver-name source may judge (issue #165). A WebForms page without its
-        ///     references leaves its designer field's type unresolved, and the read itself binds
-        ///     as an invalid operation, exactly what <see cref="BindsNothing" /> admits; a field
-        ///     keeps its conventional name whatever the tree binds. A local or a parameter has a
-        ///     declaring type its name says nothing about, so a Dictionary loop variable named
-        ///     <c>input</c> is not a control.
-        /// </summary>
-        private static bool ReceiverIsFieldOrUnbound(IOperation operation) =>
-            BindsNothing(operation) ||
-            (operation is IMemberReferenceOperation { Instance: not null } memberReference &&
-             (memberReference.Instance is IFieldReferenceOperation || memberReference.Instance.Type is IErrorTypeSymbol));
 
         /// <summary>
         ///     The sources a read's resolved symbol may be judged by. The receiver-name fallback is

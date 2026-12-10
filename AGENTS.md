@@ -630,7 +630,9 @@ type). `ReceiverNameOnly` (sources) applies a pattern to a member read whose rec
 or resolves to nothing, and on a bound read a symbol match of the same category supersedes it
 (issue #165: a local or parameter named like a control is not one). Decide that a call binds
 nothing through `DataFlowAnalyzer.BindsNothing`, never inline: the summary collector's matcher,
-the graph walk's matcher and the sink text fallback share it.
+the graph walk's matcher and the sink text fallback share it, and `ReceiverIsFieldOrUnbound`
+sits beside it so both matchers apply the receiver rule alike, method summaries included: a
+helper reading `input.Value` off a parameter seeds no `webforms` source across the boundary.
 
 A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
 severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
