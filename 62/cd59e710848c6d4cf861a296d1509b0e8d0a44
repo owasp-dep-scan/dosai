@@ -1,0 +1,21 @@
+Dosai/PackageUrlResolver.cs
+  s_2d07d04e6583a1::t_e148c3eecaba54 882-883,893-907,916
+  s_2d07d04e6583a1::t_51cdc60916e81d 1626,1628
+  s_2d07d04e6583a1::t_4507787df620f0 1600-1601
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "62cd59e710848c6d4cf861a296d1509b0e8d0a44",
+  "prompts": {},
+  "sessions": {
+    "s_2d07d04e6583a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7a0049f0-f4f1-44c9-836b-78fa222125ab-actor_7_1",
+        "model": "GLM-5.4"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
