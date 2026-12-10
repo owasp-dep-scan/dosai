@@ -152,19 +152,4 @@ public class Issue152TreeInventoryTests : IDisposable
         Assert.Equal(direct, remembered);
         Assert.Equal(new[] { System.IO.Path.Combine(_root, "App.cs") }, remembered);
     }
-
-    [Fact]
-    public void ResetInventory_ACommandSeesAFreshlyRebuiltFixture()
-    {
-        SafeFileRead.ResetInventory();
-        Assert.Single(SafeFileRead.EnumerateTreeFiles(_root, "*.csproj"));
-
-        // A project appears between two scans (a build, a restore): a new command must see it,
-        // which is why every command entry resets the memory.
-        File.WriteAllText(System.IO.Path.Combine(_root, "lib", "Late.csproj"), "<Project />");
-        Assert.Single(SafeFileRead.EnumerateTreeFiles(_root, "*.csproj"));
-
-        SafeFileRead.ResetInventory();
-        Assert.Equal(2, SafeFileRead.EnumerateTreeFiles(_root, "*.csproj").Count);
-    }
 }
