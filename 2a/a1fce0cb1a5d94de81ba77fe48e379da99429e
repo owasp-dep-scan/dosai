@@ -1,0 +1,37 @@
+Dosai/PackageUrlResolver.cs
+  s_a1a441275c39a1::t_1efe48598bc8f4 806-811,813-816
+  s_a1a441275c39a1::t_073d38996a1f82 846-849,851,858,868,875-909
+  s_a1a441275c39a1::t_054445609d651c 213
+  s_a1a441275c39a1::t_52e20419775c9f 929-934,936,946,949
+  s_a1a441275c39a1::t_993d1052a8e614 812
+  s_a1a441275c39a1::t_f3ff1b8b2f3374 910-911
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  s_a1a441275c39a1::t_88ffce22ca7621 293-335
+Dosai/DependencyAssemblies.cs
+  s_a1a441275c39a1::t_e3a0dee4affa32 142-147,162,165-171,173-174
+  s_a1a441275c39a1::t_97b3d17735f467 172
+  s_a1a441275c39a1::t_84f65484d396b2 20-22
+  s_a1a441275c39a1::t_8ad14047b648f1 175
+AGENTS.md
+  s_a1a441275c39a1::t_a9c9a1c2c41f0a 257-259
+docs/migration-5.2.0.md
+  s_a1a441275c39a1::t_ad0af0700d5031 147-150
+docs/commands.md
+  s_a1a441275c39a1::t_f0655714368f1b 150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2aa1fce0cb1a5d94de81ba77fe48e379da99429e",
+  "prompts": {},
+  "sessions": {
+    "s_a1a441275c39a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7c5a9903-8ee7-4f5f-a1c9-c3f93fecb07e-actor_8_1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
