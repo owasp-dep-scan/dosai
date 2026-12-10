@@ -256,7 +256,9 @@ dotnet test ./Dosai.sln
   memo caches of a pure function whose input `Create` alone writes, and `Classify` asks it
   before the built-from-source name match, so a committed package of a tree-built project stays
   the package's; a folder that is the scan root or sits above it is the package the caller asked
-  about, so its files are the application's, like a single-file target; never exclude a
+  about, and a root that holds nothing but package repository content (the repository folder
+  itself, one package's id folder of all its versions) asks about those packages the same way,
+  so its files are the application's, like a single-file target; never exclude a
   `packages/` folder to get there, a real call into its lib must
   keep its binding). IL nodes from dependencies carry `Properties["scope"]`, a slice
   whose every node does is `Scope: dependency` with severity capped at low

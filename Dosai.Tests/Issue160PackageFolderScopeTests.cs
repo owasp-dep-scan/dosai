@@ -333,6 +333,60 @@ public sealed class Issue160PackageFolderScopeTests
         Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName is "Contoso.Analyzers.dll" or "Contoso.Analyzers.CodeFixes.dll");
     }
 
+    [Fact]
+    public void Methods_TheRepositoryFolderItselfAsTheScanRoot_AnswersItsPackages()
+    {
+        // The review's second shape: a scan root at the repository folder, above every
+        // package's own folder. Nothing under it is application code, so the packages are what
+        // the caller asked about, the rule scopes nothing out, and the name heuristic decides
+        // again with its diagnostic, as it did before issue #160's rule existed.
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(Path.Combine(fixture.Root, "packages"));
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.dll" && method.Name == "Greet");
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.PowerShell.dll" && method.Name == "Describe");
+        Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName is "EntityFramework.dll" or "EntityFramework.PowerShell.dll");
+        Assert.Contains(slice.MethodCalls ?? [], row => (row.CalledMethod ?? "").Contains("Greet", StringComparison.Ordinal));
+        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("Assembly scoping used the name heuristic", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Methods_TheV3LayoutIdFolderOfAllVersionsAsTheScanRoot_AnswersThem()
+    {
+        // The review's third shape: a scan root at one package's id folder, above its version
+        // folders. Both versions are the caller's subject, and neither is scoped out as a
+        // dependency of an application that does not exist under the root.
+        using var fixture = new TempTree("issue160");
+        var id = Path.Combine(fixture.Root, "packages", "contoso.analyzers");
+        // Each version carries its own assembly version, as a real package's builds do: the
+        // inventory reads one assembly of one identity, so two builds of the same name and
+        // version would be one entry whatever the scoping decided.
+        foreach (var (version, probe, assemblyVersion) in new[] { ("1.0.0", "One", "1.0.0.0"), ("2.0.0", "Second", "2.0.0.0") })
+        {
+            var lib = Path.Combine(id, version, "lib", "net8.0");
+            Directory.CreateDirectory(lib);
+            EmitFixture.Emit(lib, "Contoso.Analyzers", $$"""
+                [assembly: System.Reflection.AssemblyVersion("{{assemblyVersion}}")]
+
+                namespace Contoso.Analyzers;
+
+                public static class Rules
+                {
+                    public static bool Check{{probe}}(string value) => !string.IsNullOrEmpty(value);
+                }
+                """, Path.Combine(fixture.Root, $"Contoso.Analyzers.{version}.cs"));
+        }
+
+        var slice = Depscan.Dosai.GetMethodsSlice(id);
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "Contoso.Analyzers.dll" && method.Name == "CheckOne");
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "Contoso.Analyzers.dll" && method.Name == "CheckSecond");
+        Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName == "Contoso.Analyzers.dll");
+        Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("Assembly scoping used the name heuristic", StringComparison.Ordinal));
+    }
+
     private static bool IsUnderPackages(string? path) =>
         path is not null && path.Replace('\\', '/').StartsWith("packages/", StringComparison.Ordinal);
 

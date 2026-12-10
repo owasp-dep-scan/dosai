@@ -155,5 +155,6 @@ application whose source never calls it. A file under `packages/<id>.<version>/`
 say: its rows stay out of `Methods`, `MethodCalls` and `CallGraph`, its purl names the package,
 and a real call into the package still binds and carries the purl. The rule stops at the scan
 root: a `--path` that is itself a package repository folder, in either layout, analyzes that
-package as the application, so `Methods`, `MethodCalls` and `CallGraph` answer its own content
-instead of coming out empty.
+package as the application, and so does a root at the repository folder itself or at one
+package's id folder of all its versions, when nothing else under the root is application code,
+so `Methods`, `MethodCalls` and `CallGraph` answer that content instead of coming out empty.

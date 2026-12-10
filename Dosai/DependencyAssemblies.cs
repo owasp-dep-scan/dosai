@@ -19,7 +19,8 @@ namespace Depscan;
 ///         source is always the application's, and so is every assembly when the scan targets a
 ///         single file: the caller asked about that file. The package-folder rule stops at the
 ///         scan root the same way: a folder that is the root or sits above it is the package the
-///         caller asked about, so its content is the application's, not a dependency's.
+///         caller asked about, so its content is the application's, not a dependency's, and so
+///         is every package under a root that holds nothing but package repository content.
 ///     </para>
 ///     <para>
 ///         The IL pass analyzes one file of each set of byte-identical copies (issue #83), and the
@@ -35,6 +36,8 @@ internal sealed class DependencyAssemblies
     private readonly string? _root;
     private readonly Lazy<PackageUrlResolver> _resolver;
     private readonly Dictionary<string, AssemblyEvidence> _evidenceByPath = new(SafeFileRead.PathComparer);
+    // 0 not yet decided, 1 the root holds application code, 2 it holds package content only.
+    private int _rootHoldsApplicationCode;
     private readonly Dictionary<string, BuildOutput?> _outputByDirectory = new(SafeFileRead.PathComparer);
     private readonly Dictionary<string, string[]> _copiesByAnalyzedPath = new(SafeFileRead.PathComparer);
 
@@ -142,9 +145,12 @@ internal sealed class DependencyAssemblies
         // A folder that is the scan root or sits above it is different: the caller pointed the
         // scan at that package, as a single-file scan points at one file, so its content is the
         // application the caller asked about and neither the folder nor a restore table of such
-        // a tree names it a dependency.
-        var askedAboutThisPackage = PackageFolderHoldsTheScanRoot(fullPath);
-        if (!askedAboutThisPackage && _resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
+        // a tree names it a dependency. A root that holds nothing but package repository
+        // content asks about those packages the same way (the repository folder itself, or one
+        // package's folder of all its versions): no application exists under it that the
+        // packages could be dependencies of.
+        var askedAboutThesePackages = PackageFolderHoldsTheScanRoot(fullPath) || !RootHoldsApplicationCode();
+        if (!askedAboutThesePackages && _resolver.Value.ResolvePackageFolderAssembly(fullPath) is not null)
         {
             return AssemblyEvidence.Dependency;
         }
@@ -159,7 +165,56 @@ internal sealed class DependencyAssemblies
             return output.IsProjectAssembly(fullPath) ? AssemblyEvidence.Application : AssemblyEvidence.Dependency;
         }
 
-        return !askedAboutThisPackage && _resolver.Value.ResolvePackagedAssembly(fullPath) is not null ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
+        return !askedAboutThesePackages && _resolver.Value.ResolvePackagedAssembly(fullPath) is not null ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
+    }
+
+    /// <summary>
+    ///     Whether anything under the scan root is application code rather than package
+    ///     repository content: a source, template, project or restore-output file, or an
+    ///     assembly outside every package folder. Memoized once, and computed only when a file
+    ///     under an in-root package folder is classified, so a tree without package folders
+    ///     never walks. Read and written on the same single thread as
+    ///     <see cref="_evidenceByPath" />.
+    /// </summary>
+    private bool RootHoldsApplicationCode()
+    {
+        if (_rootHoldsApplicationCode == 0)
+        {
+            _rootHoldsApplicationCode = HoldsApplicationCode(_root!) ? 1 : 2;
+        }
+
+        return _rootHoldsApplicationCode == 1;
+    }
+
+    private bool HoldsApplicationCode(string root)
+    {
+        foreach (var file in SafeFileRead.EnumerateTreeFiles(root, "*"))
+        {
+            // Package repository content is not application code even when a package ships
+            // source of its own.
+            if (_resolver.Value.ResolvePackageFolder(file) is not null)
+            {
+                continue;
+            }
+
+            var extension = Path.GetExtension(file);
+            if (extension.Equals(".cs", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".vb", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".fs", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".razor", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".cshtml", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".vbproj", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".fsproj", StringComparison.OrdinalIgnoreCase) ||
+                file.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(Constants.AssemblyExtension, StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(Constants.ExeExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
