@@ -125,7 +125,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 {
                     // Claim the type so later providers (legacy-web) do not double-report it.
                     ctx.HandledTypeIds.Add($"{tree.FilePath}:{typeBlock.ClassStatement.Identifier.Text}");
-                    AddCandidate(candidates, scope, (model.GetDeclaredSymbol(typeBlock) as INamedTypeSymbol)?.OriginalDefinition, tree.FilePath,
+                    AddCandidate(candidates, scope, DeclaredTypeOf(model, typeBlock)?.OriginalDefinition, tree.FilePath,
                         typeBlock.ClassStatement.GetLocation().GetLineSpan().StartLinePosition.Line + 1, rawUrls, confidence);
                 }
             }
@@ -541,6 +541,14 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     }
 
     /// <summary>
+    ///     The type a Visual Basic class block declares, read through the Visual Basic overloads
+    ///     of <c>GetDeclaredSymbol</c>; null when the model binds none. The C# reads go through
+    ///     the C# overloads of the same call, which the provider's usings bring into scope.
+    /// </summary>
+    private static INamedTypeSymbol? DeclaredTypeOf(SemanticModel model, Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax typeBlock) =>
+        Microsoft.CodeAnalysis.VisualBasic.VisualBasicExtensions.GetDeclaredSymbol(model, typeBlock);
+
+    /// <summary>
     ///     The Visual Basic counterpart of <see cref="IsControllerCandidate" /> (issue #170):
     ///     the same ASP.NET controller decision, read from a VB class block. Only classes are
     ///     walked, the counterpart of the C# class-only check: a structure can never derive
@@ -556,7 +564,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             return false;
         }
 
-        var symbol = model.GetDeclaredSymbol(typeBlock) as INamedTypeSymbol;
+        var symbol = DeclaredTypeOf(model, typeBlock);
         if (symbol is not null && ProviderHelpers.DerivesFromAny(symbol, "ApiController"))
         {
             // Web API 2 (System.Web.Http.ApiController): owned by the legacy-web provider.
