@@ -6309,13 +6309,7 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, string> _methodIdsByFileMethod = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(string Kind, string Path, int Line, int Character), WeaknessCandidate> _unionSwitchFindings = new();
 
-        /// <summary>
-        ///     The lowest confidence of the patterns that made each source node a source, so the
-        ///     slice's severity demotion considers the source's match and not only the sink's
-        ///     (issue #167). The node keeps the patterns' texts for the report; the objects live
-        ///     only here. Single writer, the graph walk is sequential.
-        /// </summary>
-        private readonly Dictionary<string, string> _sourceConfidenceByNodeId = new(StringComparer.Ordinal);
+        private readonly SourceConfidenceTable _sourceConfidence = new();
 
         /// <summary>Caller method id → callee method ids, recorded during the operation walk.</summary>
         public IReadOnlyDictionary<string, HashSet<string>> MethodEdges => _methodEdges;
@@ -6678,16 +6672,7 @@ public static partial class DataFlowAnalyzer
             {
                 _sinkStatementSpans[node.Id] = SinkStatementSpanFor(syntax);
             }
-            if (isSource && matchedPatterns.Count > 0)
-            {
-                var confidence = "High";
-                foreach (var matched in matchedPatterns)
-                {
-                    confidence = TransparencyBuilder.LowerConfidence(confidence, matched.Confidence);
-                }
-
-                _sourceConfidenceByNodeId[node.Id] = confidence;
-            }
+            _sourceConfidence.Record(node, isSource, matchedPatterns);
 
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
@@ -6782,9 +6767,7 @@ public static partial class DataFlowAnalyzer
             // demotion applies once whichever endpoint matched the Low-confidence one (issue
             // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
             // with Confidence Low already does.
-            var effectiveConfidence = TransparencyBuilder.LowerConfidence(
-                sourceNode is null ? "Medium" : _sourceConfidenceByNodeId.GetValueOrDefault(sourceNode.Id, "Medium"),
-                sinkPattern?.Confidence ?? "Medium");
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(_sourceConfidence.Of(sourceNode), sinkPattern?.Confidence ?? "Medium");
             result.Slices.Add(new DataFlowSlice
             {
                 Id = $"dfs{++_sliceCounter}",

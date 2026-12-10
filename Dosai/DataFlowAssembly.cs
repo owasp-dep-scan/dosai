@@ -4680,13 +4680,7 @@ public static partial class DataFlowAnalyzer
         private readonly HashSet<(string Document, string Assembly)> _unresolvedDocuments = [];
         private readonly HashSet<string> _unresolvedNodeIds = new(StringComparer.Ordinal);
 
-        /// <summary>
-        ///     The lowest confidence of the patterns that made each source node a source, so the
-        ///     slice's severity demotion considers the source's match and not only the sink's
-        ///     (issue #167). The node keeps the patterns' texts for the report; the objects live
-        ///     only here. Single writer, each assembly's walk is sequential.
-        /// </summary>
-        private readonly Dictionary<string, string> _sourceConfidenceByNodeId = new(StringComparer.Ordinal);
+        private readonly SourceConfidenceTable _sourceConfidence = new();
 
         public bool IsDependency(string assemblyPath) => Dependencies.IsDependency(assemblyPath);
 
@@ -5317,16 +5311,7 @@ public static partial class DataFlowAnalyzer
             {
                 node.Properties[TransparencyBuilder.ScopeProperty] = TransparencyBuilder.DependencyScope;
             }
-            if (isSource && matchedPatterns.Count > 0)
-            {
-                var confidence = "High";
-                foreach (var matched in matchedPatterns)
-                {
-                    confidence = TransparencyBuilder.LowerConfidence(confidence, matched.Confidence);
-                }
-
-                _sourceConfidenceByNodeId[node.Id] = confidence;
-            }
+            _sourceConfidence.Record(node, isSource, matchedPatterns);
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
             _nodesByKey[nodeKey] = node;
@@ -5424,9 +5409,7 @@ public static partial class DataFlowAnalyzer
             // demotion applies once whichever endpoint matched the Low-confidence one (issue
             // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
             // with Confidence Low already does. The guard-dependent downgrade stays the floor.
-            var effectiveConfidence = TransparencyBuilder.LowerConfidence(
-                sourceNode is null ? "Medium" : _sourceConfidenceByNodeId.GetValueOrDefault(sourceNode.Id, "Medium"),
-                guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium");
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(_sourceConfidence.Of(sourceNode), guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium");
             var guardDependentNote = guardDependent
                 ? "; parser hardening is not observable in IL, so this flow is unconfirmed"
                 : string.Empty;

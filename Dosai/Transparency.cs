@@ -1691,3 +1691,40 @@ public static class TransparencyBuilder
     private static string WeaknessKey(WeaknessCandidate weakness) =>
         $"{weakness.Kind}:{weakness.Cwe}:{weakness.SourceLocation}->{weakness.SinkLocation}:{weakness.Severity}";
 }
+
+/// <summary>
+///     Each source node's confidence for one data-flow pass: the lowest confidence of the
+///     patterns that made the node a source, so a slice is demoted by its source's match as
+///     well as by its sink's (issue #167). The node keeps the patterns' texts for the report;
+///     the decision over the pattern objects is made once, here. Each pass owns one table and
+///     writes it where it creates its nodes. Both passes walk sequentially, so the table needs
+///     no synchronization.
+/// </summary>
+internal sealed class SourceConfidenceTable
+{
+    private readonly Dictionary<string, string> _byNodeId = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     Records the confidence of a node that is a source and matched a pattern; a node that
+    ///     is not, or matched nothing, is left to read the default.
+    /// </summary>
+    public void Record(DataFlowNode node, bool isSource, IReadOnlyCollection<DataFlowPattern> matchedPatterns)
+    {
+        if (!isSource || matchedPatterns.Count == 0)
+        {
+            return;
+        }
+
+        var confidence = "High";
+        foreach (var pattern in matchedPatterns)
+        {
+            confidence = TransparencyBuilder.LowerConfidence(confidence, pattern.Confidence);
+        }
+
+        _byNodeId[node.Id] = confidence;
+    }
+
+    /// <summary>The recorded confidence of a source node, Medium for none recorded and for no node.</summary>
+    public string Of(DataFlowNode? node) =>
+        node is not null && _byNodeId.TryGetValue(node.Id, out var confidence) ? confidence : "Medium";
+}
