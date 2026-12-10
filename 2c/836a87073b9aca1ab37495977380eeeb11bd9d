@@ -1,0 +1,32 @@
+Dosai/Dosai.cs
+  s_a1a441275c39a1::t_ecc8d5faa9f4bf 995-1001
+Dosai/Frameworks/Providers/AspNetCoreMvcProvider.cs
+  s_a1a441275c39a1::t_26279db924c437 769-773
+  s_a1a441275c39a1::t_fd5dbc27bc85db 548-549
+  s_a1a441275c39a1::t_ea609919acfbd6 551
+  s_a1a441275c39a1::t_dd9ef5cc2af9b8 129,570
+Dosai/DataFlow.cs
+  s_a1a441275c39a1::t_d81c02a4e9d475 2478-2485
+  s_a1a441275c39a1::t_800e5e72a8d509 6322-6323,6325
+  s_a1a441275c39a1::t_fcdb7fae86689e 6306
+  s_a1a441275c39a1::t_ecf4c194c7e051 3112,3115,3117-3120,3126
+  s_a1a441275c39a1::t_8502c64ec8f8ac 5600,5608
+  s_a1a441275c39a1::t_1ed08246ae21f0 6303-6304
+  s_a1a441275c39a1::t_f2115163531594 3254,3256
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2c836a87073b9aca1ab37495977380eeeb11bd9d",
+  "prompts": {},
+  "sessions": {
+    "s_a1a441275c39a1": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "sess_dwf-dwfrun-7c5a9903-8ee7-4f5f-a1c9-c3f93fecb07e-actor_8_1",
+        "model": "GLM-5.3"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
