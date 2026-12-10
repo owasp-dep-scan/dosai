@@ -183,7 +183,7 @@ End Class
             "POST /api/Staff/audit StaffController.Audit");
 
         var slice = ApiEndpointRows.Scan(fixture.Root);
-        var audit = Assert.Single((slice.ApiEndpoints ?? []).Where(endpoint => endpoint.MethodName == "Audit" && endpoint.HttpMethod == "GET"));
+        var audit = Assert.Single(slice.ApiEndpoints ?? [], endpoint => endpoint.MethodName == "Audit" && endpoint.HttpMethod == "GET");
         Assert.Equal(["Managers"], audit.Roles);
         Assert.True(audit.AuthorizationRequired, "Audit lost the class Authorize");
     }

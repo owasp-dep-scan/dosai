@@ -9,8 +9,8 @@ namespace Dosai.Tests;
 // the IL pass anchor one of the flow's nodes on different lines. The source pass anchors a
 // parameter on Roslyn syntax (the enclosing block's opening brace) and a sink on the
 // invocation, while the IL pass anchors both on PDB sequence points (the statement's start),
-// so a cross-pass dedupe key that holds line numbers never matches and both passes' slices
-// survive. docs/commands.md documents the contract: on a built tree each flow is reported
+// so a cross-pass dedupe key that holds line numbers never matched and both passes' slices
+// survived. docs/commands.md documents the contract: on a built tree each flow is reported
 // once. The corpus fixture issue162-paramlines (Dosai.Tests/Corpus/setup.sh) holds the
 // shapes the issue names, a parameter source and a statement split over two lines, plus two
 // calls of one sink name from one chain, whose second flow only the IL pass claims, and its
@@ -157,8 +157,8 @@ public sealed class Issue162BuiltTreeFlowTests
     }
 
     // The mechanism control from the issue: a flow whose nodes both passes place on the same
-    // lines is dropped as a duplicate today, so the duplicates above come from the line
-    // components of the dedupe key and not from a broken cross-pass handover.
+    // lines was dropped as a duplicate even while the key held lines, so the duplicates of the
+    // report came from the key's line components and not from a broken cross-pass handover.
     [SkippableFact]
     public void DataFlows_BuiltTree_SameLineFlow_IsReportedOnce()
     {

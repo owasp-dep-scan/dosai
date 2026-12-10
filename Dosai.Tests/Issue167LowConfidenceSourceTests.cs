@@ -6,17 +6,16 @@ namespace Dosai.Tests;
 // Issue #167: a slice whose source pattern is Low-confidence keeps Severity high.
 // docs/pattern-packs.md promises that a match from a Low-confidence pattern is demoted one
 // severity rank, and TransparencyBuilder.SeverityForPattern implements exactly that, but both
-// AddSlice callers hand it the sink pattern only: the source pass reads the sink pattern's
-// severity and confidence, the assembly pass builds its effective confidence from the sink
-// pattern, and neither reads the source node's matched pattern although both passes record the
-// matched patterns on the node. MintSource and the out-parameter seed mint the summary-seeded
-// source patterns without the originating pattern's confidence, so a source one call away stays
-// high too. The built-in WebForms control-name source carries Confidence Low, so the demotion
-// moves severity on trees that never load a custom pattern file. The sink-side demotion already
-// works, so the sink-Low test below is the report's control. Where source and sink confidences
-// differ, the slice's Confidence row reads the lower of the two, and a source pattern's
-// severity override stays unused because the report claims only the confidence: the closing
-// tests pin that contract on today's code so the fix cannot drift from it.
+// AddSlice callers handed it the sink pattern only: neither read the source node's matched
+// pattern although both passes record the matched patterns on the node, and MintSource and the
+// out-parameter seed minted the summary-seeded source patterns without the originating
+// pattern's confidence, so a source one call away stayed high too. The built-in WebForms
+// control-name source carries Confidence Low, so the demotion moves severity on trees that never
+// load a custom pattern file. The sink-side demotion worked before, so the sink-Low test below
+// is the report's control.
+// The slice's Confidence row reads the lower of its two endpoints' confidences, and a source
+// pattern's severity override stays unused because the report claims only the confidence: the
+// closing tests pin that contract so the source-side change cannot drift from it.
 public sealed class Issue167LowConfidenceSourceTests
 {
     // The report's tree: a custom source pattern with Confidence Low on App.Feed.Next and a
@@ -133,8 +132,8 @@ public sealed class Issue167LowConfidenceSourceTests
         }
         """;
 
-    // The report's main case. Fails on the reported code: the slice reads "high Medium"
-    // although the pattern that starts it is the Low-confidence one.
+    // The report's main case. Before the fix the slice read "high Medium" although the pattern
+    // that starts it is the Low-confidence one.
     [Fact]
     public void DataFlows_SourcePatternWithLowConfidence_DemotesSliceSeverity()
     {
@@ -175,11 +174,11 @@ public sealed class Issue167LowConfidenceSourceTests
             $"the slice read confidence '{slice.Confidence}': it holds the lower of the source's and the sink's confidences, and the originating pattern is the Low one");
     }
 
-    // The report's built-binary case, the same flow through the assembly pass: it builds the
-    // severity decision from the sink pattern alone today, so the IL slice keeps high. The
-    // build is emitted in process, the way the corpus fixtures do it; the source file is then
-    // removed so the source pass claims nothing and this pass's slice survives (the cross-pass
-    // contract of issue #162).
+    // The report's built-binary case, the same flow through the assembly pass, which built the
+    // severity decision from the sink pattern alone and so kept the IL slice high. The build is
+    // emitted in process, the way the corpus fixtures do it; the source file is then removed so
+    // the source pass claims nothing and this pass's slice survives (the cross-pass contract of
+    // issue #162).
     [Fact]
     public void DataFlows_BuiltAssemblyWithLowConfidenceSource_DemotesIlSliceSeverity()
     {
@@ -355,8 +354,8 @@ public sealed class Issue167LowConfidenceSourceTests
     }
 
     // A flow both whose endpoint patterns are Low demotes once, not once per endpoint. It
-    // passes today (the sink side alone demotes); it guards the source-side change against
-    // stacking a second demotion.
+    // passed before the fix (the sink side alone demoted); it guards the source-side change
+    // against stacking a second demotion.
     [Fact]
     public void DataFlows_SourceAndSinkBothLow_DemotesOnce()
     {
@@ -370,7 +369,7 @@ public sealed class Issue167LowConfidenceSourceTests
     // The settled contract on the source pattern's severity override: only a pattern's
     // confidence demotes a slice, because the report claims the confidence and not the
     // severity, so an override on the source alone leaves the sink category's severity in
-    // place. It passes on the reported code and must survive the fix.
+    // place. It passed before the fix and must keep passing.
     [Fact]
     public void DataFlows_SourceSeverityOverrideWithoutLowConfidence_DoesNotDemote()
     {

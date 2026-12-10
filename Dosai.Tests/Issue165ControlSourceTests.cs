@@ -4,30 +4,30 @@ using Xunit;
 namespace Dosai.Tests;
 
 /// <summary>
-///     Issue #165: <c>dataflows</c> decides by a field's name whether a Windows Forms, WPF or
+///     Issue #165: <c>dataflows</c> decided by a field's name whether a Windows Forms, WPF or
 ///     WebForms control read is a source. The built-in source "ASP.NET WebForms control value (by
-///     control name)" (Dosai/DataFlow.cs:1783) is a <c>Code</c> regex anchored at the start of the
-///     operation's text, and the operation walker matches every <c>Code</c> source against that
-///     text (Dosai/DataFlow.cs:5811-5818) before it consults what the read binds to, so a bound
-///     System.Windows.Forms or System.Windows.Controls control read becomes a source only when its
-///     receiver carries one of the conventional prefixes: no built-in source names either
+///     control name)" was a <c>Code</c> regex anchored at the start of the operation's text, and
+///     the operation walker matched it before it consulted what the read binds to, so a bound
+///     System.Windows.Forms or System.Windows.Controls control read became a source only when its
+///     receiver carried one of the conventional prefixes: no built-in source named either
 ///     namespace, so <c>_viewer.Text</c>, <c>this.txtViewer.Text</c> and a VB
-///     <c>Me.txtViewer.Text</c> yield nothing while <c>txtViewer.Text</c> yields a slice. The same
-///     text match fires on reads that bind to nothing control-shaped: a Dictionary loop variable
-///     named <c>input</c> read through <c>.Value</c> becomes a webforms source, and the slice's
-///     severity comes from the sink pattern (Dosai/DataFlow.cs:273), so a program that reads
-///     nothing from outside is reported as a command flow. In the unbound WebForms case the
-///     pattern's comment names (Dosai/DataFlow.cs:1777-1779), a legacy page whose System.Web types
-///     resolve to nothing, the anchor also drops the <c>this.</c>-qualified read of the field the
-///     bare read finds. The bound cases read the corpus fixture issue165-desk
-///     (Dosai.Tests/Corpus/setup.sh) and skip without it, since the WindowsDesktop reference pack
-///     only a restore fetches is what makes the reads bind; restore-only suffices because the
-///     defect and the fix live in the source pass, which never reads a build's output for an
-///     unbuilt tree. On a bound control read the namespace pattern supersedes the name fallback,
-///     so the field's name decides existence only on trees that bind nothing, and the bound tests
-///     pin the one severity such a read reports; the unbound cases stay Low under the confidence
-///     rule of issue #167. An unbound base-qualified read gives no source, the regex naming no
-///     base qualifier; no test pins that, the report naming none either.
+///     <c>Me.txtViewer.Text</c> gave nothing while <c>txtViewer.Text</c> gave a slice. The same
+///     text match fired on reads that bind to nothing control-shaped: a Dictionary loop variable
+///     named <c>input</c> read through <c>.Value</c> became a webforms source, so a program that
+///     reads nothing from outside was reported as a command flow. In the unbound WebForms case, a
+///     legacy page whose System.Web types resolve to nothing, the anchor also dropped the
+///     <c>this.</c>-qualified read of the field the bare read found.
+///     Two <c>Method</c> patterns now judge a bound control read on its declaring type, for
+///     Windows Forms and for WPF beside the WebForms one, and the name pattern stays the fallback
+///     for reads whose receiver is a field or resolves to nothing (<c>ReceiverNameOnly</c>). The
+///     bound cases read the corpus fixture issue165-desk (Dosai.Tests/Corpus/setup.sh) and skip
+///     without it, since the WindowsDesktop reference pack only a restore fetches is what makes
+///     the reads bind; restore-only suffices because the source pass never reads a build's output
+///     for an unbuilt tree. On a bound control read the namespace pattern supersedes the name
+///     fallback, so the field's name decides existence only on trees that bind nothing, and the
+///     bound tests pin the one severity such a read reports; the unbound cases stay Low under the
+///     confidence rule of issue #167. An unbound base-qualified read gives no source, the regex
+///     naming no base qualifier; no test pins that, the report naming none either.
 /// </summary>
 public sealed class Issue165ControlSourceTests
 {
@@ -130,9 +130,9 @@ public sealed class Issue165ControlSourceTests
         }
         """;
 
-    // The report's main reproducer. Fails on the code under test: only txtViewer.Text comes out,
-    // because the anchored name regex drops _viewer.Text and this.txtViewer.Text although all
-    // three reads bind the same System.Windows.Forms.TextBox.Text property.
+    // The report's main reproducer. Before the fix only txtViewer.Text came out, because the
+    // name regex dropped _viewer.Text and this.txtViewer.Text although all three reads bind the
+    // same System.Windows.Forms.TextBox.Text property.
     [SkippableFact]
     public void DataFlows_WinFormsControlReads_AreSourcesWhateverTheFieldIsNamed()
     {
@@ -169,9 +169,9 @@ public sealed class Issue165ControlSourceTests
         Assert.Equal(["high"], SeveritiesOfControlReadSlices(result, WpfControlReads));
     }
 
-    // The report's Visual Basic variant. Fails on the code under test: the pre-fix binary
-    // sources only txtViewer.Text here, the anchored regex missing the underscore field and the
-    // Visual Basic qualifier exactly as it misses their C# spellings.
+    // The report's Visual Basic variant. Before the fix only txtViewer.Text was a source here,
+    // the name regex missing the underscore field and the Visual Basic qualifier exactly as it
+    // missed their C# spellings.
     [SkippableFact]
     public void DataFlows_VisualBasicControlReads_AreSourcesWhateverTheFieldIsNamed()
     {
@@ -187,9 +187,8 @@ public sealed class Issue165ControlSourceTests
         Assert.Equal(["high"], SeveritiesOfControlReadSlices(result, VbControlReads));
     }
 
-    // Run 2 of the reproducer. Fails on the code under test: the anchored name regex matches the
-    // loop variable's text, so the report holds a webforms->command flow for a program that
-    // reads nothing from outside.
+    // Run 2 of the reproducer. Before the fix the name regex matched the loop variable's text,
+    // so the report held a webforms->command flow for a program that reads nothing from outside.
     [Fact]
     public void DataFlows_DictionaryLoopVariableNamedInput_IsNotAWebFormsSource()
     {
@@ -215,8 +214,8 @@ public sealed class Issue165ControlSourceTests
     }
 
     // Run 3 of the reproducer, the unbound case the pattern's comment says the name match exists
-    // for. Fails on the code under test: the this.-qualified read finds nothing although it is
-    // the same field as the bare read the name fallback does find.
+    // for. Before the fix the this.-qualified read found nothing although it is the same field
+    // as the bare read the name fallback found.
     [Fact]
     public void DataFlows_UnboundWebFormsPage_ThisQualifiedControlReadIsASource()
     {

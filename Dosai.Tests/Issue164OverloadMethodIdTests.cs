@@ -16,8 +16,8 @@ namespace Dosai.Tests;
 ///     methods, the calls the never-called overload makes attributed to the called one, the
 ///     uncalled overload missing from <c>DeadCode</c>, and a <c>dataflows</c> exploit chain
 ///     from the cli entry point to the process start that lives only in the uncalled overload.
-///     The id of a member with neither a passing convention nor type parameters keeps today's
-///     spelling, which the anchor assertion pins.
+///     The id of a member with neither a passing convention nor type parameters keeps the
+///     spelling it had before, which the anchor assertion pins.
 /// </summary>
 public class Issue164OverloadMethodIdTests
 {

@@ -4,16 +4,16 @@ using Xunit;
 namespace Dosai.Tests;
 
 /// <summary>
-///     Issue #163: the two built-in <c>CopyTo</c> file sinks of the default pattern pack match
-///     in-memory copies and miss the async upload copy. The <c>Name</c>/<c>Exact</c>/<c>CopyTo</c>
-///     sink is compared with the method's bare name and the <c>Code</c>/<c>Contains</c>/<c>CopyTo(</c>
+///     Issue #163: the two built-in <c>CopyTo</c> file sinks of the default pattern pack matched
+///     in-memory copies and missed the async upload copy. The <c>Name</c>/<c>Exact</c>/<c>CopyTo</c>
+///     sink was compared with the method's bare name and the <c>Code</c>/<c>Contains</c>/<c>CopyTo(</c>
 ///     sink with the call's text, so <c>string.CopyTo</c>, <c>Array.CopyTo</c>,
 ///     <c>ReadOnlySpan&lt;char&gt;.CopyTo</c>, a <c>TryCopyTo(</c> whose text holds the pattern and a
-///     <c>CopyTo</c> of the app's own type all come out as high <c>cli-&gt;file</c> flows although the
-///     app writes no file, while <c>IFormFile.CopyToAsync</c> matches neither pattern although
-///     docs/pattern-packs.md lists <c>CopyTo</c> under the upload and file copy helpers. Both sinks
-///     live in the defaults every scan without a <c>--patterns</c> file uses, so every test here
-///     runs them.
+///     <c>CopyTo</c> of the app's own type all came out as high <c>cli-&gt;file</c> flows although the
+///     app writes no file, while <c>IFormFile.CopyToAsync</c> matched neither pattern although
+///     docs/pattern-packs.md lists <c>CopyTo</c> under the upload and file copy helpers. The sinks
+///     that replaced them are in the defaults every scan without a <c>--patterns</c> file uses, so
+///     every test here runs them.
 /// </summary>
 public sealed class Issue163CopyToSinkTests
 {
@@ -126,9 +126,9 @@ public sealed class Issue163CopyToSinkTests
     ];
 
     // Check A of the reproducer: no in-memory copy is a file sink, neither as a slice's sink nor
-    // as a sink node (the combined tree marks `TryCopyTo` sinks that no slice references). On the
-    // baseline every row here is a high `cli->file` flow matched by the bare `CopyTo` name
-    // pattern and the `CopyTo(` text pattern.
+    // as a sink node (the combined tree marks `TryCopyTo` sinks that no slice references).
+    // Before the fix every row here was a high `cli->file` flow matched by the bare `CopyTo`
+    // name pattern and the `CopyTo(` text pattern.
     [Fact]
     public void DataFlows_InMemoryCopyToCalls_AreNotFileSinks()
     {
@@ -159,7 +159,7 @@ public sealed class Issue163CopyToSinkTests
     }
 
     // Check B of the reproducer: the upload copy the docs list under the file copy helpers. The
-    // `IFormFile.CopyToAsync` call matched the `IFormFile` source pattern on the baseline but
+    // `IFormFile.CopyToAsync` call matched the `IFormFile` source pattern before the fix but
     // neither `CopyTo` sink, so the report held no slice at all.
     [Fact]
     public void DataFlows_UploadCopyToAsync_IsAFileSink()
@@ -184,8 +184,8 @@ public sealed class Issue163CopyToSinkTests
     }
 
     // The report's control: the sync overload of the same copy must keep flowing, so the fix
-    // cannot drop the upload copy surface as a whole. It passes on the baseline as well as the
-    // fix, by design: it guards against over-narrowing rather than at the defect.
+    // cannot drop the upload copy surface as a whole. It passed before the fix as well, by
+    // design: it guards against over-narrowing rather than at the defect.
     [Fact]
     public void DataFlows_UploadSyncCopyTo_KeepsItsFileSlice()
     {
@@ -202,7 +202,7 @@ public sealed class Issue163CopyToSinkTests
 
     // The fallback's positive side, the behavior AGENTS.md keeps for legacy trees with missing
     // references: a CopyTo on an unresolved type has no declaring type to resolve, so its bare
-    // name and its call text stay file sinks. This holds on the baseline too; it pins the two
+    // name and its call text stay file sinks. This held before the fix too; it pins the two
     // fallback patterns against a change that drops them, while the in-memory test above pins
     // their gate against a change that lets them match a resolved call again.
     [Fact]
@@ -236,7 +236,7 @@ public sealed class Issue163CopyToSinkTests
     // The destination parameter names the new sinks' SinkParameters depend on (`destination` of
     // Stream.CopyTo, read here from the .NET 11 metadata): a tainted destination must stay the
     // copy's argument 0, so a future rename fails this test instead of silently dropping the
-    // flows. Like the fallback pin, this holds on the baseline too (the bare CopyTo name counted
+    // flows. Like the fallback pin, this held before the fix too (the bare CopyTo name counted
     // every argument); it guards the parameter list, not the defect.
     [Fact]
     public void DataFlows_StreamCopyTo_TaintedDestinationIsSinkArgumentZero()
