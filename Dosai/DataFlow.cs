@@ -6681,19 +6681,50 @@ public static partial class DataFlowAnalyzer
 
         // The statement whose sequence point the assembly pass anchors the same call at: the
         // sink's enclosing statement, else its arrow clause or initializer, else the node's own
-        // lines. Line directives map the PDB's lines away from these physical ones, which the
-        // statement's own mapped span reports.
+        // lines. A compound statement's span would also cover the statements embedded in it,
+        // and the source walk reports a chain at its first sink only, so a sink in a compound
+        // statement's header claims the header's part alone (an if/while/do condition, a for
+        // header part, a foreach/using/lock/switch expression): a whole-statement claim would
+        // swallow a different call site inside an embedded statement, whose flow only the
+        // assembly pass claims. Line directives map the PDB's lines away from these physical
+        // ones, which the part's own mapped span reports.
         private static SinkStatementSpan SinkStatementSpanFor(SyntaxNode syntax)
         {
             var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax>().FirstOrDefault()
                 ?? syntax;
+            span = HeaderHoldingTheSink(span, syntax) ?? span;
             var location = span.GetLocation();
             var lineSpan = location.GetLineSpan();
             var mappedSpan = location.GetMappedLineSpan();
             return new SinkStatementSpan(lineSpan.StartLinePosition.Line + 1, lineSpan.EndLinePosition.Line + 1, mappedSpan.StartLinePosition.Line != lineSpan.StartLinePosition.Line);
         }
+
+        // The header part of the compound statement <paramref name="statement" /> that holds
+        // the sink, or null when the statement is not one of the compound statements or the
+        // sink sits outside its header: a sink inside an embedded statement claims that
+        // statement, which the ancestor walk above already found, and a statement with no
+        // header expression keeps the span of the whole statement it always had.
+        private static SyntaxNode? HeaderHoldingTheSink(SyntaxNode statement, SyntaxNode sink) => statement switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.WhileStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.DoStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.CommonForEachStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.UsingStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink) ?? PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.LockStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.SwitchStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink)
+                ?? (SyntaxNode?)part.Initializers.FirstOrDefault(initializer => initializer.Span.Contains(sink.Span))
+                ?? PartHolding(part.Condition, sink)
+                ?? part.Incrementors.FirstOrDefault(incrementor => incrementor.Span.Contains(sink.Span)),
+            _ => null,
+        };
+
+        // <paramref name="part" /> when the sink the span is claimed for sits inside it, else null.
+        private static SyntaxNode? PartHolding(SyntaxNode? part, SyntaxNode sink) =>
+            part is not null && part.Span.Contains(sink.Span) ? part : null;
 
         public void AddEdges(IEnumerable<string> sourceIds, string targetId, string kind, SyntaxNode syntax, string sourceFilePath, string? label)
         {
@@ -6755,7 +6786,8 @@ public static partial class DataFlowAnalyzer
             // The source pass claims its flows without consulting the set (its own _sliceKeys
             // guard intra-pass duplicates), so two same-line slices of this pass never merge;
             // the assembly pass then drops what the claims already hold (issue #131). Since
-            // issue #162 a claim carries its sink's statement span: the key holds no lines (the
+            // issue #162 a claim carries its sink's statement span, the header part alone when
+            // the sink sits in a compound statement's header: the key holds no lines (the
             // passes anchor a node differently), and the span tells a claimed flow from another
             // call site of the same sink name that this walk never claims (it reports a chain
             // at its first sink).

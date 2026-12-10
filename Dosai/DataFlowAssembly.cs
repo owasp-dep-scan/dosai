@@ -5381,11 +5381,13 @@ public static partial class DataFlowAnalyzer
             // differently (the source pass on Roslyn syntax, this pass on the statement's
             // sequence point), so no line matches across passes and a key that held them left
             // every flow reported once per pass. A claimed key is this flow when the sink sits
-            // inside a claimed sink's statement, because both passes anchor a statement alike;
-            // a sink outside every claimed statement of the key is another call site of the
-            // same sink name, a distinct flow the source walk did not claim (it reports a chain
-            // at its first sink). A file with line directives maps the PDB's lines away from
-            // the source pass's physical ones, so there the key alone decides.
+            // inside a claimed sink's statement or the header part of one (a compound
+            // statement's claim covers only the part that holds its sink), because both passes
+            // anchor a statement alike; a sink outside every claimed statement and header of
+            // the key is another call site of the same sink name, a distinct flow the source
+            // walk did not claim (it reports a chain at its first sink). A file with line
+            // directives maps the PDB's lines away from the source pass's physical ones, so
+            // there the key alone decides.
             // A node whose document did not resolve into the tree carries only a file name, so
             // such a flow is compared with the source pass's name-keyed fingerprints.
             var byFileName = _unresolvedNodeIds.Contains(sourceNode!.Id) || _unresolvedNodeIds.Contains(sinkNode.Id);

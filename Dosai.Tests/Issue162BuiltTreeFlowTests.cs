@@ -79,6 +79,40 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
+    // The compound-statement shapes of the review: an if condition and a using header hold a
+    // chain's first sink while an embedded statement holds its second. The source walk reports
+    // each chain at its first sink, so the claim must cover the header part alone: a claim of
+    // the whole statement swallowed the embedded statement's call site, and the flow only the
+    // assembly pass finds disappeared (one slice where each site owes one).
+    private const string CompoundStatementSource = """
+        namespace FlowApp;
+
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                InIf(args[0]);
+                InUsing(args[1]);
+            }
+
+            public static void InIf(string input)
+            {
+                if (System.Diagnostics.Process.Start(input) != null)
+                {
+                    System.Diagnostics.Process.Start(input);
+                }
+            }
+
+            public static void InUsing(string input)
+            {
+                using (var started = System.Diagnostics.Process.Start(input))
+                {
+                    System.Diagnostics.Process.Start(input);
+                }
+            }
+        }
+        """;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Converters = { new JsonStringEnumConverter() }
@@ -206,6 +240,34 @@ public sealed class Issue162BuiltTreeFlowTests
 
         var flow = Assert.Single(AnalyzeFlows(fixture.Root), flow => flow.Key == "Program.cs|ReadLine|WriteAllText|cli|file|0");
         Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
+    }
+
+    // The compound-statement shapes of the review, on a build emitted in process: each shape's
+    // embedded statement keeps the flow only the assembly pass claims (lines 15 and 23, whose
+    // sink a whole-statement span used to swallow), beside the source pass's slice at the
+    // header's sink, the chain's first (lines 13 and 21).
+    [Fact]
+    public void DataFlows_EmittedBuild_CompoundStatementHeadersClaimTheirPartAlone()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), CompoundStatementSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), CompoundStatementSource);
+
+        var flows = AnalyzeFlows(fixture.Root);
+        // The using header holds two source slices at one site: the source walk visits the
+        // resource expression as the statement's expression and as the initializer's value, and
+        // that double is older than issue #162 (the base build reports it too), so the
+        // once-per-site assertion does not apply to this fixture and the rows are pinned as
+        // they are.
+        Assert.Equal(
+            ["13 SourceRoslynDirect", "15 AssemblyIlDirect", "21 SourceRoslynDirect", "21 SourceRoslynDirect", "23 AssemblyIlDirect"],
+            flows
+                .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
     }
 
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
