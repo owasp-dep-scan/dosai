@@ -6788,6 +6788,7 @@ public static partial class DataFlowAnalyzer
             Microsoft.CodeAnalysis.CSharp.Syntax.DoStatementSyntax part => PartHolding(part.Condition, sink),
             Microsoft.CodeAnalysis.CSharp.Syntax.CommonForEachStatementSyntax part => PartHolding(part.Expression, sink),
             Microsoft.CodeAnalysis.CSharp.Syntax.UsingStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink) ?? PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.FixedStatementSyntax part => PartHolding(part.Declaration, sink),
             Microsoft.CodeAnalysis.CSharp.Syntax.LockStatementSyntax part => PartHolding(part.Expression, sink),
             Microsoft.CodeAnalysis.CSharp.Syntax.SwitchStatementSyntax part => PartHolding(part.Expression, sink),
             Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink)

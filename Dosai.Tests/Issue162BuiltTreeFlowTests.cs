@@ -113,6 +113,39 @@ public sealed class Issue162BuiltTreeFlowTests
         }
         """;
 
+    private const string FixedStatementSource = """
+        using System.Diagnostics;
+
+        namespace FlowApp;
+
+        public static unsafe class Program
+        {
+            public static void Main(string[] args)
+            {
+                InFixed(args[0]);
+            }
+
+            public static void InFixed(string input)
+            {
+                fixed (char* name = Process.Start(input).ProcessName)
+                {
+                    Process.Start(input);
+                }
+            }
+        }
+        """;
+
+    private const string UnsafeProjectSource = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net11.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+          </PropertyGroup>
+        </Project>
+        """;
+
     // Compound statements whose header expression starts below the keyword (after `if (`,
     // `else if (`, `while (`, `lock (`, `switch (`, and a do statement's `while (`): the
     // assembly pass anchors the call on the keyword's line while the source pass anchors it
@@ -362,6 +395,27 @@ public sealed class Issue162BuiltTreeFlowTests
         // they are.
         Assert.Equal(
             ["13 SourceRoslynDirect", "15 AssemblyIlDirect", "21 SourceRoslynDirect", "21 SourceRoslynDirect", "23 AssemblyIlDirect"],
+            flows
+                .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
+    }
+
+    [Fact]
+    public void DataFlows_EmittedBuild_FixedStatementHeaderClaimsItsPartAlone()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), FixedStatementSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), UnsafeProjectSource);
+        EmitFixture.EmitApplicationWithUnsafeCode(Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), "App",
+            (Path.Combine(fixture.Root, "obj", "Release", "net11.0", "App.GlobalUsings.g.cs"), "global using System;\nglobal using System.IO;"),
+            (Path.Combine(fixture.Root, "Program.cs"), FixedStatementSource));
+
+        var flows = AnalyzeFlows(fixture.Root);
+        Assert.Equal(
+            ["14 SourceRoslynDirect", "16 AssemblyIlDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")

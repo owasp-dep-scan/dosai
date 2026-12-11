@@ -26,6 +26,9 @@ internal static class EmitFixture
     public static string EmitApplication(string dllPath, string assemblyName, params (string Document, string Text)[] trees) =>
         Compile(dllPath, assemblyName, trees, [], new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
 
+    public static string EmitApplicationWithUnsafeCode(string dllPath, string assemblyName, params (string Document, string Text)[] trees) =>
+        Compile(dllPath, assemblyName, trees, [], new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release, allowUnsafe: true));
+
     /// <summary>
     ///     Compiles Visual Basic source trees into the build of an application at
     ///     <paramref name="dllPath" />, with its portable PDB beside it, and returns that path: the
