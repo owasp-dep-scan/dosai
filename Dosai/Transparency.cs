@@ -5,7 +5,7 @@ namespace Depscan;
 
 public sealed class AnalysisMetadata
 {
-    public string SchemaVersion { get; set; } = "5.1.0";
+    public string SchemaVersion { get; set; } = "5.2.0";
     public string AnalyzerVersion { get; set; } = typeof(Dosai).Assembly.GetName().Version?.ToString() ?? "4.1.0";
     public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow;
     public string? InputPath { get; set; }
@@ -269,13 +269,16 @@ public static class TransparencyBuilder
     };
 
     /// <summary>
-    ///     CLI entry-point method names. `<Main>$` is the compiler-synthesized entry point for
-    ///     top-level statements (the default `dotnet new console` template); declared entry points,
-    ///     including the `async Task`/`Task&lt;int&gt;`/`int` variants, are all literally named Main.
+    ///     CLI entry-point method names of a source analysis, where the compilation knows the real
+    ///     entry point. `<Main>$` is the compiler-synthesized entry point for top-level statements
+    ///     (the default `dotnet new console` template); declared entry points, including the
+    ///     `async Task`/`Task&lt;int&gt;`/`int` variants, are all literally named Main. Rows read
+    ///     from an assembly do not match by name: the assembly names its own entry point
+    ///     (<see cref="Method.IsAssemblyEntryPoint" />, issue #166).
     /// </summary>
     internal static bool IsCliEntryPointName(string? name) => name is "Main" or "<Main>$";
 
-    public static List<EntryPoint> BuildEntryPoints(IEnumerable<ApiEndpoint> apiEndpoints, IEnumerable<Method>? methods = null)
+    public static List<EntryPoint> BuildEntryPoints(IEnumerable<ApiEndpoint> apiEndpoints, IEnumerable<Method>? methods = null, string? root = null)
     {
         var entries = new List<EntryPoint>();
         var index = 0;
@@ -309,7 +312,44 @@ public static class TransparencyBuilder
 
         if (methods is not null)
         {
-            foreach (var method in methods.Where(m => IsCliEntryPointName(m.Name)))
+            // A source row is the CLI entry point when the compiler's name match says so. A row
+            // read from an assembly is one only when the assembly itself named it (issue #166):
+            // the public-member inventory holds every public member that shares the name and
+            // misses the private Main, so the name alone decided neither the entry point's
+            // presence nor its absence. An assembly row folds onto the source row of the member
+            // it names only when the assembly is the build of that source, so a build left
+            // inside a source tree reports one entry point for one Main instead of two rows in
+            // two id spellings; two applications in one scan root share the dotnet new console
+            // entry-point name (global-namespace Program.<Main>$), and each keeps the entry
+            // point the assembly it was built from names, with its own reachability walk.
+            var cliMethods = new List<Method>();
+            var sourceNames = new HashSet<(string? Namespace, string? Class, string? Name)>();
+            foreach (var method in methods)
+            {
+                if (method.SourceSignature is not null && IsCliEntryPointName(method.Name))
+                {
+                    cliMethods.Add(method);
+                    sourceNames.Add(MemberNameIdentity(method));
+                }
+            }
+
+            foreach (var method in methods)
+            {
+                if (!method.IsAssemblyEntryPoint) continue;
+                if (sourceNames.Contains(MemberNameIdentity(method))
+                    && (root is null || method.FullPath is not { } fullPath
+                        || TreeFrameworks.IsBuiltFromSource(root, fullPath)))
+                {
+                    // The member the source analysis already read, from the build of that
+                    // source. A row whose build nothing in the tree owns (a copy dropped beside
+                    // the sources) keeps the entry point the assembly named.
+                    continue;
+                }
+
+                cliMethods.Add(method);
+            }
+
+            foreach (var method in cliMethods)
             {
                 entries.Add(new EntryPoint
                 {
@@ -330,6 +370,14 @@ public static class TransparencyBuilder
 
         return entries;
     }
+
+    /// <summary>
+    ///     Identity of a member name across the two row shapes the merged list holds: reflection
+    ///     spells the global namespace null where the source rendering spells it "&lt;global
+    ///     namespace&gt;", the same matching the constructor identities make (issue #166).
+    /// </summary>
+    private static (string? Namespace, string? Class, string? Name) MemberNameIdentity(Method method) =>
+        (method.Namespace is "" or "<global namespace>" ? null : method.Namespace, method.ClassName, method.Name);
 
     public static List<PackageReachability> BuildPackageReachability(CallGraph callGraph, IEnumerable<DataFlowSlice>? slices = null, IEnumerable<Dependency>? dependencies = null)
     {
@@ -1496,6 +1544,24 @@ public static class TransparencyBuilder
         };
     }
 
+    /// <summary>
+    ///     The lower of the source's and the sink's pattern confidences, so a slice row never
+    ///     reads higher than the least confident pattern that produced it and the severity
+    ///     demotion applies once whichever endpoint matched the Low-confidence pattern.
+    ///     Unknown values count as Medium.
+    /// </summary>
+    public static string LowerConfidence(string? first, string? second)
+    {
+        static int Rank(string? confidence) => confidence switch
+        {
+            var value when string.Equals(value, "Low", StringComparison.OrdinalIgnoreCase) => 0,
+            var value when string.Equals(value, "High", StringComparison.OrdinalIgnoreCase) => 2,
+            _ => 1
+        };
+
+        return Rank(first) <= Rank(second) ? first ?? "Medium" : second ?? "Medium";
+    }
+
     public static string ToMarkdownReport(DataFlowResult result)
     {
         var lines = new List<string>
@@ -1672,4 +1738,41 @@ public static class TransparencyBuilder
 
     private static string WeaknessKey(WeaknessCandidate weakness) =>
         $"{weakness.Kind}:{weakness.Cwe}:{weakness.SourceLocation}->{weakness.SinkLocation}:{weakness.Severity}";
+}
+
+/// <summary>
+///     Each source node's confidence for one data-flow pass: the lowest confidence of the
+///     patterns that made the node a source, so a slice is demoted by its source's match as
+///     well as by its sink's (issue #167). The node keeps the patterns' texts for the report;
+///     the decision over the pattern objects is made once, here. Each pass owns one table and
+///     writes it where it creates its nodes. Both passes walk sequentially, so the table needs
+///     no synchronization.
+/// </summary>
+internal sealed class SourceConfidenceTable
+{
+    private readonly Dictionary<string, string> _byNodeId = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     Records the confidence of a node that is a source and matched a pattern; a node that
+    ///     is not, or matched nothing, is left to read the default.
+    /// </summary>
+    public void Record(DataFlowNode node, bool isSource, IReadOnlyCollection<DataFlowPattern> matchedPatterns)
+    {
+        if (!isSource || matchedPatterns.Count == 0)
+        {
+            return;
+        }
+
+        var confidence = "High";
+        foreach (var pattern in matchedPatterns)
+        {
+            confidence = TransparencyBuilder.LowerConfidence(confidence, pattern.Confidence);
+        }
+
+        _byNodeId[node.Id] = confidence;
+    }
+
+    /// <summary>The recorded confidence of a source node, Medium for none recorded and for no node.</summary>
+    public string Of(DataFlowNode? node) =>
+        node is not null && _byNodeId.TryGetValue(node.Id, out var confidence) ? confidence : "Medium";
 }

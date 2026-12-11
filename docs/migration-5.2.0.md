@@ -1,0 +1,174 @@
+# Migration to schema 5.2.0
+
+Schema 5.2.0 ships with Dosai 5.2.0, the December 2026 batch of report fixes. It builds on
+[migration-5.1.0.md](migration-5.1.0.md); a consumer moving from 5.0.0 reads both guides. No
+property is added, renamed or removed. The changes are in the values of existing rows. Three of
+them change ids a consumer may have matched: the method ids of by-ref and generic overloads
+reach every id that names such a method, the id of a CLI entry point ends with the path of
+its file, and on an assembly-only scan a private entry method takes the inventory's spelling.
+
+## Method ids of by-ref and generic overloads (issue #164, behavioral, breaking for those ids)
+
+The method id took its name from Roslyn's `MetadataName`, which carries no generic arity for
+methods, and rendered every parameter as its type alone, so `ref`, `out` and `in` never reached
+the id. Two overloads that differed only by the passing convention or by the number of type
+parameters shared one id, and the call graph held one node for both.
+
+An id now carries the metadata arity marker on a generic method's name (`Run`1`) and spells the
+passing convention of a `ref`, `out`, `in` or `ref readonly` parameter as the by-ref suffix the
+IL signature decoder writes (`int&`). Every id-bearing output renders through
+`FormatMethodSignature`, so `Methods[].SourceSignature`, the call-graph node ids, the
+data-flow caller, callee and sink ids and the framework providers' `MethodIds` move together
+and stay one id per member.
+
+A consumer that matched the old id of such a method no longer finds it. The calls and sinks of
+an overload nobody calls are no longer attributed to its sibling, the uncalled overload is
+listed in `DeadCode`, and an exploit chain no longer runs from an entry point to a sink in a
+method no entry point reaches. `docs/compiler-engineering.md` describes the id format.
+
+## The CLI entry point of an assembly is the method the assembly names (issue #166, behavioral)
+
+`methods` took the CLI entry points of assembly rows from the public-member inventory, so every
+row named `Main` or `<Main>$` became an entry point. The entry method is usually private, a
+declared `Main` or the compiler's `<Main>` wrapper of top-level statements and of
+`async Task Main`, and the inventory holds public members only. An assembly scan missed its
+entry point, listed an enum's literal field named `Main` as an entry point with no method behind
+it, and reachability from the real entry point came out empty.
+
+An assembly row is a CLI entry point now only when the assembly itself names it
+(`Assembly.EntryPoint`). Its row joins `Methods` when the public-member inventory lacks it, and
+no other member of that assembly is reported as an entry point. The `Main`/`<Main>$` name
+match still decides source rows, where the compilation knows the real entry point, and an
+assembly row folds onto the source row of the member it names only when the assembly is the
+tree's own build, so a `bin/` folder inside a scanned source tree gives one entry point per
+`Main` instead of two rows in two spellings. A tree whose build is an `async Task Main` reports
+two: the source `Main` and the assembly's `<Main>` wrapper are two methods. The wrapper's entry
+point reaches only itself there, because the call graph leaves the tree's `bin/` folder to the
+source analysis, which knows nothing of the compiler's wrapper; reachability of the application
+is read from the source row of `Main`.
+
+The id of a CLI entry point ends with the path of the row's file, relative to the scan root:
+`ep:Cli#::Program.Main(string[]):System.Threading.Tasks.Task<int>@Program.cs` for a source row,
+and for an assembly row the assembly's path, as in
+`ep:Cli#::.Program.<Main>(System.String[]):System.Int32@bin/Debug/net11.0/App.dll`. Two
+applications in one scan root spell the `dotnet new console` entry point alike (global-namespace
+`Program.<Main>$`), and the path keeps their ids apart, so each keeps its own reachability walk.
+
+A private entry method, which no scan reported before, is named in the inventory's spelling:
+`Program.<Main>(string[]):int` is `.Program.<Main>(System.String[]):System.Int32`, and the
+`dotnet new console` wrapper `Program.<Main>$(string[])` is
+`.Program.<Main>(System.String[]):System.Void`. The new spelling is in the entry method's
+call-graph node id, in the source ids of its `MethodCalls` rows and in its `Reachability.NodeId`,
+and its reachability row gains depth 0. A public entry method was already named that way, so
+only the suffix of its entry-point id changes for it. The
+`dataflows` command keeps its own rule, the `cli` source nodes of a method named `Main` or
+`<Main>$`, so its `EntryPoints` do not change.
+
+The frozen graph-export goldens `callgraph.graphml` and `callgraph.gexf` are regenerated for
+this change.
+
+## A call keeps the overload it calls (issue #168, fix)
+
+On a tree that holds a build of its own projects, the call graph matches the IL record of a
+call onto the source method by id. An id that names a generic instantiation never matches a
+source id exactly, so it goes through a fallback. That fallback keyed a method by its name with
+every generic group and arity marker stripped, and the first mapping under a key won, so the IL
+record of a call to one overload was rewritten onto another overload of the same name,
+sometimes onto a member of another class: `Main` gained an edge to a method nothing calls, the
+overload really called lost its edge, and an overload nobody calls dropped out of `DeadCode`.
+
+The fallback key now keeps the parameter list, with the spellings the renderers choose
+differently made alike, and refuses an identity that several mapped methods share, or that
+instantiates a generic arity the mapped member does not have. A refused id stays unmapped and
+keeps its instantiated form in `MethodNode.GenericInstantiation`. Reports of such trees carry
+the edges between the overloads actually called, list an uncalled overload in `DeadCode` again,
+and name some calls by their instantiated id where they named a sibling overload before.
+`docs/compiler-engineering.md` describes the key.
+
+## Visual Basic MVC controllers read the model ASP.NET routes by (issues #170 and #161, behavioral)
+
+A source scan of a Visual Basic ASP.NET Core web project reported MVC endpoints without the
+controller's class-level `[Route]` prefix and named an action inherited from a base controller
+after the base class. The MVC provider now runs for Visual Basic compilations as it does for
+C#: a class `[Route]` prefixes its actions' templates, an inherited action names the deriving
+controller with the base as `DeclaringType`, and the per-project route scoping of issue #173
+holds for Visual Basic controllers as well. Reports of C# trees are unchanged.
+
+The syntax-only rows are kept only where no provider endpoint names the same method in the
+same file and type, so a verb-attributed method of a type that is no controller keeps its row.
+
+On a tree with no project file, where the compilation binds no ASP.NET reference, the named
+arguments of a Visual Basic attribute are read from the attribute's own syntax. The name is
+matched case-insensitively over `Route`, `Name`, `Order`, `Roles`, `Policy` and
+`AuthenticationSchemes`, and a `Nothing` literal fills nothing, the way ASP.NET reads null.
+`<AcceptVerbs("GET", "POST", Route:="accept")>` therefore maps both verbs under the class
+route with the template appended, the list ASP.NET Core builds for the same controller.
+
+## One flow per built tree (issue #162, fix)
+
+On a built tree, `dataflows` reported one flow twice whenever the source pass and the assembly
+pass anchored one of its nodes on different lines, because the key that pairs the two passes
+held the source and sink line numbers. The key now holds the files, the sink name, the
+categories and the argument index, and each claimed key carries the claimed sink's statement
+span. Reports of built trees carry fewer duplicate `Slices`; a tree that is only parsed is
+unchanged.
+
+## File copy sinks match the real copy surface (issue #163, behavioral)
+
+The default pattern pack matched the bare `CopyTo` name against every method and the `CopyTo(`
+text against every call, so `string.CopyTo`, `Array.CopyTo`, `ReadOnlySpan<char>.CopyTo` and a
+`CopyTo` on the application's own type came out as `cli->file` flows although the application
+writes no file, and `IFormFile.CopyToAsync` matched neither pattern.
+
+The file sinks now name `System.IO.Stream.CopyTo`, `System.IO.Stream.CopyToAsync`,
+`System.IO.FileInfo.CopyTo` and the upload copies of
+`Microsoft.AspNetCore.Http.IFormFile`; the sink's tainted parameters are the receiver and the
+destination argument, except `System.IO.FileInfo.CopyTo`, whose `destFileName` argument alone
+is tainted. The bare `CopyTo` name and the `CopyTo(` text stay sinks for calls that
+bind nothing only, through the new `UnboundOnly` flag of the built-in sink patterns, which a
+custom pattern file cannot set: the flag is kept out of the report and out of the pattern
+files' schema. `Patterns[]` in the `dataflows` report lists the pack as it now is: the two
+`CopyTo` rows renamed (`Stream copy`, `Unresolved stream/file copy`) and the file-copy and
+upload-copy rows added. Reports lose the
+slices of in-memory copies, gain the `http->file` slice of an upload copy, and a package whose
+application flows all ended at an in-memory copy drops to `Low` reachability confidence.
+
+## A slice carries the lower of its endpoints' confidence (issue #167, fix)
+
+`Slices[].Confidence` is the lower of the source pattern's and the sink pattern's confidence,
+and the one-rank severity demotion of a `Low` confidence applies when either endpoint matched
+it. A flow that starts at the built-in WebForms control-name source, or at a `Low` confidence
+source of a custom pattern file, no longer keeps severity `high`. Method summaries and member
+facts carry the lowest confidence of the source patterns behind their categories, so a source
+propagated across methods keeps it.
+
+## Windows Forms and WPF control values are sources by their type (issue #165, behavioral)
+
+The built-in `webforms` sources judged a control read by the conventional name of its receiver
+alone, so a text box was a source when its field was called `txtViewer` and not when the field
+was called `_viewer`, and a `Dictionary` loop variable named `input` read through `.Value`
+became a source for a program that reads nothing from outside.
+
+Three namespace patterns now judge a bound control read on its declaring type, for
+`System.Web.UI`, `System.Windows.Forms` and `System.Windows.Controls`, at `Medium`
+confidence. The conventional-name pattern stays as the fallback, at `Low` confidence, for a
+read whose receiver is a field or resolves to nothing, through the new `ReceiverNameOnly`
+flag of the built-in source pattern: like `UnboundOnly`, the flag is kept out of the report,
+so a custom pattern file cannot set it. The receiver rule holds in the summary collector too, the way the graph
+walk's matcher applies it, so a helper that reads `input.Value` off a parameter seeds no
+`webforms` source across the method boundary, whatever carries the value back: a return, an
+`out` assignment or a field write. `docs/pattern-packs.md` lists the pattern set as it now is.
+
+## Assemblies in a package repository folder are the package's own (issue #160, fix)
+
+`methods` read the package's own tool assemblies under an in-tree `packages/` folder as the
+application's code, and reported the package reachable with `High` confidence for an
+application whose source never calls it. A file under `packages/<id>.<version>/`, under
+`packages/<lowercased id>/<version>/`, or under a folder that a `project.assets.json`
+`packageFolders` entry declares is now that package's dependency whatever the restore tables
+say: its rows stay out of `Methods`, `MethodCalls` and `CallGraph`, its purl names the package,
+and a real call into the package still binds and carries the purl. The rule stops at the scan
+root: a `--path` that is itself a package repository folder, in either layout, analyzes that
+package as the application, and so does a root at the repository folder itself or at one
+package's id folder of all its versions, when nothing else under the root is application code,
+so `Methods`, `MethodCalls` and `CallGraph` answer that content instead of coming out empty.

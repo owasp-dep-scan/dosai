@@ -4184,6 +4184,8 @@ class PurlFlow
         using var tempDirectory = new TemporaryDirectory();
         File.WriteAllText(Path.Combine(tempDirectory.Path, "AdvancedFlow.cs"), """
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 
 class Upload { public FileLike File { get; set; } = new(); }
 class FileLike { public void CopyTo(object stream) { } }
@@ -4195,6 +4197,9 @@ class AdvancedFlow
         var psi = new ProcessStartInfo($"/bin/{args[0]}");
         var upload = new Upload();
         upload.File.CopyTo(new object());
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes(args[0]));
+        using var target = new MemoryStream();
+        source.CopyTo(target);
     }
 
     static void Save(Upload model)
@@ -4211,7 +4216,15 @@ class AdvancedFlow
 
         Assert.NotNull(result);
         Assert.Contains(result.Slices, slice => slice.SinkCategory == "command");
-        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 });
+        // The stream copy is the file sink, its tainted argument the receiver the patterns name
+        // (`this` holds the copied bytes), and the pattern it matched is the resolved copy sink,
+        // which the bare name of the baseline could not have produced. The app's own CopyTo
+        // binds, so the unresolved-only fallback must not turn it into a sink (issue #163).
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        Assert.Contains(result.Slices, slice => slice is { SinkCategory: "file", SinkArgumentIndex: -1 }
+            && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal)
+            && nodes[slice.SinkId].MatchedPatterns.Contains("System.IO.Stream.CopyTo", StringComparer.Ordinal));
+        Assert.DoesNotContain(result.Slices, slice => (nodes[slice.SinkId].Symbol ?? "").Contains("FileLike.CopyTo", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -4656,7 +4669,7 @@ class Program
         Assert.Contains(methodsSlice.ApiEndpoints ?? [], endpoint => endpoint is { HttpMethod: "GET", Route: "api/[controller]/{id}", Path: "/api/Orders/{id}", FilePath: "Endpoints.cs" } && endpoint.RawUrls.Contains("https://api.example.test/orders/"));
         Assert.Contains(methodsSlice.ApiEndpoints ?? [], endpoint => endpoint is { HttpMethod: "POST", Route: "/upload", Path: "/upload", EndpointKind: "MinimalApi" });
         Assert.NotNull(methodsSlice.Metadata);
-        Assert.Equal("5.1.0", methodsSlice.Metadata.SchemaVersion);
+        Assert.Equal("5.2.0", methodsSlice.Metadata.SchemaVersion);
         Assert.Contains(methodsSlice.EntryPoints ?? [], entryPoint => entryPoint is { Kind: "HttpController", Route: "/api/Orders/{id}" });
     }
 

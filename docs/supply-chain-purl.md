@@ -81,6 +81,8 @@ The first three steps consult the package tables by name alone, so they answer e
 
 Matching is by whole names only. A package's last name segment is not an alias for it: `System.Console` code is not `Serilog.Sinks.Console`'s, and `Azure.*` SDK code is not `Microsoft.Data.SqlClient.Extensions.Azure`'s. Restore placeholders such as `_._` are not assemblies.
 
+An assembly file that sits under a package repository folder takes that folder's package and version when the restore tables of its project name none (issue #160): a `packages/<id>.<version>/` folder of a `packages.config` restore, a `packages/<lowercased id>/<version>/` pair of a restore into that folder, or a folder that a `project.assets.json` `packageFolders` entry declares. A package's own tools, which no table lists, carry its purl, and `methods` scopes them as the package's dependency instead of the application's own code, also when a project of the tree builds an assembly of the same simple name. A real call into the package's `lib` assembly keeps its binding and its purl.
+
 Resolution is best-effort. Missing PURLs do not fail analysis.
 
 The `System.*` fallback is intentionally versionless because framework APIs often come from the target framework or shared framework rather than a restored NuGet package. Examples include:

@@ -22,6 +22,11 @@ dosai crypto --path Dosai.Tests/Goldens/graph-labels-fixture \
   --o /tmp/c.json --format cyclonedx && cp /tmp/c.json graph-exports/crypto-cyclonedx.json
 ```
 
+`callgraph.graphml` and `callgraph.gexf` were regenerated the same way for issue #166, whose Cli
+entry-point id ends with the name of its file (`...Main(string[]):void@NastyLabels.cs`). A build
+of the commit "Scope the merged entry-point dedupe by the build a row belongs to" writes these
+bytes. The other four graph files are the 7292446 bytes, and the CycloneDX golden records the
+tool version and changes with a version bump.
 The graph files contain no timestamps or uuids and are byte-stable run to run; the CycloneDX
 golden's `serialNumber` and `metadata.timestamp` are per-run values and are masked in the test.
 `GraphExporters_ProduceTheFrozenMainBytes` additionally carries a verbatim copy of the 7292446

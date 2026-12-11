@@ -4680,6 +4680,8 @@ public static partial class DataFlowAnalyzer
         private readonly HashSet<(string Document, string Assembly)> _unresolvedDocuments = [];
         private readonly HashSet<string> _unresolvedNodeIds = new(StringComparer.Ordinal);
 
+        private readonly SourceConfidenceTable _sourceConfidence = new();
+
         public bool IsDependency(string assemblyPath) => Dependencies.IsDependency(assemblyPath);
 
         /// <summary>
@@ -5206,6 +5208,13 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var pattern in candidatePatterns)
             {
+                // The assembly pass resolves every call to metadata, so a pattern kept for the
+                // calls that bind nothing has nothing to add here.
+                if (pattern.UnboundOnly)
+                {
+                    continue;
+                }
+
                 string? value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method or DataFlowPatternKind.Symbol => member.Symbol,
@@ -5302,6 +5311,7 @@ public static partial class DataFlowAnalyzer
             {
                 node.Properties[TransparencyBuilder.ScopeProperty] = TransparencyBuilder.DependencyScope;
             }
+            _sourceConfidence.Record(node, isSource, matchedPatterns);
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
             _nodesByKey[nodeKey] = node;
@@ -5366,12 +5376,25 @@ public static partial class DataFlowAnalyzer
             // The source pass already reported this exact flow on a built tree (issue #131):
             // flows only this pass finds, package-internal ones included, keep their
             // assembly-il evidence. This pass only reads the set: adding to it would merge two
-            // distinct assembly flows that share a file, lines and sink name.
+            // distinct assembly flows that share a file and sink name.
+            // Since issue #162 the fingerprint holds no lines: the passes anchor a node
+            // differently (the source pass on Roslyn syntax, this pass on the statement's
+            // sequence point), so no line matches across passes and a key that held them left
+            // every flow reported once per pass. A claimed key is this flow when the sink sits
+            // inside a claimed sink's statement or the header part of one (a compound
+            // statement's claim covers only the part that holds its sink), because both passes
+            // anchor a statement alike; a sink outside every claimed statement and header of
+            // the key is another call site of the same sink name, a distinct flow the source
+            // walk did not claim (it reports a chain at its first sink). A file with line
+            // directives maps the PDB's lines away from the source pass's physical ones, so
+            // there the key alone decides.
             // A node whose document did not resolve into the tree carries only a file name, so
             // such a flow is compared with the source pass's name-keyed fingerprints.
             var byFileName = _unresolvedNodeIds.Contains(sourceNode!.Id) || _unresolvedNodeIds.Contains(sinkNode.Id);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
-                && fingerprints.Contains(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName)))
+                && fingerprints.TryGetValue(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName), out var claimed)
+                && (claimed.Count == 0
+                    || claimed.Any(span => span.Mapped || (sinkNode.LineNumber >= span.Start && sinkNode.LineNumber <= span.End))))
             {
                 return;
             }
@@ -5384,7 +5407,11 @@ public static partial class DataFlowAnalyzer
             // slice is downgraded to Low (which also demotes its severity one rank) and says why.
             var sliceCategory = sinkPattern?.Category ?? sinkNode.Category;
             var guardDependent = sliceCategory is not null && GuardDependentCategories.Contains(sliceCategory);
-            var effectiveConfidence = guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium";
+            // The slice's confidence is the lower of its endpoints' patterns and the severity
+            // demotion applies once whichever endpoint matched the Low-confidence one (issue
+            // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
+            // with Confidence Low already does. The guard-dependent downgrade stays the floor.
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(_sourceConfidence.Of(sourceNode), guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium");
             var guardDependentNote = guardDependent
                 ? "; parser hardening is not observable in IL, so this flow is unconfirmed"
                 : string.Empty;

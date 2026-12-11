@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Depscan;
@@ -34,6 +35,28 @@ internal static partial class GraphIdNormalizer
     [GeneratedRegex(@"(?<![\w.])System\.(Boolean|Byte|SByte|Char|Decimal|Double|Single|Int16|UInt16|Int32|UInt32|Int64|UInt64|Object|String|Void|IntPtr|UIntPtr)(?![\w.`])", RegexOptions.Compiled)]
     private static partial Regex PredefinedTypeNameRegex();
 
+    private static string PredefinedTypeNameKeyword(Match match) => match.Groups[1].Value switch
+    {
+        "Boolean" => "bool",
+        "Byte" => "byte",
+        "SByte" => "sbyte",
+        "Char" => "char",
+        "Decimal" => "decimal",
+        "Double" => "double",
+        "Single" => "float",
+        "Int16" => "short",
+        "UInt16" => "ushort",
+        "Int32" => "int",
+        "UInt32" => "uint",
+        "Int64" => "long",
+        "UInt64" => "ulong",
+        "Object" => "object",
+        "String" => "string",
+        "Void" => "void",
+        "IntPtr" => "nint",
+        _ => "nuint"
+    };
+
     /// <summary>
     ///     A method id with the spellings that IL and source rendering choose differently made
     ///     alike: predefined types by their C# keyword (<c>System.Int32</c> and <c>int</c>), generic
@@ -44,44 +67,552 @@ internal static partial class GraphIdNormalizer
     public static string SignatureKey(string id)
     {
         var key = GenericArityMarkerRegex().Replace(id, string.Empty);
-        key = PredefinedTypeNameRegex().Replace(key, match => match.Groups[1].Value switch
-        {
-            "Boolean" => "bool",
-            "Byte" => "byte",
-            "SByte" => "sbyte",
-            "Char" => "char",
-            "Decimal" => "decimal",
-            "Double" => "double",
-            "Single" => "float",
-            "Int16" => "short",
-            "UInt16" => "ushort",
-            "Int32" => "int",
-            "UInt32" => "uint",
-            "Int64" => "long",
-            "UInt64" => "ulong",
-            "Object" => "object",
-            "String" => "string",
-            "Void" => "void",
-            "IntPtr" => "nint",
-            _ => "nuint"
-        });
+        key = PredefinedTypeNameRegex().Replace(key, PredefinedTypeNameKeyword);
         return key.Replace("?", string.Empty, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    ///     A single name without the generic arity marker metadata puts on its end
+    ///     (<c>Crud</c> for the type <c>Crud`1</c>, <c>Run</c> for the method <c>Run`1</c>). A
+    ///     name that carries none comes back as it is, so a name that merely ends in digits is
+    ///     left alone. <see cref="SignatureKey" /> drops every marker of a whole id; this one is
+    ///     for a name that must keep the markers of the names inside it.
+    /// </summary>
+    public static ReadOnlySpan<char> WithoutArityMarker(ReadOnlySpan<char> name)
+    {
+        var end = name.Length;
+        while (end > 0 && char.IsAsciiDigit(name[end - 1]))
+        {
+            end--;
+        }
+
+        return end > 0 && end < name.Length && name[end - 1] == '`' ? name[..(end - 1)] : name;
+    }
+
+    /// <summary><see cref="WithoutArityMarker(ReadOnlySpan{char})" /> over a string, the same instance when nothing is stripped.</summary>
+    public static string WithoutArityMarker(string name)
+    {
+        var stripped = WithoutArityMarker(name.AsSpan());
+        return stripped.Length == name.Length ? name : stripped.ToString();
     }
 
     public static bool HasGenericInstantiation(string id) => id.Contains('<', StringComparison.Ordinal) || id.Contains('`', StringComparison.Ordinal);
 
     /// <summary>
-    ///     Identity of a method id independent of generic instantiation and parameter types:
-    ///     <c>Ns.G`1&lt;System.String&gt;.Echo(System.String):System.String</c> and
-    ///     <c>Ns.G.Echo(T):T</c> both reduce to <c>Ns.G.Echo</c>. Used only as a fallback for
-    ///     ids that provably embed an instantiation, so overloads defined directly (not via
-    ///     instantiation) never merge.
+    ///     Identity of a method id that keeps what distinguishes overloads: the declaring type's
+    ///     path, the member name, and the parameter list with the spellings the renderers choose
+    ///     differently made alike. One member's spellings share the key: the inventory's
+    ///     <c>Ns.Util.Pick(T,System.Int32):T</c>, the IL call's
+    ///     <c>Ns.Util.Pick&lt;string&gt;(!!0,int):!!0</c> and the source's
+    ///     <c>Ns.Util.Pick`1(T,int):T</c> all reduce to <c>Ns.Util.Pick(T,int)</c>, and an
+    ///     instantiated id of a generic type's member (<c>Ns.G`1&lt;System.String&gt;.Echo(System.String)</c>)
+    ///     meets its source original definition (<c>Ns.G.Echo(T):T</c>) because the declaring
+    ///     type's arity leaves the key and a parameter spelled as the declaring type's single type
+    ///     argument reduces to the parameter's generic name (<c>T</c>), while <c>Box.Put(string)</c>
+    ///     and <c>Box`1.Put(T)</c>, or <c>Run(int)</c> and <c>Run(int&amp;)</c>, stay apart.
+    ///     Generic-parameter references reduce to <c>T</c> (<c>!!0</c>, <c>!0</c>), nullable
+    ///     annotations are dropped (<c>int?</c>, <c>System.Nullable`1&lt;int&gt;</c> and
+    ///     <c>System.Nullable`1[System.Int32]</c> are one parameter: the two cannot overload each
+    ///     other), generic arguments are stripped (<c>List`1&lt;int&gt;</c>,
+    ///     <c>List`1[System.Int32]</c> and <c>List&lt;int&gt;</c> are one), and array ranks stay.
+    ///     The declaring type's arity and the member's own arity are dropped: spellings disagree
+    ///     on both (the IL spells the member's only through the instantiation, the source spells
+    ///     neither), so two overloads that still share the key cannot be told apart here and the
+    ///     caller must refuse the fallback for such keys rather than resolve them by first win.
     /// </summary>
     public static string MethodIdentityKey(string id)
     {
-        var stripped = StripGenericInstantiation(id);
-        var parameterStart = stripped.IndexOf('(', StringComparison.Ordinal);
-        return parameterStart > 0 ? stripped[..parameterStart] : stripped;
+        var cleaned = id.Replace("global::", string.Empty, StringComparison.Ordinal)
+            .Replace("Global.", string.Empty, StringComparison.Ordinal)
+            .Replace('+', '.')
+            .Trim();
+        var parameterStart = cleaned.IndexOf('(', StringComparison.Ordinal);
+        var head = parameterStart < 0 ? cleaned : cleaned[..parameterStart];
+        var typeArgument = DeclaringTypeArgument(head);
+        var key = new StringBuilder(head.Length + 16);
+        AppendMemberPath(key, head);
+        key.Append('(');
+        if (parameterStart >= 0)
+        {
+            var close = cleaned.LastIndexOf(')', StringComparison.Ordinal);
+            var parameters = close > parameterStart ? cleaned.AsSpan(parameterStart + 1, close - parameterStart - 1) : default;
+            AppendParameterList(key, parameters, typeArgument);
+        }
+
+        key.Append(')');
+        return PredefinedTypeNameRegex().Replace(key.ToString(), PredefinedTypeNameKeyword);
+    }
+
+    /// <summary>
+    ///     The single type argument of the id's declaring type's own generic group
+    ///     (<c>G`1&lt;System.String&gt;</c> holds <c>System.String</c>), normalized like a parameter,
+    ///     or empty when the declaring type spells no one-argument group. A parameter spelled as
+    ///     that argument is the substituted form of the definition's type parameter, so the key
+    ///     reduces it to <c>T</c> the way the source original definition spells it.
+    /// </summary>
+    private static string DeclaringTypeArgument(ReadOnlySpan<char> head)
+    {
+        var segmentStart = 0;
+        var previousSegmentStart = -1;
+        var lastDotIndex = -1;
+        var depth = 0;
+        for (var index = 0; index < head.Length; index++)
+        {
+            var c = head[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                depth--;
+            }
+            else if (c == '.' && depth == 0)
+            {
+                previousSegmentStart = segmentStart;
+                segmentStart = index + 1;
+                lastDotIndex = index;
+            }
+        }
+
+        // The member name is the last segment; the declaring type's own group sits on the one
+        // before it.
+        if (previousSegmentStart < 0 || lastDotIndex < 0)
+        {
+            return string.Empty;
+        }
+
+        var declaringSegment = head[previousSegmentStart..lastDotIndex];
+        for (var index = 0; index < declaringSegment.Length; index++)
+        {
+            if (declaringSegment[index] is '<' or '[')
+            {
+                if (TopLevelArguments(declaringSegment, index) != 1)
+                {
+                    return string.Empty;
+                }
+
+                var scratch = new StringBuilder();
+                var inner = declaringSegment.Slice(index + 1, FirstTopLevelArgumentLength(declaringSegment.Slice(index + 1)));
+                if (!inner.IsEmpty && inner[0] == '[')
+                {
+                    var content = inner[1..^1];
+                    inner = content[..FirstTopLevelArgumentLength(content)];
+                }
+
+                AppendParameterType(scratch, inner, string.Empty);
+                return PredefinedTypeNameRegex().Replace(scratch.ToString(), PredefinedTypeNameKeyword);
+            }
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
+    ///     How many type arguments the id's member name instantiates (<c>Run&lt;int&gt;</c> holds one),
+    ///     or null when the member name carries no instantiation. A method-spec call binds a member
+    ///     of exactly that arity, so it guards the identity fallback against a mapped member of
+    ///     another arity.
+    /// </summary>
+    public static int? MemberGenericArity(string id)
+    {
+        var memberName = MemberNameSegment(id.AsSpan());
+        if (memberName.IsEmpty)
+        {
+            return null;
+        }
+
+        for (var index = 0; index < memberName.Length; index++)
+        {
+            if (memberName[index] == '<')
+            {
+                return TopLevelArguments(memberName, index);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The decimal arity marker on the id's member name (<c>Run`1</c> holds one), or 0 when it spells none.</summary>
+    public static int MemberNameArity(string id)
+    {
+        var memberName = MemberNameSegment(id.AsSpan());
+        for (var index = 0; index < memberName.Length; index++)
+        {
+            if (memberName[index] == '`')
+            {
+                index++;
+                return ReadArityDigits(memberName, ref index);
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>The member-name segment: the last dot-separated span of the parameter list's head outside groups.</summary>
+    private static ReadOnlySpan<char> MemberNameSegment(ReadOnlySpan<char> id)
+    {
+        var parameterStart = id.IndexOf('(');
+        if (parameterStart < 0)
+        {
+            return default;
+        }
+
+        var head = id[..parameterStart];
+        var segmentStart = 0;
+        var depth = 0;
+        for (var index = 0; index < head.Length; index++)
+        {
+            var c = head[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                depth--;
+            }
+            else if (c == '.' && depth == 0)
+            {
+                segmentStart = index + 1;
+            }
+        }
+
+        return head[segmentStart..];
+    }
+
+    /// <summary>Dot-separated member path; every segment keeps its arity marker except the member name, which keeps none.</summary>
+    private static void AppendMemberPath(StringBuilder key, ReadOnlySpan<char> head)
+    {
+        var segmentStart = 0;
+        var depth = 0;
+        for (var index = 0; index < head.Length; index++)
+        {
+            var c = head[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                depth--;
+            }
+            else if (c == '.' && depth == 0)
+            {
+                if (index > segmentStart)
+                {
+                    AppendDeclaringTypeSegment(key, head[segmentStart..index]);
+                }
+
+                key.Append('.');
+                segmentStart = index + 1;
+            }
+        }
+
+        AppendMemberNameSegment(key, head[segmentStart..]);
+    }
+
+    /// <summary>A declaring type's path segment: the name alone, its arity marker and generic group gone.</summary>
+    private static void AppendDeclaringTypeSegment(StringBuilder key, ReadOnlySpan<char> segment)
+    {
+        key.Append(segment[..ScanIdentifier(segment)]);
+    }
+
+    /// <summary>The member-name segment: the name alone, no arity marker and no instantiation.</summary>
+    private static void AppendMemberNameSegment(StringBuilder key, ReadOnlySpan<char> segment)
+    {
+        key.Append(segment[..ScanIdentifier(segment)]);
+    }
+
+    /// <summary>Comma-separated parameter types, each normalized; separators keep one comma per boundary.</summary>
+    private static void AppendParameterList(StringBuilder key, ReadOnlySpan<char> parameters, string typeArgument)
+    {
+        var depth = 0;
+        var parameterStart = 0;
+        for (var index = 0; index < parameters.Length; index++)
+        {
+            var c = parameters[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                depth--;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                AppendParameterType(key, parameters[parameterStart..index], typeArgument);
+                key.Append(',');
+                parameterStart = index + 1;
+            }
+        }
+
+        if (parameterStart < parameters.Length)
+        {
+            AppendParameterType(key, parameters[parameterStart..], typeArgument);
+        }
+    }
+
+    /// <summary>
+    ///     One parameter type: <c>!!0</c>/<c>!0</c> reduce to <c>T</c>, a parameter spelled as the
+    ///     declaring type's type argument (<paramref name="typeArgument" />) reduces to the same
+    ///     generic name, nullable wrappers unwrap, generic arguments strip, array ranks stay.
+    /// </summary>
+    private static void AppendParameterType(StringBuilder key, ReadOnlySpan<char> type, string typeArgument)
+    {
+        if (!string.IsNullOrEmpty(typeArgument))
+        {
+            var scratch = new StringBuilder(type.Length + 8);
+            AppendParameterType(scratch, type, string.Empty);
+            var normalized = PredefinedTypeNameRegex().Replace(scratch.ToString(), PredefinedTypeNameKeyword);
+            if (normalized == typeArgument)
+            {
+                key.Append('T');
+                return;
+            }
+
+            key.Append(normalized);
+            return;
+        }
+
+        AppendParameterTypeInner(key, type);
+    }
+
+    private static void AppendParameterTypeInner(StringBuilder key, ReadOnlySpan<char> type)
+    {
+        var index = 0;
+        while (index < type.Length)
+        {
+            var c = type[index];
+            if (c == '!')
+            {
+                key.Append(type[..index]);
+                while (index < type.Length && (type[index] == '!' || char.IsDigit(type[index]))) index++;
+                key.Append('T');
+                AppendRemainder(key, type, index);
+                return;
+            }
+
+            if (c == '?' || c == ' ')
+            {
+                key.Append(type[..index]);
+                AppendRemainder(key, type, index + 1);
+                return;
+            }
+
+            if (c == '`')
+            {
+                key.Append(type[..index]);
+                index++;
+                _ = ReadArityDigits(type, ref index);
+                AppendRemainder(key, type, index);
+                return;
+            }
+
+            if (c is '<' or '[')
+            {
+                key.Append(type[..index]);
+                var arguments = TopLevelArguments(type, index);
+                if (arguments == 1 && EndsAtNullableWrapper(key))
+                {
+                    // Nullable annotations never distinguish overloads (`int` and `int?` cannot
+                    // overload each other), so the key keeps the wrapped type alone: the wrapper's
+                    // name, its namespace and its arity marker leave the key, and a suffix behind
+                    // the group (`[]`, `&`) recurses on.
+                    TruncateNullableWrapper(key);
+                    var inner = type.Slice(index + 1, FirstTopLevelArgumentLength(type.Slice(index + 1)));
+                    if (!inner.IsEmpty && inner[0] == '[')
+                    {
+                        // Reflection spells a generic argument assembly-qualified
+                        // (`System.Nullable`1[[System.Int32, System.Private.CoreLib, ...]]`): the
+                        // key keeps the argument's type name alone.
+                        var content = inner[1..^1];
+                        inner = content[..FirstTopLevelArgumentLength(content)];
+                    }
+
+                    AppendParameterTypeInner(key, inner);
+                    AppendRemainder(key, type, SkipGroup(type, index));
+                    return;
+                }
+
+                if (c == '[' && !GroupHoldsTypes(type, index))
+                {
+                    // An array rank, not generic arguments: keep its shape (`[]`, `[0...,0...]` and
+                    // `[,]` are one rank).
+                    key.Append('[');
+                    key.Append(',', arguments - 1);
+                    key.Append(']');
+                }
+
+                AppendRemainder(key, type, SkipGroup(type, index));
+                return;
+            }
+
+            index++;
+        }
+
+        key.Append(type);
+    }
+
+    /// <summary>Appends <paramref name="type" /> from <paramref name="index" /> on; the tail recurses through the same rules.</summary>
+    private static void AppendRemainder(StringBuilder key, ReadOnlySpan<char> type, int index)
+    {
+        if (index < type.Length)
+        {
+            AppendParameterTypeInner(key, type[index..]);
+        }
+    }
+
+    /// <summary>The run of name characters the type starts with, before any group, marker or adornment.</summary>
+    private static int ScanIdentifier(ReadOnlySpan<char> type)
+    {
+        var index = 0;
+        while (index < type.Length && type[index] is not ('<' or '[' or '`' or '!' or '?' or ' '))
+        {
+            index++;
+        }
+
+        return index;
+    }
+
+    /// <summary>
+    ///     Whether the key built so far ends at a <see cref="Nullable" /> wrapper's name: the bare
+    ///     <c>Nullable</c> or the framework's <c>System.Nullable</c>. Another namespace's own
+    ///     <c>Nullable</c> type stays in the key.
+    /// </summary>
+    private static bool EndsAtNullableWrapper(StringBuilder key)
+    {
+        if (key.Length == "Nullable".Length)
+        {
+            return key.ToString(0, key.Length) == "Nullable";
+        }
+
+        return key.Length >= "System.Nullable".Length
+            && key.ToString(key.Length - "System.Nullable".Length, "System.Nullable".Length) == "System.Nullable";
+    }
+
+    /// <summary>Drops the <see cref="Nullable" /> wrapper's name and namespace from the key's tail.</summary>
+    private static void TruncateNullableWrapper(StringBuilder key)
+    {
+        if (key.Length == "Nullable".Length)
+        {
+            key.Length -= "Nullable".Length;
+            return;
+        }
+
+        key.Length -= key.ToString(key.Length - "System.Nullable".Length, "System.Nullable".Length) == "System.Nullable"
+            ? "System.Nullable".Length
+            : "Nullable".Length;
+    }
+
+    /// <summary>Whether the bracket group at <paramref name="index" /> holds type names (generic arguments) rather than an array rank.</summary>
+    private static bool GroupHoldsTypes(ReadOnlySpan<char> type, int groupStart)
+    {
+        for (var index = groupStart + 1; index < type.Length && type[index] != ']'; index++)
+        {
+            if (char.IsLetter(type[index]) || type[index] == '`')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The length of the first top-level argument of the group starting at the span's beginning.</summary>
+    private static int FirstTopLevelArgumentLength(ReadOnlySpan<char> group)
+    {
+        var depth = 0;
+        for (var index = 0; index < group.Length; index++)
+        {
+            var c = group[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                if (depth == 0)
+                {
+                    return index;
+                }
+
+                depth--;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                return index;
+            }
+        }
+
+        return group.Length;
+    }
+
+    /// <summary>Number of top-level arguments the group at <paramref name="groupStart" /> holds.</summary>
+    private static int TopLevelArguments(ReadOnlySpan<char> type, int groupStart)
+    {
+        var depth = 0;
+        var commas = 0;
+        for (var index = groupStart + 1; index < type.Length; index++)
+        {
+            var c = type[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                if (depth == 0)
+                {
+                    break;
+                }
+
+                depth--;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                commas++;
+            }
+        }
+
+        return commas + 1;
+    }
+
+    /// <summary>Index just past the group that opens at <paramref name="groupStart" />; the span's end when no closer comes.</summary>
+    private static int SkipGroup(ReadOnlySpan<char> type, int groupStart)
+    {
+        var depth = 0;
+        for (var index = groupStart; index < type.Length; index++)
+        {
+            var c = type[index];
+            if (c is '<' or '[')
+            {
+                depth++;
+            }
+            else if (c is '>' or ']')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return index + 1;
+                }
+            }
+        }
+
+        return type.Length;
+    }
+
+    /// <summary>The decimal digits of an arity marker at <paramref name="index" />, advancing it past them.</summary>
+    private static int ReadArityDigits(ReadOnlySpan<char> segment, ref int index)
+    {
+        var start = index;
+        while (index < segment.Length && char.IsDigit(segment[index]))
+        {
+            index++;
+        }
+
+        return int.TryParse(segment[start..index], NumberStyles.None, CultureInfo.InvariantCulture, out var arity) ? arity : 0;
     }
 }
 

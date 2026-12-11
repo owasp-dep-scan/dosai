@@ -23,11 +23,26 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         ["HttpOptions"] = "OPTIONS"
     };
 
+    // The named-argument names this provider's readers query: a Visual Basic spelling is
+    // case-insensitive, so the attribute reader keys a written route:= or ROLES:= under the
+    // casing these lookups use (issue #161).
+    private static readonly string[] KnownNamedArguments = ["Route", "Name", "Order", "Roles", "Policy", "AuthenticationSchemes"];
+
+    // The attributes a parameter's binding source is decided from, by their normalized names:
+    // one of the first group takes the parameter out of model binding altogether, else the
+    // first of the second group present names the source, else model binding decides.
+    private static readonly string[] UnboundParameterAttributes = ["FromServices", "BindNever"];
+
+    private static readonly (string Attribute, string Source)[] BindingSourceAttributes =
+    [
+        ("FromRoute", "http-route"), ("FromQuery", "http-query"), ("FromHeader", "http-header"), ("FromForm", "http-form"), ("FromBody", "http-body")
+    ];
+
     public string Id => "aspnetcore-mvc";
 
     public string DisplayName => "ASP.NET Core MVC";
 
-    public bool AppliesTo(FrameworkContext ctx) => ctx.CSharp is not null;
+    public bool AppliesTo(FrameworkContext ctx) => ctx.CSharp is not null || ctx.VisualBasic is not null;
 
     public void Analyze(FrameworkContext ctx, FrameworkResults results)
     {
@@ -50,43 +65,8 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 {
                     // Claim the type so later providers (legacy-web) do not double-report it.
                     ctx.HandledTypeIds.Add($"{tree.FilePath}:{typeDeclaration.Identifier.Text}");
-                    // The parts of one partial controller are one controller (issue #142): the
-                    // symbol merges them, and the service's location is the first part in path
-                    // order. Two same-named controllers of different projects stay two
-                    // controllers (issue #173), so the key carries the project of the part.
-                    var symbol = model.GetDeclaredSymbol(typeDeclaration)?.OriginalDefinition;
-                    if (symbol is null)
-                    {
-                        continue;
-                    }
-
-                    var project = scope.ProjectOf(tree.FilePath);
-                    var key = (symbol, project);
-                    var parts = new CandidateParts(typeDeclaration, tree.FilePath, rawUrls, confidence);
-                    if (candidates.TryGetValue(key, out var existing))
-                    {
-                        // The parts of one partial controller share one candidate: the raw URLs
-                        // of every part merge in tree order, and the earliest part carries the
-                        // location (issue #142). The first part's list is the per-file list
-                        // FrameworkContext caches for every controller of that file, so the
-                        // merge goes into a copy.
-                        var merged = new List<string>(existing.RawUrls);
-                        foreach (var url in rawUrls)
-                        {
-                            ProviderHelpers.AddDistinct(merged, url);
-                        }
-
-                        if (string.CompareOrdinal(tree.FilePath, existing.FilePath) < 0)
-                        {
-                            existing = existing with { Syntax = typeDeclaration, FilePath = tree.FilePath, Confidence = confidence };
-                        }
-
-                        candidates[key] = existing with { RawUrls = merged };
-                    }
-                    else
-                    {
-                        candidates.Add(key, parts);
-                    }
+                    AddCandidate(candidates, scope, model.GetDeclaredSymbol(typeDeclaration)?.OriginalDefinition, tree.FilePath,
+                        typeDeclaration.GetLocation().GetLineSpan().StartLinePosition.Line + 1, rawUrls, confidence);
                 }
             }
 
@@ -124,6 +104,30 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                 {
                     // MapDefaultControllerRoute() takes no arguments; its pattern is fixed.
                     AddPattern(conventionalPatterns, scope.ProjectOf(tree.FilePath), "default", "{controller=Home}/{action=Index}/{id?}", null);
+                }
+            }
+        }
+
+        // Visual Basic controllers take the same symbol-driven model (issue #170): the tree's
+        // VB compilation binds the ASP.NET reference packs like the C# ones, so the class
+        // routes, the inheritance rules and the verb attributes read from symbols exactly as
+        // they do for C#. Only the declaration and attribute syntax differs. The conventional
+        // route registrations above are still read from C# alone (a best-effort area in
+        // docs/frameworks.md): a Visual Basic project that registers them in VB gets its
+        // attribute-routed actions and no rows for its conventional ones.
+        foreach (var tree in ctx.VisualBasicTrees)
+        {
+            var model = ctx.GetSemanticModel(tree)!;
+            var rawUrls = ctx.RawUrlsFor(tree);
+
+            foreach (var typeBlock in FrameworkContext.VisualBasicDeclarations<Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax>(tree))
+            {
+                if (IsVisualBasicControllerCandidate(typeBlock, model, out var confidence))
+                {
+                    // Claim the type so later providers (legacy-web) do not double-report it.
+                    ctx.HandledTypeIds.Add($"{tree.FilePath}:{typeBlock.ClassStatement.Identifier.Text}");
+                    AddCandidate(candidates, scope, ClassBlockTypeOf(model, typeBlock)?.OriginalDefinition, tree.FilePath,
+                        typeBlock.ClassStatement.GetLocation().GetLineSpan().StartLinePosition.Line + 1, rawUrls, confidence);
                 }
             }
         }
@@ -199,7 +203,8 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
 
             if (!projectByFile.TryGetValue(filePath, out var project))
             {
-                project = TargetFrameworkDetection.ProjectDirectoryOf(basePath, filePath, ".csproj");
+                project = TargetFrameworkDetection.ProjectDirectoryOf(basePath, filePath,
+                    Path.GetExtension(filePath).Equals(".cs", StringComparison.OrdinalIgnoreCase) ? ".csproj" : ".vbproj");
                 projectByFile.Add(filePath, project);
             }
 
@@ -323,7 +328,48 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             SymbolEqualityComparer.Default.GetHashCode(obj.Symbol) ^ (obj.Project is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Project));
     }
 
-    private sealed record CandidateParts(TypeDeclarationSyntax Syntax, string FilePath, List<string> RawUrls, string Confidence);
+    private sealed record CandidateParts(string FilePath, int Line, List<string> RawUrls, string Confidence);
+
+    /// <summary>
+    ///     Claims one controller declaration for its (symbol, project) key: the parts of one
+    ///     partial controller are one controller (issue #142), the symbol merges them, and the
+    ///     service's location is the first part in path order. Two same-named controllers of
+    ///     different projects stay two controllers (issue #173), so the key carries the project
+    ///     of the part. Shared by the C# and the Visual Basic walks (issue #170); the raw URLs
+    ///     of every part merge in tree order, into a copy so the per-file list FrameworkContext
+    ///     caches for every controller of that file is never mutated.
+    /// </summary>
+    private static void AddCandidate(Dictionary<(INamedTypeSymbol Symbol, string? Project), CandidateParts> candidates, RouteScope scope,
+        INamedTypeSymbol? symbol, string filePath, int line, List<string> rawUrls, string confidence)
+    {
+        if (symbol is null)
+        {
+            return;
+        }
+
+        var project = scope.ProjectOf(filePath);
+        var key = (symbol, project);
+        var parts = new CandidateParts(filePath, line, rawUrls, confidence);
+        if (candidates.TryGetValue(key, out var existing))
+        {
+            var merged = new List<string>(existing.RawUrls);
+            foreach (var url in rawUrls)
+            {
+                ProviderHelpers.AddDistinct(merged, url);
+            }
+
+            if (string.CompareOrdinal(filePath, existing.FilePath) < 0)
+            {
+                existing = existing with { FilePath = filePath, Line = line, Confidence = confidence };
+            }
+
+            candidates[key] = existing with { RawUrls = merged };
+        }
+        else
+        {
+            candidates.Add(key, parts);
+        }
+    }
 
     /// <summary>A pattern a controller's conventional actions expand under, with the defaults that constrain its parameters (issue #143).</summary>
     private sealed record ConventionalPattern(string? Project, int Ordinal, string Name, string Pattern, Dictionary<string, string>? Defaults);
@@ -495,6 +541,78 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         return true;
     }
 
+    /// <summary>
+    ///     The type a Visual Basic class block declares, read through the Visual Basic overloads
+    ///     of <c>GetDeclaredSymbol</c>; null when the model binds none. The C# reads go through
+    ///     the C# overloads of the same call, which the provider's usings bring into scope.
+    ///     Named for the block it reads, unlike <c>Dosai.DeclaringTypeOf</c>, which reads a
+    ///     declaring type out of a method id.
+    /// </summary>
+    private static INamedTypeSymbol? ClassBlockTypeOf(SemanticModel model, Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax typeBlock) =>
+        Microsoft.CodeAnalysis.VisualBasic.VisualBasicExtensions.GetDeclaredSymbol(model, typeBlock);
+
+    /// <summary>
+    ///     The Visual Basic counterpart of <see cref="IsControllerCandidate" /> (issue #170):
+    ///     the same ASP.NET controller decision, read from a VB class block. Only classes are
+    ///     walked, the counterpart of the C# class-only check: a structure can never derive
+    ///     from ControllerBase and a module can never be instantiated.
+    /// </summary>
+    private static bool IsVisualBasicControllerCandidate(Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax typeBlock, SemanticModel model, out string confidence)
+    {
+        confidence = ConfidenceTiers.Syntactic;
+        var statement = typeBlock.ClassStatement;
+        var attributes = statement.AttributeLists.SelectMany(list => list.Attributes).ToList();
+        if (attributes.Any(attribute => ProviderHelpers.IsVisualBasicNamed(attribute, "NonController")))
+        {
+            return false;
+        }
+
+        var symbol = ClassBlockTypeOf(model, typeBlock);
+        if (symbol is not null && ProviderHelpers.DerivesFromAny(symbol, "ApiController"))
+        {
+            // Web API 2 (System.Web.Http.ApiController): owned by the legacy-web provider.
+            return false;
+        }
+
+        var typeName = statement.Identifier.Text;
+
+        // The same rules IsControllerCandidate applies: a non-abstract, non-static, non-generic
+        // class without [NonController] that is named *Controller, derives from
+        // ControllerBase/Controller, or carries an inherited [Controller]. MVC's public-only
+        // rule is likewise not enforced: an omitted Public is more likely terse code than a
+        // type meant to stay out of the surface.
+        var derivesFromControllerBase = symbol is not null &&
+                                        ProviderHelpers.DerivesFromAny(symbol, "ControllerBase", "Controller");
+        var namedController = typeName.EndsWith("Controller", StringComparison.OrdinalIgnoreCase) &&
+                              !typeName.Equals("ControllerBase", StringComparison.Ordinal) &&
+                              !typeName.EndsWith("ControllerBase", StringComparison.Ordinal);
+        var carriesControllerAttribute = CarriesControllerAttribute(symbol);
+        if (!namedController && !derivesFromControllerBase && !carriesControllerAttribute)
+        {
+            return false;
+        }
+
+        if (statement.Modifiers.Any(Microsoft.CodeAnalysis.VisualBasic.SyntaxKind.MustInheritKeyword) ||
+            statement.Modifiers.Any(Microsoft.CodeAnalysis.VisualBasic.SyntaxKind.SharedKeyword) ||
+            statement.TypeParameterList is not null)
+        {
+            return false;
+        }
+
+        // [RoutePrefix] is the Web API 2 convention; attribute names in System.Web.* mark
+        // legacy projects even when references are missing. Those belong to the legacy provider.
+        if (attributes.Any(attribute => ProviderHelpers.IsVisualBasicNamed(attribute, "RoutePrefix") ||
+                                        attribute.Name.ToString().Contains("System.Web.", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        // A resolved ControllerBase base is symbol evidence; a bare name match is not.
+        confidence = derivesFromControllerBase ? ConfidenceTiers.Semantic : ConfidenceTiers.Syntactic;
+
+        return true;
+    }
+
     /// <summary>Whether the type or any of its bases declares [Controller] (bounded like every chain walk here).</summary>
     private static bool CarriesControllerAttribute(INamedTypeSymbol? symbol)
     {
@@ -620,7 +738,6 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             return null;
         }
 
-        var model = ctx.GetSemanticModel(parts.Syntax.SyntaxTree);
         var confidence = derivesFromControllerBase ? ConfidenceTiers.Semantic : parts.Confidence;
 
         // The nearest type of the chain that declares routes gives the class route, at any
@@ -649,7 +766,11 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                       .Select(attribute => attribute.FirstPositional).OfType<string>().FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
         var controllerName = RouteTemplateResolver.ControllerName(typeName);
-        var namespaceName = symbol.ContainingNamespace?.ToDisplayString();
+        // The global namespace renders alike for both languages (C# spells it
+        // `<global namespace>` and Visual Basic `Global`), so a controller's service and
+        // operation ids do not depend on its language.
+        var containingNamespace = symbol.ContainingNamespace;
+        var namespaceName = containingNamespace is { IsGlobalNamespace: true } ? "<global namespace>" : containingNamespace?.ToDisplayString();
         var serviceId = FrameworkIds.Service("aspnetcore-mvc", namespaceName, controllerName);
         var service = new ServiceComponent
         {
@@ -662,7 +783,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
             FrameworkVersion = ctx.Detection["aspnetcore-mvc"]?.Version,
             Purl = ctx.Detection["aspnetcore-mvc"]?.Purl,
             Confidence = confidence,
-            Location = CodeLocation.From(ctx.BasePath, parts.FilePath, parts.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1),
+            Location = CodeLocation.From(ctx.BasePath, parts.FilePath, parts.Line),
             Evidence = new AnalysisEvidence
             {
                 Kind = AnalysisEvidenceKind.FrameworkModel,
@@ -673,7 +794,7 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                         : "Type name ends in Controller (ASP.NET name-suffix rule; base type unresolved).",
                 Confidence = confidence,
                 FileName = Path.GetFileName(parts.FilePath),
-                LineNumber = parts.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1
+                LineNumber = parts.Line
             }
         };
 
@@ -943,6 +1064,51 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
                     }
                 }
             }
+            else if (reference?.GetSyntax() is Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax vbAttribute &&
+                     ctx.GetSemanticModel(vbAttribute.SyntaxTree) is { } vbModel)
+            {
+                // The Visual Basic counterpart (issue #170): the same first-positional fallback,
+                // read from VB's attribute syntax.
+                var resolved = ProviderHelpers.VisualBasicAttributeArgumentText(vbAttribute, vbModel);
+                if (resolved is not null && positional.Any(value => value is null))
+                {
+                    positional = positional.Select(value => value ?? resolved).Where(value => value is not null).ToList()!;
+                }
+            }
+        }
+
+        // The named arguments an attribute's data does not carry: an attribute class that did
+        // not bind reports none at all, because a named argument needs the property the
+        // compilation never resolved, while Visual Basic still evaluates its constants (the
+        // constructor arguments arrive, the Route:=/Name:= assignments do not). The report's
+        // AcceptVerbs("GET", "POST", Route:="accept") then loses its template (issue #161).
+        // Read the Name:= assignments of the attribute's own syntax when no value arrived,
+        // on Visual Basic attributes only, the syntax the read can make sense of.
+        if (named.Count == 0 &&
+            data.ApplicationSyntaxReference?.SyntaxTree is Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree &&
+            data.ApplicationSyntaxReference.GetSyntax() is Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax unboundAttribute &&
+            ctx.GetSemanticModel(unboundAttribute.SyntaxTree) is { } unboundModel)
+        {
+            foreach (var candidate in unboundAttribute.ArgumentList?.Arguments ?? default)
+            {
+                if (candidate is not Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument ||
+                    argument.NameColonEquals?.Name.Identifier.ValueText is not { } writtenName ||
+                    // A Nothing literal is a null value, no value at all, the way CollectValue
+                    // drops nulls on the data path; ASP.NET reads the argument as unset.
+                    argument.Expression.RawKind == (int)Microsoft.CodeAnalysis.VisualBasic.SyntaxKind.NothingLiteralExpression)
+                {
+                    continue;
+                }
+
+                // Visual Basic spellings are case-insensitive and the readers look up exact
+                // casings: key the entry as the property every consumer queries, and keep the
+                // text as written when it names nothing known (issue #161).
+                var argumentName = KnownNamedArguments.FirstOrDefault(known => known.Equals(writtenName, StringComparison.OrdinalIgnoreCase)) ?? writtenName;
+                if (ProviderHelpers.VisualBasicArgumentText(argument.Expression, unboundModel) is { } text)
+                {
+                    named[argumentName] = text;
+                }
+            }
         }
 
         return new MvcAttribute(name, positional.Where(value => value is not null).ToList()!, named, data, syntax, model);
@@ -1072,18 +1238,36 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
     private List<ParameterBinding> ParametersOf(FrameworkContext ctx, IMethodSymbol method)
     {
         var bindings = new List<ParameterBinding>();
-        var reference = method.DeclaringSyntaxReferences.FirstOrDefault();
-        var parameters = reference?.GetSyntax() is MethodDeclarationSyntax declaration ? (SeparatedSyntaxList<ParameterSyntax>?)declaration.ParameterList.Parameters : null;
+        var header = DeclaredHeaderOf(method.DeclaringSyntaxReferences.FirstOrDefault());
+        var parameters = header is MethodDeclarationSyntax declaration ? (SeparatedSyntaxList<ParameterSyntax>?)declaration.ParameterList.Parameters : null;
         var model = parameters is not null && parameters.Value.Any() ? ctx.GetSemanticModel(parameters.Value.First().SyntaxTree) : null;
         var parameterList = parameters ?? default;
+        // A Visual Basic method declares its parameters on the Sub/Function statement of its
+        // block, its header; the read mirrors the C# one, the attributes on each parameter
+        // included (issue #170).
+        var vbParameters = header switch
+        {
+            Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodStatementSyntax vbStatement =>
+                (Microsoft.CodeAnalysis.SeparatedSyntaxList<Microsoft.CodeAnalysis.VisualBasic.Syntax.ParameterSyntax>?)vbStatement.ParameterList.Parameters,
+            _ => null
+        };
+        var vbParameterList = vbParameters ?? default;
         foreach (var parameter in method.Parameters)
         {
             var syntax = parameterList.FirstOrDefault(candidate => candidate.Identifier.Text == parameter.Name);
+            var vbSyntax = vbParameterList.FirstOrDefault(candidate => candidate.Identifier.Identifier.Text == parameter.Name);
+            // The parameter's attributes by their normalized names, in the syntax its method
+            // declares them; the binding source is decided from the names alone.
+            var attributeNames = syntax is not null
+                ? ProviderHelpers.AttributesOf(syntax.AttributeLists).Select(ProviderHelpers.NormalizeAttributeName).ToList()
+                : vbSyntax is not null
+                    ? vbSyntax.AttributeLists.SelectMany(list => list.Attributes).Select(attribute => ProviderHelpers.NormalizeAttributeName(attribute.Name.ToString())).ToList()
+                    : null;
             var typeName = parameter.Type.ToDisplayString();
-            var lineSpan = syntax?.GetLocation().GetLineSpan().StartLinePosition;
+            var lineSpan = ((SyntaxNode?)syntax ?? vbSyntax)?.GetLocation().GetLineSpan().StartLinePosition;
             bindings.Add(new ParameterBinding(
                 parameter.Name,
-                syntax is null ? null : ExplicitBindingSourceOf(syntax),
+                attributeNames is null ? null : ExplicitBindingSourceOf(attributeNames),
                 typeName,
                 IsSimpleType(TrimNullable(typeName)),
                 (lineSpan?.Line ?? 0) + 1,
@@ -1091,37 +1275,55 @@ public sealed class AspNetCoreMvcProvider : IFrameworkProvider
         }
 
         return bindings;
-
-        static string? ExplicitBindingSourceOf(ParameterSyntax parameter)
-        {
-            var attributes = ProviderHelpers.AttributesOf(parameter.AttributeLists).ToList();
-            if (attributes.Any(a => ProviderHelpers.IsNamed(a, "FromServices") || ProviderHelpers.IsNamed(a, "BindNever")))
-            {
-                return "none";
-            }
-
-            foreach (var (attributeName, source) in new[] { ("FromRoute", "http-route"), ("FromQuery", "http-query"), ("FromHeader", "http-header"), ("FromForm", "http-form"), ("FromBody", "http-body") })
-            {
-                if (attributes.Any(a => ProviderHelpers.IsNamed(a, attributeName)))
-                {
-                    return source;
-                }
-            }
-
-            return null;
-        }
     }
+
+    /// <summary>
+    ///     The binding source a parameter's attributes name explicitly, decided from their
+    ///     normalized names (<see cref="ProviderHelpers.NormalizeAttributeName(string)" />), so a
+    ///     C# and a Visual Basic parameter go through one decision. Null leaves the source to
+    ///     <see cref="BindingSourceOf(ParameterBinding, IReadOnlyList{string})" />.
+    /// </summary>
+    private static string? ExplicitBindingSourceOf(List<string> attributeNames)
+    {
+        if (attributeNames.Any(name => UnboundParameterAttributes.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        {
+            return "none";
+        }
+
+        foreach (var (attributeName, source) in BindingSourceAttributes)
+        {
+            if (attributeNames.Contains(attributeName, StringComparer.OrdinalIgnoreCase))
+            {
+                return source;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     The syntax node a method's declaration is read from: the C# method declaration, or
+    ///     for Visual Basic the Sub/Function statement that opens its block and carries its
+    ///     parameters and its location (issue #170). Null for a method the tree declares in
+    ///     neither language.
+    /// </summary>
+    private static SyntaxNode? DeclaredHeaderOf(SyntaxReference? reference) => reference?.GetSyntax() switch
+    {
+        MethodDeclarationSyntax declaration => declaration,
+        Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax vbBlock => vbBlock.SubOrFunctionStatement,
+        Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodStatementSyntax vbStatement => vbStatement,
+        _ => null
+    };
 
     private (string FilePath, int Line, int Column) LocationOf(FrameworkContext ctx, IMethodSymbol method)
     {
-        var reference = method.DeclaringSyntaxReferences.FirstOrDefault();
-        if (reference?.GetSyntax() is not MethodDeclarationSyntax declaration)
+        if (DeclaredHeaderOf(method.DeclaringSyntaxReferences.FirstOrDefault()) is not { } node)
         {
             return (string.Empty, 0, 0);
         }
 
-        var lineSpan = declaration.GetLocation().GetLineSpan().StartLinePosition;
-        return (declaration.SyntaxTree.FilePath, lineSpan.Line + 1, lineSpan.Character + 1);
+        var lineSpan = node.GetLocation().GetLineSpan().StartLinePosition;
+        return (node.SyntaxTree.FilePath, lineSpan.Line + 1, lineSpan.Character + 1);
     }
 
     private void AnalyzeController(FrameworkContext ctx, FrameworkResults results, ControllerModel controller, List<ConventionalPattern> conventionalPatterns, RouteScope scope, RunState run)

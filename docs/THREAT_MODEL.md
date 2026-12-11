@@ -85,7 +85,7 @@ Every regex that runs on tree content uses `RegexOptions.NonBacktracking`, so a 
 
 ## Data-flow specific risks
 
-Dosai data-flow slices are triage artifacts, not proof of exploitability. Exploit chains (introduced in schema 4.1.0; the current schema is 5.1.0) connect entry points to sinks through the reconstructed call graph and label the exposure, but they remain static evidence derived from the same graph, not a demonstration that an exploit works.
+Dosai data-flow slices are triage artifacts, not proof of exploitability. Exploit chains (introduced in schema 4.1.0; the current schema is 5.2.0) connect entry points to sinks through the reconstructed call graph and label the exposure, but they remain static evidence derived from the same graph, not a demonstration that an exploit works.
 
 False positives can occur when:
 

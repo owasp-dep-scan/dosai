@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-methods-5.1.0.schema.json",
+  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-methods-5.2.0.schema.json",
   "title": "Dosai methods report",
   "description": "The report of the methods command: the tree\u0027s methods, calls, endpoints, reachability facts and derived review sections.",
   "type": [

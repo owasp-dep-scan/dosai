@@ -44,7 +44,7 @@ internal static class ReportSchema
         // reflection one, so the copy carries it and nothing else changes.
         var options = new JsonSerializerOptions(writerOptions) { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
         var schema = (JsonObject)options.GetJsonSchemaAsNode(rootType, new JsonSchemaExporterOptions { TransformSchemaNode = TransformSchemaNode });
-        schema.Insert(0, "$id", (JsonNode)$"https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-{report}-5.1.0.schema.json");
+        schema.Insert(0, "$id", (JsonNode)$"https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-{report}-5.2.0.schema.json");
         schema.Insert(0, "$schema", (JsonNode)"https://json-schema.org/draft/2020-12/schema");
         return schema;
     }

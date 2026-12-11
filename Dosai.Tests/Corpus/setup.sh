@@ -1407,4 +1407,208 @@ dotnet restore "${ISSUE129}/threecalls/Repro.csproj" -v quiet
 
 echo "==> Issue #129 fixture ready at ${ISSUE129}"
 
+# Writes the issue #162 repro: a built tree whose Main takes a parameter source (args)
+# and whose ReadAllText statement runs over two lines. The source pass anchors a
+# parameter on Roslyn syntax (the enclosing block's opening brace) and a sink on the
+# invocation, while the IL pass anchors both on PDB sequence points (the statement's
+# start), so the two passes place the nodes of one flow lines apart: a cross-pass key
+# that held lines reported the flow once per pass. Twice feeds two calls of one sink
+# name from one parameter chain, the collision a line-free cross-pass key has to keep
+# apart (the source walk reports the chain at its first sink, so the second call's flow
+# exists only in the IL pass). Ask is the mechanism control: a flow both passes place
+# on the same lines, which must stay one slice.
+echo "==> issue162-paramlines (issue #162 repro: a parameter source, a statement split over two lines, and two calls of one sink, built)"
+ISSUE162="${CORPUS_ROOT}/issue162-paramlines"
+rm -rf "${ISSUE162}"
+mkdir -p "${ISSUE162}"
+cat > "${ISSUE162}/App.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE162}/Program.cs" <<'PROGRAM'
+namespace FlowApp;
+
+public static class Program
+{
+    public static void Main(string[] args)
+    {
+        var text = args[0];
+        File.WriteAllText(text, "x");
+        var first =
+            File.ReadAllText(args[1]);
+        _ = first;
+    }
+
+    public static void Twice(string input)
+    {
+        File.WriteAllText(input, "a");
+        File.WriteAllText(input, "b");
+    }
+
+    public static void Ask()
+    {
+        var line = Console.ReadLine();
+        File.WriteAllText(line, "x");
+    }
+}
+PROGRAM
+dotnet build "${ISSUE162}/App.csproj" -c Release -v quiet
+
+echo "==> issue162 fixture ready at ${ISSUE162}"
+
+# Writes the issue #165 repro: the report's Windows Forms form (Desk), a WPF window
+# (Wpf) and the report's Visual Basic variant (Vb), restore only. Each handler passes
+# three reads of TextBox fields to Process.Start: one named with the conventional txt
+# prefix, one named with a leading underscore and one read through this. (Me. in the
+# VB variant). Before the fix only the first was a source, because the built-in
+# source judged a control read by the receiver's conventional name alone; all three
+# must now be sources whatever the field is called. Restore and nothing else: the
+# defect is in the source pass, so a build adds nothing to it, and the source pass
+# never reads a build's output for an unbuilt tree. EnableWindowsTargeting lets
+# restore fetch the WindowsDesktop reference pack outside Windows, so
+# System.Windows.Forms and System.Windows.Controls bind. The VB variant needs the
+# bound shape: with an unbound field type the VB compiler hands the whole statement
+# to its late binding, and no member read is left for any pattern to judge.
+echo "==> issue165-desk (issue #165 repro: the report's Windows Forms form plus WPF and Visual Basic variants, restore only)"
+ISSUE165="${CORPUS_ROOT}/issue165-desk"
+rm -rf "${ISSUE165}"
+mkdir -p "${ISSUE165}/Desk" "${ISSUE165}/Wpf" "${ISSUE165}/Vb"
+
+cat > "${ISSUE165}/Desk/Desk.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Desk/MainForm.cs" <<'PROGRAM'
+using System;
+using System.Diagnostics;
+using System.Windows.Forms;
+
+namespace Desk;
+
+public class MainForm : Form
+{
+    private readonly TextBox _viewer = new TextBox();
+    private readonly TextBox txtViewer = new TextBox();
+    private readonly Button open = new Button();
+
+    public MainForm()
+    {
+        Controls.Add(_viewer);
+        Controls.Add(txtViewer);
+        Controls.Add(open);
+        open.Click += OnOpen;
+    }
+
+    private void OnOpen(object sender, EventArgs e)
+    {
+        Process.Start(_viewer.Text);
+        Process.Start(txtViewer.Text);
+        Process.Start(this.txtViewer.Text);
+    }
+
+    [STAThread]
+    private static void Main() => Application.Run(new MainForm());
+}
+PROGRAM
+
+cat > "${ISSUE165}/Wpf/Wpf.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Wpf/MainWindow.cs" <<'PROGRAM'
+using System;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace WpfDesk;
+
+public class MainWindow : Window
+{
+    private readonly TextBox _nameBox = new TextBox();
+    private readonly TextBox txtName = new TextBox();
+
+    public MainWindow()
+    {
+        var open = new Button();
+        open.Click += OnOpen;
+    }
+
+    private void OnOpen(object sender, RoutedEventArgs e)
+    {
+        Process.Start(_nameBox.Text);
+        Process.Start(txtName.Text);
+        Process.Start(this._nameBox.Text);
+    }
+
+    [STAThread]
+    private static void Main()
+    {
+        _ = new MainWindow();
+    }
+}
+PROGRAM
+
+cat > "${ISSUE165}/Vb/VbDesk.vbproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE165}/Vb/VbForm.vb" <<'PROGRAM'
+Imports System.Diagnostics
+Imports System.Windows.Forms
+
+Public Class VbForm
+    Inherits Form
+
+    Private ReadOnly txtViewer As New TextBox()
+    Private ReadOnly _viewer As New TextBox()
+
+    Public Sub New()
+        Controls.Add(txtViewer)
+        Controls.Add(_viewer)
+    End Sub
+
+    Public Sub Run()
+        Process.Start(txtViewer.Text)
+        Process.Start(_viewer.Text)
+        Process.Start(Me.txtViewer.Text)
+    End Sub
+
+    <STAThread>
+    Public Shared Sub Main()
+        Dim form As VbForm = New VbForm()
+        form.Run()
+    End Sub
+End Class
+PROGRAM
+
+dotnet restore "${ISSUE165}/Desk/Desk.csproj" -v quiet
+dotnet restore "${ISSUE165}/Wpf/Wpf.csproj" -v quiet
+dotnet restore "${ISSUE165}/Vb/VbDesk.vbproj" -v quiet
+
+echo "==> issue165 fixture ready (unbuilt) at ${ISSUE165}"
+
 echo "==> Corpus ready at ${CORPUS_ROOT}"

@@ -8,19 +8,58 @@ using Xunit;
 
 namespace Dosai.Tests;
 
-/// <summary>Compiles a C# source into a fixture assembly with a portable PDB, for tests that need a built tree.</summary>
+/// <summary>Compiles C# source into a fixture assembly with a portable PDB, for tests that need a built tree.</summary>
 internal static class EmitFixture
 {
-    public static string Emit(string outputDirectory, string assemblyName, string source, string document, params string[] referencePaths)
+    /// <summary>Compiles a C# source into a fixture library in <paramref name="outputDirectory" />, and returns the assembly's path.</summary>
+    public static string Emit(string outputDirectory, string assemblyName, string source, string document, params string[] referencePaths) =>
+        Compile(Path.Combine(outputDirectory, $"{assemblyName}.dll"), assemblyName, [(document, source)], referencePaths,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
+
+    /// <summary>
+    ///     Compiles C# source trees into the build of an application at <paramref name="dllPath" />,
+    ///     with its portable PDB beside it, and returns that path: a Release console application,
+    ///     the shape a <c>dotnet build -c Release</c> leaves under <c>bin/</c>, for tests that read
+    ///     the build with the IL passes. Every tree names its document, so the PDB's sequence points
+    ///     name the lines and files of the tree the test wrote.
+    /// </summary>
+    public static string EmitApplication(string dllPath, string assemblyName, params (string Document, string Text)[] trees) =>
+        Compile(dllPath, assemblyName, trees, [], new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
+
+    public static string EmitApplicationWithUnsafeCode(string dllPath, string assemblyName, params (string Document, string Text)[] trees) =>
+        Compile(dllPath, assemblyName, trees, [], new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release, allowUnsafe: true));
+
+    /// <summary>
+    ///     Compiles Visual Basic source trees into the build of an application at
+    ///     <paramref name="dllPath" />, with its portable PDB beside it, and returns that path: the
+    ///     Visual Basic twin of <see cref="EmitApplication" />.
+    /// </summary>
+    public static string EmitApplicationVisualBasic(string dllPath, string assemblyName, params (string Document, string Text)[] trees)
+    {
+        var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference).ToList();
+        var compilation = Microsoft.CodeAnalysis.VisualBasic.VisualBasicCompilation.Create(assemblyName,
+            trees.Select(tree => Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree.ParseText(SourceText.From(tree.Text, Encoding.UTF8), path: tree.Document)),
+            references,
+            new Microsoft.CodeAnalysis.VisualBasic.VisualBasicCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
+        using (var dll = File.Create(dllPath))
+        using (var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb")))
+        {
+            var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+            Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+        }
+
+        return dllPath;
+    }
+
+    private static string Compile(string dllPath, string assemblyName, (string Document, string Text)[] trees, string[] referencePaths, CSharpCompilationOptions options)
     {
         var references = FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference)
             .Concat(referencePaths.Select(path => MetadataReference.CreateFromFile(path)))
             .ToList();
         var compilation = CSharpCompilation.Create(assemblyName,
-            [CSharpSyntaxTree.ParseText(SourceText.From(source, Encoding.UTF8), path: document)],
+            trees.Select(tree => CSharpSyntaxTree.ParseText(SourceText.From(tree.Text, Encoding.UTF8), path: tree.Document)),
             references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
-        var dllPath = Path.Combine(outputDirectory, $"{assemblyName}.dll");
+            options);
         using (var dll = File.Create(dllPath))
         using (var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb")))
         {

@@ -67,6 +67,27 @@ public sealed class DataFlowPattern
     ///     before; `this` names the receiver.
     /// </summary>
     public List<string> SinkParameters { get; set; } = [];
+    /// <summary>
+    ///     Sinks only: the pattern matches only a call whose target binds nothing, a member of
+    ///     the error type Roslyn invents for a reference the tree could not resolve (a missing
+    ///     package). A resolved call never matches, so a bare method-name fallback cannot make
+    ///     the copies a tree binds (string, Array, the app's own types) file sinks (issue #163).
+    ///     The assembly pass skips the pattern: its metadata always resolves. Kept out of the
+    ///     report, whose description of the pattern carries the same fact.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UnboundOnly { get; set; }
+    /// <summary>
+    ///     Sources only: the pattern judges the receiver's conventional name instead of what the
+    ///     read binds to, so it matches only a member read whose receiver is a field or whose
+    ///     receiver's type resolves to nothing (a WebForms designer field of a page that binds
+    ///     nothing). A local or a parameter has a declaring type its name says nothing about,
+    ///     so a Dictionary loop variable named <c>input</c> is not a control (issue #165). Code
+    ///     sources never reach the assembly pass. Kept out of the report, whose description of
+    ///     the pattern carries the same fact.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ReceiverNameOnly { get; set; }
     public string Confidence { get; set; } = "Medium";
     /// <summary>Optional severity override (info/low/medium/high/critical). Empty falls back to the per-category default.</summary>
     public string? Severity { get; set; }
@@ -131,6 +152,14 @@ public sealed class DataFlowMethodSummary
     ///     receives a literal.
     /// </summary>
     public Dictionary<int, List<string>> OutSourceCategories { get; set; } = [];
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind each entry of
+    ///     <see cref="OutSourceCategories" />, keyed by the same parameter index: the source a
+    ///     call site mints for an out local carries it, so a Low-confidence match keeps demoting
+    ///     the slices it starts (issue #167). Internal, the report carries no summary rows.
+    /// </summary>
+    internal Dictionary<int, string> OutSourceConfidence { get; } = [];
     public List<string> SinkCategories { get; set; } = [];
     public List<string> TaintKinds { get; set; } = [];
     public List<string> FieldPaths { get; set; } = [];
@@ -142,6 +171,13 @@ public sealed class DataFlowMethodSummary
 
     /// <summary>Source categories the method returns (a wrapper over a request, environment or console read), so a call site is a source.</summary>
     internal List<string> ReturnSourceCategories { get; } = [];
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind <see cref="ReturnSourceCategories" />:
+    ///     the source a call site mints for the return carries it, so a Low-confidence match keeps
+    ///     demoting the slices it starts one call away (issue #167).
+    /// </summary>
+    internal string ReturnSourceConfidence { get; set; } = "Medium";
 
     /// <summary>Receiver members (<c>this</c> fields, properties and captured primary-constructor parameters) the method returns.</summary>
     internal List<string> ReturnMembers { get; } = [];
@@ -164,6 +200,14 @@ public sealed class DataFlowMethodSummary
 internal sealed class DataFlowMemberFacts
 {
     public Dictionary<string, List<string>> SourceCategories { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     The lowest confidence of the source patterns behind each entry of
+    ///     <see cref="SourceCategories" />, keyed by the same member key: the source minted for a
+    ///     read of the member carries it, so a Low-confidence match keeps demoting the slices it
+    ///     starts across methods (issue #167).
+    /// </summary>
+    public Dictionary<string, string> SourceConfidence { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
     ///     Where a member's source was assigned, when the assignment is a member initializer
@@ -330,13 +374,15 @@ public sealed class DataFlowResult
     /// <summary>
     ///     Cross-pass slice fingerprints (issue #131): on a built tree both passes find the same
     ///     flow, and the source pass fills first, so the IL pass drops its duplicates and each
-    ///     flow is reported once. Keyed on slice content (files, lines, columns, category,
-    ///     argument index), never node ids. Not serialized.
+    ///     flow is reported once. Keyed on slice content (files, sink name, category, argument
+    ///     index), never node ids; since issue #162 the key holds no lines, because the passes
+    ///     anchor a node differently, and each key holds the claimed sinks' statement spans the
+    ///     duplicate decision reads. Not serialized.
     /// </summary>
-    internal HashSet<string>? SliceFingerprints { get; set; }
+    internal Dictionary<string, List<DataFlowAnalyzer.SinkStatementSpan>>? SliceFingerprints { get; set; }
 
     /// <summary>The same claims keyed by file name, for assembly flows whose document did not resolve into the tree.</summary>
-    internal HashSet<string>? SliceNameFingerprints { get; set; }
+    internal Dictionary<string, List<DataFlowAnalyzer.SinkStatementSpan>>? SliceNameFingerprints { get; set; }
 }
 
 public static partial class DataFlowAnalyzer
@@ -708,8 +754,8 @@ public static partial class DataFlowAnalyzer
 
         // Created before the graph-walk phase so the source pass claims its flows first and
         // the assembly pass drops the duplicates (issue #131).
-        result.SliceFingerprints = new HashSet<string>(StringComparer.Ordinal);
-        result.SliceNameFingerprints = new HashSet<string>(StringComparer.Ordinal);
+        result.SliceFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
+        result.SliceNameFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
         var graph = new DataFlowGraphBuilder(result, purlResolver, path);
 
         var frameworkSeeds = new FrameworkTaintSeedIndex(frameworkResult.TaintSeeds);
@@ -762,10 +808,11 @@ public static partial class DataFlowAnalyzer
         result.Statistics.SliceCount = result.Slices.Count;
         result.Statistics.DependencySliceCount = result.Slices.Count(TransparencyBuilder.IsDependencySlice);
         // Framework entry points carry stable ids (ep:op:...); analyzer/Cli entry points get
-        // sequential ids appended after them. The analyzer path is VB-only (providers own every
-        // C# endpoint) and merges through the same dedup as methods mode, rebuilding entry
-        // points from provider endpoints produced a second, MethodId-less copy of each.
-        var legacyEntryPoints = DebugLog.Measure("dataflows.legacy-entry-points", () => TransparencyBuilder.BuildEntryPoints(ApiEndpointAnalyzer.GetApiEndpoints(path)));
+        // sequential ids appended after them. The analyzer path covers what no provider owns
+        // (providers own every C# endpoint and, since #170, the Visual Basic MVC controllers)
+        // and merges through the same dedup as methods mode; rebuilding entry points from
+        // provider endpoints produced a second, MethodId-less copy of each.
+        var legacyEntryPoints = DebugLog.Measure("dataflows.legacy-entry-points", () => TransparencyBuilder.BuildEntryPoints(ApiEndpointAnalyzer.WithoutFrameworkCoverage(ApiEndpointAnalyzer.GetApiEndpoints(path), frameworkResult.ApiEndpoints)));
         // Endpoints of assembly-only inputs (controller attributes and Map* registrations in IL).
         var ilEndpoints = DebugLog.Measure("dataflows.assembly-endpoints", () => AssemblyEndpointAnalyzer.Analyze(path, null, result.Diagnostics));
         var frameworkEntryPoints = Depscan.Dosai.MergeEntryPoints(legacyEntryPoints, [.. frameworkResult.EntryPoints, .. ilEndpoints.EntryPoints]);
@@ -892,22 +939,95 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     The cross-pass identity of a slice: the same source line flowing into the same sink
-    ///     line under the same categories and argument index, in the same tree-relative files
-    ///     (never the bare file name: two files of one name in two directories are two files),
-    ///     with the sink's name separating two different calls on one line. Method ids are not
+    ///     The cross-pass identity of a slice: the same source flowing into the same sink under
+    ///     the same categories and argument index, in the same tree-relative files (never the
+    ///     bare file name: two files of one name in two directories are two files), with the
+    ///     sink's name separating two different calls on one line. Method ids are not
     ///     part of it: the passes render the id of an async or lambda-hosted flow differently
-    ///     (the source method against its state machine's <c>MoveNext</c>). Columns are deliberately absent:
-    ///     the two passes anchor differently (the source pass at the matched expression, the
-    ///     assembly pass at the statement's sequence point, measured 48 against 5 on a source
-    ///     node and 16 against 9 on a block-bodied sink), so no column matches across passes.
-    ///     Only the source pass adds to the set and the assembly pass only reads it, so
-    ///     distinct assembly flows (two copies of one build, a package with no source) never
-    ///     merge into each other (issue #131). An assembly flow whose document did not resolve
-    ///     into the tree (a relocated or container build) is compared by file name instead.
+    ///     (the source method against its state machine's <c>MoveNext</c>). Lines and columns
+    ///     are deliberately absent: the two passes anchor a node differently (the source pass
+    ///     at Roslyn syntax, the assembly pass at the statement's sequence point, so a wrapped
+    ///     statement, a <c>#line</c> directive or a parameter's opening brace put the passes'
+    ///     nodes lines apart), and a key that held them left every flow reported once per pass
+    ///     on a built tree (issue #162). What a key claims instead is resolved through the
+    ///     claimed sinks' statement spans (<see cref="SinkStatementSpan" />): the assembly sink
+    ///     of a claimed flow sits inside a claimed sink's statement, because both passes anchor
+    ///     a statement alike. Only the source pass adds to the dictionary and the assembly pass
+    ///     only reads it, so distinct assembly flows (two copies of one build, a package with
+    ///     no source) never merge into each other (issue #131). An assembly flow whose document
+    ///     did not resolve into the tree (a relocated or container build) is compared by file
+    ///     name instead.
     /// </summary>
     internal static string SliceFingerprint(DataFlowNode source, DataFlowNode sink, string? category, int argumentIndex, bool byFileName = false) =>
-        $"{(byFileName ? source.FileName : source.Path)}\u001f{(byFileName ? sink.FileName : sink.Path)}\u001f{source.LineNumber}\u001f{sink.LineNumber}\u001f{sink.Name}\u001f{source.Category}\u001f{category}\u001f{argumentIndex.ToString(CultureInfo.InvariantCulture)}";
+        $"{(byFileName ? source.FileName : source.Path)}\u001f{(byFileName ? sink.FileName : sink.Path)}\u001f{sink.Name}\u001f{source.Category}\u001f{category}\u001f{argumentIndex.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    ///     The source lines of one claimed sink's statement: the span both passes anchor the
+    ///     call inside (the assembly pass at the statement's sequence point), and whether the
+    ///     file's line directives map the PDB's lines away from these physical ones, which
+    ///     makes the two passes' lines incomparable and the key alone decisive.
+    /// </summary>
+    internal readonly record struct SinkStatementSpan(int Start, int End, bool Mapped);
+
+    /// <summary>Records one claim with its sink's statement span, keyed by the flow's fingerprint.</summary>
+    private static void Claim(Dictionary<string, List<SinkStatementSpan>>? claims, string fingerprint, SinkStatementSpan span)
+    {
+        if (claims is null)
+        {
+            return;
+        }
+
+        if (!claims.TryGetValue(fingerprint, out var spans))
+        {
+            spans = [];
+            claims[fingerprint] = spans;
+        }
+
+        spans.Add(span);
+    }
+
+    /// <summary>
+    ///     Whether a call's target binds nothing: Roslyn's target is a member of the error type
+    ///     it invents for a reference the tree could not resolve (a missing package). No
+    ///     declaring type exists then, so the bare name and the call text are all a pattern can
+    ///     judge, and only the fallbacks kept for that case (<see cref="DataFlowPattern.UnboundOnly" />)
+    ///     may take them (issue #163). One decision for the summary collector's matcher and the
+    ///     graph walk's.
+    /// </summary>
+    private static bool BindsNothing(ISymbol? symbol) => symbol is IMethodSymbol { ContainingType: IErrorTypeSymbol };
+
+    /// <summary>
+    ///     Whether the operation's call binds nothing: an invalid operation, or a call whose
+    ///     target is a member of the error type Roslyn invents for a reference the tree could
+    ///     not resolve (a missing package). Only there may the unbound-only code fallbacks
+    ///     judge the call text, where the declaring type they would resolve on does not exist.
+    ///     Beside <see cref="BindsNothing(ISymbol)" /> because the summary collector's matcher
+    ///     and the graph walk's decide it alike.
+    /// </summary>
+    private static bool BindsNothing(IOperation? operation) => operation switch
+    {
+        null => true,
+        IInvalidOperation => true,
+        IInvocationOperation invocation => BindsNothing(invocation.TargetMethod),
+        IObjectCreationOperation creation => creation.Constructor is { } constructor && BindsNothing(constructor),
+        _ => false
+    };
+
+    /// <summary>
+    ///     Whether the receiver of a member read is a field or resolves to nothing: the reads
+    ///     a receiver-name source may judge (issue #165). A WebForms page without its
+    ///     references leaves its designer field's type unresolved, and the read itself binds
+    ///     as an invalid operation, exactly what <see cref="BindsNothing(IOperation)" />
+    ///     admits; a field keeps its conventional name whatever the tree binds. A local or a
+    ///     parameter has a declaring type its name says nothing about, so a Dictionary loop
+    ///     variable named <c>input</c> is not a control. One decision for the summary
+    ///     collector's matcher and the graph walk's, so a summary carries across a method
+    ///     boundary the same source a direct read would.
+    /// </summary>
+    private static bool ReceiverIsFieldOrUnbound(IOperation operation) =>
+        BindsNothing(operation) ||
+        (operation is IMemberReferenceOperation { Instance: not null } memberReference &&
+         (memberReference.Instance is IFieldReferenceOperation || memberReference.Instance.Type is IErrorTypeSymbol));
 
     private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
@@ -1710,12 +1830,18 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Symbol, Pattern = ".Request.Cookies", Match = DataFlowMatchKind.Contains, Category = "http", Description = "HTTP cookies" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = "Request[", Match = DataFlowMatchKind.Contains, Category = "http", Description = "ASP.NET request collection" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = "Request.QueryString", Match = DataFlowMatchKind.Contains, Category = "http", Description = "ASP.NET query string" },
-            // WebForms control values. Bound, the control's property symbol names the type; unbound
-            // (a legacy project without its references), only the control's conventional name is
-            // left. A bare ".Text" substring matched System.Text, StringBuilder and every Roslyn
+            // WebForms, Windows Forms and WPF control values. Bound, the control's property symbol
+            // names the type, and one namespace pattern per desktop covers it. Unbound (a legacy
+            // project without its references), only the control's conventional name is left: the
+            // name fallback judges a read whose receiver resolves to nothing, and a read whose
+            // receiver is a field, where the conventional name is the designer's. It accepts a
+            // this./Me. receiver, which the bound reads reach through their type patterns anyway.
+            // A bare ".Text" substring matched System.Text, StringBuilder and every Roslyn
             // `syntax.Text` in the tree.
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.(WebControls|HtmlControls)\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
-            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = @"^(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value (by control name)", Confidence = "Low" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "Windows Forms control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.\w+\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = @"^(?:(?i:this|me)\.)?(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value (by control name)", Confidence = "Low", ReceiverNameOnly = true },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = ".SelectedItem.Value", Match = DataFlowMatchKind.Contains, Category = "webforms", Description = "ASP.NET WebForms selected value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Type, Pattern = "Grpc.Core.ServerCallContext", Match = DataFlowMatchKind.Contains, Category = "rpc", Description = "gRPC server call context" }
         ],
@@ -1734,9 +1860,23 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.FileStream", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File stream operation" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Path.Combine", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Path construction" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "SaveAs", Match = DataFlowMatchKind.Exact, Category = "file", Description = "File upload save" },
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Stream/file copy" },
+            // The real file-writing copy surface, resolved on the method's declaring type (a
+            // MemoryStream's copy declares on Stream): Stream's CopyTo and CopyToAsync, whose
+            // pattern text prefixes both names and every overload's rendered symbol, and
+            // IFormFile's upload copies. `this` names the receiver because an upload's taint is
+            // the file being copied, not the destination stream; `destination`/`target` are the
+            // destination parameters the metadata names.
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Stream.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream copy", SinkParameters = ["this", "destination"] },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.FileInfo.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File copy to a caller-chosen path", SinkParameters = ["destFileName"] },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "Microsoft.AspNetCore.Http.IFormFile.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Uploaded file copy", SinkParameters = ["this", "target"] },
+            // An unresolved call has no declaring type to match, so its bare name and its text
+            // stay the only file-copy evidence there alone: on a bound tree the same name is
+            // string.CopyTo, Array.CopyTo or the app's own copy, an in-memory move no file
+            // receives, and a TryCopyTo( text is indistinguishable from a CopyTo( one (issue
+            // #163).
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "SaveAs(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File upload save" },
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream/file copy" },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "Server.MapPath", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Server path mapping" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.HttpClient.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP request" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.Json.HttpClientJsonExtensions.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP JSON request", SinkParameters = ["requestUri"] },
@@ -2335,6 +2475,15 @@ public static partial class DataFlowAnalyzer
         // time, or its slices and nodes would be reported twice.
         private ILocalFunctionOperation? _rootLocalFunction;
 
+        // Precomputed once, against per-invocation Where enumerations (the data-flow
+        // performance note routes repeated lookups through subsets): the sinks a bound call's
+        // text may be judged by, the sources a resolved symbol may be judged by, and the
+        // receiver-name fallbacks the receiver rule gates (issue #165). The graph walk holds
+        // the same subsets in its DataFlowPatternIndex.
+        private readonly DataFlowPattern[] _boundOnlySinks = patterns.Sinks.Where(pattern => !pattern.UnboundOnly).ToArray();
+        private readonly DataFlowPattern[] _sourceSymbols = patterns.Sources.Where(pattern => !pattern.ReceiverNameOnly).ToArray();
+        private readonly DataFlowPattern[] _sourceReceiverNames = patterns.Sources.Where(pattern => pattern.ReceiverNameOnly).ToArray();
+
         public void VisitRoot(IOperation operation)
         {
             if (operation is ILocalFunctionOperation localFunction)
@@ -2367,11 +2516,19 @@ public static partial class DataFlowAnalyzer
             public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
             public HashSet<string> Members { get; } = new(StringComparer.Ordinal);
 
+            /// <summary>
+            ///     The lowest confidence of the source patterns behind <see cref="Sources" />, so a
+            ///     returned value or out parameter seeded from a Low-confidence match keeps that
+            ///     confidence where the categories travel (issue #167).
+            /// </summary>
+            public string SourceConfidence { get; set; } = "Medium";
+
             public void UnionWith(Derivation other)
             {
                 Parameters.UnionWith(other.Parameters);
                 Sources.UnionWith(other.Sources);
                 Members.UnionWith(other.Members);
+                SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
             }
         }
 
@@ -2556,6 +2713,10 @@ public static partial class DataFlowAnalyzer
                 if (_currentMethod.ReturnType.SpecialType != SpecialType.System_Boolean)
                 {
                     AddAll(summary.ReturnSourceCategories, derivation.Sources);
+                    if (derivation.Sources.Count > 0)
+                    {
+                        summary.ReturnSourceConfidence = TransparencyBuilder.LowerConfidence(summary.ReturnSourceConfidence, derivation.SourceConfidence);
+                    }
                 }
             }
             base.VisitReturn(operation);
@@ -2705,17 +2866,30 @@ public static partial class DataFlowAnalyzer
                         if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
                         {
                             derivation.Sources.UnionWith(memberSources);
+                            if (memberSources.Count > 0)
+                            {
+                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"));
+                            }
                         }
 
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
                         {
                             derivation.Members.UnionWith(getterSummary.ReturnMembers);
                             derivation.Sources.UnionWith(getterSummary.ReturnSourceCategories);
+                            if (getterSummary.ReturnSourceCategories.Count > 0)
+                            {
+                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, getterSummary.ReturnSourceConfidence);
+                            }
                         }
 
                         break;
                     case IInvocationOperation invocation when TryGetCalleeSummary(invocation.TargetMethod, out var calleeSummary):
                         derivation.Sources.UnionWith(calleeSummary.ReturnSourceCategories);
+                        if (calleeSummary.ReturnSourceCategories.Count > 0)
+                        {
+                            derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, calleeSummary.ReturnSourceConfidence);
+                        }
+
                         if (IsOwnReceiver(invocation.Instance))
                         {
                             derivation.Members.UnionWith(calleeSummary.ReturnMembers);
@@ -2727,6 +2901,7 @@ public static partial class DataFlowAnalyzer
                 foreach (var pattern in MatchSourceExpression(current).Where(pattern => pattern.Kind is not (DataFlowPatternKind.Parameter or DataFlowPatternKind.Attribute) && !string.IsNullOrWhiteSpace(pattern.Category)))
                 {
                     derivation.Sources.Add(pattern.Category!);
+                    derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, pattern.Confidence);
                 }
 
                 var children = current.ChildOperations.ToList();
@@ -2816,6 +2991,7 @@ public static partial class DataFlowAnalyzer
                 {
                     var facts = memberFacts.SourceCategories.TryGetValue(memberKey, out var existingFacts) ? existingFacts : memberFacts.SourceCategories[memberKey] = [];
                     AddAll(facts, written.Sources);
+                    memberFacts.SourceConfidence[memberKey] = TransparencyBuilder.LowerConfidence(memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"), written.SourceConfidence);
                 }
             }
         }
@@ -2911,6 +3087,8 @@ public static partial class DataFlowAnalyzer
                         {
                             categories.Add(pattern.Category!);
                         }
+
+                        summary.OutSourceConfidence[parameterIndex] = TransparencyBuilder.LowerConfidence(summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"), pattern.Confidence);
                     }
                 }
             }
@@ -2925,10 +3103,29 @@ public static partial class DataFlowAnalyzer
                 yield return forwardedHeaderPattern;
             }
 
+            // The receiver rule the graph walk's matcher applies (issue #165), so a summary
+            // carries across a method boundary the same source a direct read would: the
+            // receiver-name fallback judges only a member read whose receiver is a field or
+            // binds nothing, it is held back until the resolved symbol and the type have had
+            // their say, and a binding of its category supersedes it.
+            List<DataFlowPattern>? nameFallbacks = null;
+            if (_sourceReceiverNames.Length > 0 && ReceiverIsFieldOrUnbound(value))
+            {
+                var expressionText = value.Syntax.ToString();
+                foreach (var pattern in _sourceReceiverNames)
+                {
+                    if (PatternMatches(expressionText, pattern))
+                    {
+                        (nameFallbacks ??= []).Add(pattern);
+                    }
+                }
+            }
+
             if (GetReferencedSymbol(value) is { } symbol)
             {
-                foreach (var pattern in MatchSymbol(symbol, value.Syntax, patterns.Sources))
+                foreach (var pattern in MatchSymbol(symbol, value.Syntax, _sourceSymbols))
                 {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
             }
@@ -2936,7 +3133,16 @@ public static partial class DataFlowAnalyzer
             var typeName = Normalize(value.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             foreach (var pattern in patterns.Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Type && PatternMatches(typeName, pattern)))
             {
+                nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                 yield return pattern;
+            }
+
+            if (nameFallbacks is not null)
+            {
+                foreach (var pattern in nameFallbacks)
+                {
+                    yield return pattern;
+                }
             }
         }
 
@@ -3043,7 +3249,12 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), patterns.Sinks)).ToList();
+            // The text fallback of an unbound-only pattern judges only a call that binds nothing,
+            // where no declaring type exists to resolve it on (issue #163).
+            IEnumerable<DataFlowPattern> sinkCode = BindsNothing(targetMethod)
+                ? patterns.Sinks
+                : _boundOnlySinks;
+            var sinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
             if (sinkPatterns.Count == 0)
             {
                 return;
@@ -3129,12 +3340,20 @@ public static partial class DataFlowAnalyzer
             var name = symbol.Name;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+            // The same bound rule the walker's matcher applies: a summary is only derived for an
+            // unresolved call from a pattern that matches nothing resolved.
+            var bindsNothing = DataFlowAnalyzer.BindsNothing(symbol);
             // Rendered only for a Code pattern: the text of a call in a fluent chain spans the whole
             // chain before it, so rendering it eagerly made every chain quadratic.
             string? code = null;
 
             foreach (var pattern in candidatePatterns)
             {
+                if (pattern.UnboundOnly && !bindsNothing)
+                {
+                    continue;
+                }
+
                 var value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method => normalizedSymbol,
@@ -3827,6 +4046,10 @@ public static partial class DataFlowAnalyzer
                     Kind = DataFlowPatternKind.Method,
                     Pattern = summary.Method,
                     Category = category,
+                    // The matched write's own confidence travels with the seed, so a
+                    // Low-confidence pattern keeps demoting the slices the out local starts
+                    // (issue #167).
+                    Confidence = summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"),
                     Description = "Out parameter seeded from a source-matched write in the callee summary"
                 };
                 var sourceNode = graph.AddNode("Source", symbol!.Name, argument, model, basePath, sourceFilePath, _currentMethod,
@@ -4250,7 +4473,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var valueText = _patternIndex.SinkCodeLike.Count == 0 ? null : SyntaxText(value.Syntax);
-            var matchedSinkPatterns = valueText is null ? [] : MatchCode(valueText, _patternIndex.SinkCodeLike).ToList();
+            var matchedSinkPatterns = valueText is null ? [] : MatchCode(valueText, SinkCodeFor(value)).ToList();
             if (matchedSinkPatterns.Count > 0)
             {
                 var sinkNode = graph.AddNode("Sink", GetOperationName(value), value, model, basePath, sourceFilePath, _currentMethod,
@@ -4654,7 +4877,7 @@ public static partial class DataFlowAnalyzer
             var traces = new List<TaintTrace?>();
             if (summary.ReturnSourceCategories.Count > 0)
             {
-                traces.Add(MintSource(at, summary.Method, summary.ReturnSourceCategories, "Return value of a callee that returns a source"));
+                traces.Add(MintSource(at, summary.Method, summary.ReturnSourceCategories, "Return value of a callee that returns a source", confidence: summary.ReturnSourceConfidence));
             }
 
             if (summary.ReturnMembers.Count > 0)
@@ -4668,7 +4891,7 @@ public static partial class DataFlowAnalyzer
                     }
                     else if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(member, out var categories))
                     {
-                        traces.Add(MintSource(at, member, categories, "Member assigned from a source and returned by the callee"));
+                        traces.Add(MintSource(at, member, categories, "Member assigned from a source and returned by the callee", confidence: memberFacts.SourceConfidence.GetValueOrDefault(member, "Medium")));
                     }
                 }
             }
@@ -4683,7 +4906,7 @@ public static partial class DataFlowAnalyzer
             return combined.Append(node.Id);
         }
 
-        private TaintTrace MintSource(IOperation at, string origin, IReadOnlyList<string> categories, string description, SyntaxNode? locationAnchor = null, IMethodSymbol? methodOverride = null, string? originFilePath = null)
+        private TaintTrace MintSource(IOperation at, string origin, IReadOnlyList<string> categories, string description, SyntaxNode? locationAnchor = null, IMethodSymbol? methodOverride = null, string? originFilePath = null, string? confidence = null)
         {
             var pattern = new DataFlowPattern
             {
@@ -4691,6 +4914,9 @@ public static partial class DataFlowAnalyzer
                 Kind = DataFlowPatternKind.Method,
                 Pattern = origin,
                 Category = categories[0],
+                // The originating match's confidence, so a source minted for a summarized return
+                // or a member fact keeps demoting the slices it starts (issue #167).
+                Confidence = confidence ?? "Medium",
                 Description = description
             };
             // An origin-carrying member fact mints at the initializer that assigned it, exactly
@@ -4733,7 +4959,7 @@ public static partial class DataFlowAnalyzer
                 // A member-initializer origin moves the source node to the initializer (line and
                 // file of the assignment), matching the IL pass's placement (issue #131).
                 memberFacts.Origins.TryGetValue(factKey, out var origin);
-                traces.Add(MintSource(operation, factKey, categories, "Member assigned from a source in another method", origin.Anchor, origin.Owner, origin.FilePath));
+                traces.Add(MintSource(operation, factKey, categories, "Member assigned from a source in another method", origin.Anchor, origin.Owner, origin.FilePath, memberFacts.SourceConfidence.GetValueOrDefault(factKey, "Medium")));
             }
 
             if (member is IPropertySymbol { GetMethod: { } getter })
@@ -5369,6 +5595,18 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
+        /// <summary>The code-like sinks a call may be judged by, its unresolved-only ones included only when it binds nothing.</summary>
+        private IEnumerable<DataFlowPattern> SinkCodeFor(IOperation? operation) =>
+            BindsNothing(operation) ? _patternIndex.SinkCodeLike : _patternIndex.SinkCodeLikeBoundOnly;
+
+        /// <summary>
+        ///     The sources a read's resolved symbol may be judged by. The receiver-name fallback is
+        ///     not among them: it judges the operation's text, where the receiver rule applies, and
+        ///     a binding-based match of the same category supersedes it there.
+        /// </summary>
+        private IEnumerable<DataFlowPattern> SourceSymbolsFor() =>
+            _patternIndex.SourceSymbols;
+
         private void ProcessCodeSink(IOperation operation, IEnumerable<IArgumentOperation> arguments)
         {
             if (_patternIndex.SinkCodeLike.Count == 0)
@@ -5377,7 +5615,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationText = SyntaxText(operation.Syntax);
-            var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
+            var matchedSinkPatterns = MatchCode(operationText, SinkCodeFor(operation)).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
                 return;
@@ -5445,6 +5683,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationText = BoundedSinkText(operation.Syntax);
+            // The operation binds nothing by construction, so the unresolved-only code fallbacks
+            // judge its text here.
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
             if (matchedSinkPatterns.Count == 0)
             {
@@ -5659,12 +5899,23 @@ public static partial class DataFlowAnalyzer
                 yield return forwardedHeaderPattern;
             }
 
+            // A receiver-name fallback is held back until the resolved symbol has had its say: on
+            // a bound control read the namespace patterns decide, and the field's name must not
+            // demote the slice a rank below its unconventionally named siblings (issue #165).
+            List<DataFlowPattern>? nameFallbacks = null;
             if (_patternIndex.SourceCode.Count > 0)
             {
                 var operationText = SyntaxText(operation.Syntax);
-                foreach (var pattern in _patternIndex.SourceCode.Where(p => PatternMatches(operationText, p)))
+                foreach (var pattern in _patternIndex.SourceCode.Where(p => (!p.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation)) && PatternMatches(operationText, p)))
                 {
-                    yield return pattern;
+                    if (pattern.ReceiverNameOnly)
+                    {
+                        (nameFallbacks ??= new List<DataFlowPattern>()).Add(pattern);
+                    }
+                    else
+                    {
+                        yield return pattern;
+                    }
                 }
             }
 
@@ -5685,8 +5936,9 @@ public static partial class DataFlowAnalyzer
 
             if (GetReferencedSymbol(operation) is { } symbol)
             {
-                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, _patternIndex.Sources))
+                foreach (var pattern in MatchSymbol(symbol, operation.Syntax, SourceSymbolsFor()))
                 {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
             }
@@ -5695,6 +5947,15 @@ public static partial class DataFlowAnalyzer
             {
                 var typeName = Normalize(operation.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
                 foreach (var pattern in _patternIndex.SourceTypes.Where(p => PatternMatches(typeName, p)))
+                {
+                    nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
+                    yield return pattern;
+                }
+            }
+
+            if (nameFallbacks is not null)
+            {
+                foreach (var pattern in nameFallbacks)
                 {
                     yield return pattern;
                 }
@@ -5757,17 +6018,25 @@ public static partial class DataFlowAnalyzer
             return names;
         }
 
-        private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IReadOnlyList<DataFlowPattern> candidatePatterns)
+        private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
             var name = symbol.Name;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+            // Only the unbound-only fallbacks may match a call that binds nothing, where the
+            // bare name is all that is left (issue #163).
+            var bindsNothing = DataFlowAnalyzer.BindsNothing(symbol);
             string? code = null;
             string? attributes = null;
 
             foreach (var pattern in candidatePatterns)
             {
+                if (pattern.UnboundOnly && !bindsNothing)
+                {
+                    continue;
+                }
+
                 var value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method => normalizedSymbol,
@@ -6031,7 +6300,10 @@ public static partial class DataFlowAnalyzer
             SourceAttributes = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Attribute).ToArray();
             SourceTypes = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Type).ToArray();
             SourceCode = Sources.Where(pattern => pattern.Kind == DataFlowPatternKind.Code).ToArray();
+            SourceSymbols = Sources.Where(pattern => !pattern.ReceiverNameOnly).ToArray();
+            SourceReceiverNames = Sources.Where(pattern => pattern.ReceiverNameOnly).ToArray();
             SinkCodeLike = Sinks.Where(IsCodeLike).ToArray();
+            SinkCodeLikeBoundOnly = Sinks.Where(pattern => IsCodeLike(pattern) && !pattern.UnboundOnly).ToArray();
             SanitizerCodeLike = Sanitizers.Where(IsCodeLike).ToArray();
             HardeningSanitizersByCategory = Sanitizers
                 .Where(pattern => pattern.Category is not null && pattern.Category.EndsWith("-hardening", StringComparison.Ordinal))
@@ -6047,7 +6319,10 @@ public static partial class DataFlowAnalyzer
         public IReadOnlyList<DataFlowPattern> SourceAttributes { get; }
         public IReadOnlyList<DataFlowPattern> SourceTypes { get; }
         public IReadOnlyList<DataFlowPattern> SourceCode { get; }
+        public IReadOnlyList<DataFlowPattern> SourceSymbols { get; }
+        public IReadOnlyList<DataFlowPattern> SourceReceiverNames { get; }
         public IReadOnlyList<DataFlowPattern> SinkCodeLike { get; }
+        public IReadOnlyList<DataFlowPattern> SinkCodeLikeBoundOnly { get; }
         public IReadOnlyList<DataFlowPattern> SanitizerCodeLike { get; }
         public IReadOnlyDictionary<string, List<DataFlowPattern>> HardeningSanitizersByCategory { get; }
 
@@ -6073,12 +6348,15 @@ public static partial class DataFlowAnalyzer
         private int _sanitizedFlowCounter;
         private readonly HashSet<string> _edgeKeys = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sliceKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SinkStatementSpan> _sinkStatementSpans = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sanitizedFlowKeys = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DataFlowNode> _nodesById = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = new(StringComparer.Ordinal);
         private readonly Dictionary<string, HashSet<string>> _methodEdges = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _methodIdsByFileMethod = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(string Kind, string Path, int Line, int Character), WeaknessCandidate> _unionSwitchFindings = new();
+
+        private readonly SourceConfidenceTable _sourceConfidence = new();
 
         /// <summary>Caller method id → callee method ids, recorded during the operation walk.</summary>
         public IReadOnlyDictionary<string, HashSet<string>> MethodEdges => _methodEdges;
@@ -6437,10 +6715,92 @@ public static partial class DataFlowAnalyzer
                 // route, and so does a route lambda registered inside a UseEndpoints callback.
                 RecordEnclosingFunctions(node, method);
             }
+            if (isSink)
+            {
+                _sinkStatementSpans[node.Id] = SinkStatementSpanFor(syntax);
+            }
+            _sourceConfidence.Record(node, isSource, matchedPatterns);
+
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
             return node;
         }
+
+        // The statement whose sequence point the assembly pass anchors the same call at: the
+        // sink's enclosing statement, else its arrow clause or initializer, else the node's own
+        // lines. A C# compound statement's span would also cover the statements embedded in it,
+        // and the source walk reports a chain at its first sink only, so a sink in a compound
+        // statement's header claims from the statement's first line through the header part's
+        // last (an if/while condition, a for header part, a foreach/using/lock/switch
+        // expression), and a do statement's condition claims from its `while` keyword's line
+        // through the condition's last: the embedded statements stay outside, and the
+        // keyword's line is inside, where the assembly pass anchors a header whose expression
+        // starts below it. A whole-statement claim would swallow a different call site inside
+        // an embedded statement, whose flow only the assembly pass claims. A Visual Basic
+        // compound statement needs no such narrowing: its header (an If, Using or For
+        // statement) is a statement of its own above the block, so the ancestor walk already
+        // claims the header line alone, and a call on a continuation line still claims the
+        // whole statement that spans them both. Line directives map the PDB's lines away from
+        // these physical ones, which the part's own mapped span reports.
+        private static SinkStatementSpan SinkStatementSpanFor(SyntaxNode syntax)
+        {
+            var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.StatementSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax>().FirstOrDefault()
+                ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.EqualsValueSyntax>().FirstOrDefault()
+                ?? syntax;
+            if (HeaderHoldingTheSink(span, syntax) is { } header)
+            {
+                // The assembly pass anchors the call at the statement's first sequence point,
+                // which sits on the keyword's line when the header expression starts below it
+                // (`if (`, `else if (`, `while (`, `lock (`, `switch (` and a line break), so
+                // the claim runs from the statement's first line through the header part's
+                // last, the embedded statements still outside it. A do statement's condition
+                // follows its embedded statement, so its claim runs from the `while`
+                // keyword's line through the condition's last, the span its sequence point
+                // anchors at, and the body before it stays outside.
+                var headerLocation = header.GetLocation();
+                var headerLines = headerLocation.GetLineSpan();
+                var anchorLine = span is Microsoft.CodeAnalysis.CSharp.Syntax.DoStatementSyntax doStatement
+                    ? doStatement.WhileKeyword.GetLocation().GetLineSpan().StartLinePosition.Line
+                    : span.GetLocation().GetLineSpan().StartLinePosition.Line;
+                var startLine = Math.Min(anchorLine, headerLines.StartLinePosition.Line);
+                var mappedHeader = headerLocation.GetMappedLineSpan();
+                return new SinkStatementSpan(startLine + 1, headerLines.EndLinePosition.Line + 1, mappedHeader.StartLinePosition.Line != headerLines.StartLinePosition.Line);
+            }
+
+            var location = span.GetLocation();
+            var lineSpan = location.GetLineSpan();
+            var mappedSpan = location.GetMappedLineSpan();
+            return new SinkStatementSpan(lineSpan.StartLinePosition.Line + 1, lineSpan.EndLinePosition.Line + 1, mappedSpan.StartLinePosition.Line != lineSpan.StartLinePosition.Line);
+        }
+
+        // The header part of the compound statement <paramref name="statement" /> that holds
+        // the sink, or null when the statement is not one of the compound statements or the
+        // sink sits outside its header: a sink inside an embedded statement claims that
+        // statement, which the ancestor walk above already found, and a statement with no
+        // header expression keeps the span of the whole statement it always had.
+        private static SyntaxNode? HeaderHoldingTheSink(SyntaxNode statement, SyntaxNode sink) => statement switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.WhileStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.DoStatementSyntax part => PartHolding(part.Condition, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.CommonForEachStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.UsingStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink) ?? PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.FixedStatementSyntax part => PartHolding(part.Declaration, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.LockStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.SwitchStatementSyntax part => PartHolding(part.Expression, sink),
+            Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax part => PartHolding((SyntaxNode?)part.Declaration, sink)
+                ?? (SyntaxNode?)part.Initializers.FirstOrDefault(initializer => initializer.Span.Contains(sink.Span))
+                ?? PartHolding(part.Condition, sink)
+                ?? part.Incrementors.FirstOrDefault(incrementor => incrementor.Span.Contains(sink.Span)),
+            _ => null,
+        };
+
+        // <paramref name="part" /> when the sink the span is claimed for sits inside it, else null.
+        private static SyntaxNode? PartHolding(SyntaxNode? part, SyntaxNode sink) =>
+            part is not null && part.Span.Contains(sink.Span) ? part : null;
 
         public void AddEdges(IEnumerable<string> sourceIds, string targetId, string kind, SyntaxNode syntax, string sourceFilePath, string? label)
         {
@@ -6501,10 +6861,21 @@ public static partial class DataFlowAnalyzer
             var sliceNodes = nodeIds.Select(nodeId => _nodesById.TryGetValue(nodeId, out var node) ? node : null).Where(node => node is not null).ToList();
             // The source pass claims its flows without consulting the set (its own _sliceKeys
             // guard intra-pass duplicates), so two same-line slices of this pass never merge;
-            // the assembly pass then drops what the claims already hold (issue #131).
-            result.SliceFingerprints?.Add(SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex));
-            result.SliceNameFingerprints?.Add(SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true));
+            // the assembly pass then drops what the claims already hold (issue #131). Since
+            // issue #162 a claim carries its sink's statement span, the header part alone when
+            // the sink sits in a compound statement's header: the key holds no lines (the
+            // passes anchor a node differently), and the span tells a claimed flow from another
+            // call site of the same sink name that this walk never claims (it reports a chain
+            // at its first sink).
+            var span = _sinkStatementSpans.TryGetValue(sinkNode.Id, out var recorded) ? recorded : new SinkStatementSpan(sinkNode.LineNumber, sinkNode.LineNumber, Mapped: true);
+            Claim(result.SliceFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex), span);
+            Claim(result.SliceNameFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true), span);
             var patternPurls = new[] { sinkPattern?.Purl, sourceNode?.Purl, sinkNode.Purl }.Where(purl => !string.IsNullOrWhiteSpace(purl));
+            // The slice's confidence is the lower of its endpoints' patterns and the severity
+            // demotion applies once whichever endpoint matched the Low-confidence one (issue
+            // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
+            // with Confidence Low already does.
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(_sourceConfidence.Of(sourceNode), sinkPattern?.Confidence ?? "Medium");
             result.Slices.Add(new DataFlowSlice
             {
                 Id = $"dfs{++_sliceCounter}",
@@ -6521,8 +6892,8 @@ public static partial class DataFlowAnalyzer
                 SinkArgumentIndex = sinkArgumentIndex,
                 TaintKinds = trace.TaintKinds.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 FieldPaths = trace.FieldPaths.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                Confidence = sinkPattern?.Confidence ?? "Medium",
-                Severity = TransparencyBuilder.SeverityForPattern(sinkPattern?.Category ?? sinkNode.Category, sinkPattern?.Severity, sinkPattern?.Confidence),
+                Confidence = effectiveConfidence,
+                Severity = TransparencyBuilder.SeverityForPattern(sinkPattern?.Category ?? sinkNode.Category, sinkPattern?.Severity, effectiveConfidence),
                 // Invariant culture: a negative argument index formats through the current
                 // culture otherwise, and a Swedish locale rendered "-1" with U+2212 (issue #63).
                 Summary = string.Create(CultureInfo.InvariantCulture, $"Data flows from {firstSource} to {sinkNode.Name} argument {sinkArgumentIndex}.")

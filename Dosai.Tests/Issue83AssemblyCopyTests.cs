@@ -80,14 +80,18 @@ public sealed class Issue83AssemblyCopyTests
     {
         using var fixture = new TempDir();
         WriteIssueTree(fixture.Path);
+        // Binaries only (no source file), so the IL pass is the only analyzer of the flow: with
+        // the source beside it, the source pass claims it and this pass's slice is dropped as
+        // its duplicate (issue #162), while what this test reads is the copies' collapsing.
+        File.Delete(Path.Combine(fixture.Path, "Lib", "Store.cs"));
 
         var result = DataFlowAnalyzer.Analyze(fixture.Path);
 
         var slice = Assert.Single(IlSlices(result));
         Assert.Equal(("request", "ReadAllText"), (Node(result, slice.SourceId).Name, Node(result, slice.SinkId).Name));
         Assert.Single(result.Nodes, node => node is { IsSource: true, Name: "request" } && node.Properties.GetValueOrDefault("analysis") == "assembly-il");
-        // One source file and one of the three assemblies.
-        Assert.Equal(2, result.Statistics.FilesAnalyzed);
+        // One of the three assemblies: the byte-identical copies are collapsed.
+        Assert.Equal(1, result.Statistics.FilesAnalyzed);
         Assert.Contains("2 assembly file(s) are byte-identical copies of another file in the tree and were not analyzed again, so each flow through them is reported once: Lib.dll analyzed in Lib/bin/Debug/net8.0 (copies in App/bin/Debug/net8.0, App.Tests/bin/Debug/net8.0).", result.Diagnostics);
 
         // crypto's data flows run the same pass.
@@ -153,9 +157,11 @@ public sealed class Issue83AssemblyCopyTests
     public void DataFlows_ACopyWithTheSameModuleIdButOtherBytes_IsStillAnalyzed()
     {
         // A patched or tampered file keeps the module version id and, here, the length; only the
-        // content decides that two files are one assembly.
+        // content decides that two files are one assembly. Binaries only (no source file), so
+        // the two IL flows below are not dropped against a source pass's claim (issue #162).
         using var fixture = new TempDir();
         var copies = WriteIssueTree(fixture.Path);
+        File.Delete(Path.Combine(fixture.Path, "Lib", "Store.cs"));
         var bytes = File.ReadAllBytes(copies[2]);
         var original = Encoding.Unicode.GetBytes("tamper-me");
         var offset = bytes.AsSpan().IndexOf(original);
@@ -180,9 +186,11 @@ public sealed class Issue83AssemblyCopyTests
     {
         // Review of #83: a ReadyToRun publish holds the same metadata and IL as the build it was
         // compiled from, module version id included, in a file of other bytes and length, so
-        // the publish folder reported every flow once more.
+        // the publish folder reported every flow once more. Binaries only (no source file), so
+        // the IL slice is not dropped against a source pass's claim (issue #162).
         using var fixture = new TempDir();
         var build = WriteReleaseBuild(fixture.Path);
+        File.Delete(Path.Combine(fixture.Path, "Lib", "Store.cs"));
         var publish = Path.Combine(fixture.Path, "App", "publish", "Lib.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(publish)!);
         ReadyToRunShapedImage.Write(build, publish);

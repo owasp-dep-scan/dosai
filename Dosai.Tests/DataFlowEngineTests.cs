@@ -193,7 +193,11 @@ public class TextBox { public string Text { get; set; } = ""; }
 
 public static class Flows
 {
-    public static void ControlByName(TextBox txtCommand) { Process.Start(txtCommand.Text); }
+    // The receiver the control-name fallback judges is a field, the designer field of a
+    // WebForms page (issue #165); a parameter's name decides nothing about it.
+    private static readonly TextBox txtCommand = new();
+
+    public static void ControlByName() { Process.Start(txtCommand.Text); }
     public static void EncodingText() { var bytes = System.Text.Encoding.UTF8.GetBytes("x"); Process.Start(System.Text.Encoding.UTF8.GetString(bytes)); }
     public static void BuilderText() { var sb = new System.Text.StringBuilder("ls"); Process.Start(sb.ToString()); }
 }

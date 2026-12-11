@@ -143,10 +143,18 @@ dotnet test ./Dosai.sln
   dispatch index's buckets and lookup memo) are per compilation and are dropped as soon as
   the symbol loop has merged.
 - Method ids come from `Dosai.FormatMethodSignature` (source rendering through
-  `SourceRenderCache.Signature`). Anonymous and local functions are named after their declaring
-  member by `Dosai.NestedFunctionName` (`<Run>lambda2`, `<Run>Helper`); a lambda's symbol name
-  is empty and a local function's only unique in its scope, so never build a call-graph id or
-  node name from `IMethodSymbol.Name` directly - use `SourceRenderCache.MemberName`.
+  `SourceRenderCache.Signature`). A generic method's name carries the metadata arity marker
+  (`Run`1`) and a `ref`, `out` or `in` parameter's type the byref suffix the IL signature decoder
+  writes (`int&`), so overloads that differ only by the passing convention or by the number of
+  type parameters are two members in every id-bearing output (issue #164; Roslyn's `MetadataName`
+  carries no arity for methods). `GraphIdNormalizer.WithoutArityMarker` strips the trailing marker
+  of one name (`Dosai.DeclaringTypeOf`, the Visual Basic coverage key of
+  `ApiEndpointAnalyzer.WithoutFrameworkCoverage`); `SignatureKey` drops every marker of an id
+  where the IL ids, which spell no method arity, meet the source ones. Anonymous and local
+  functions are named after their declaring member by `Dosai.NestedFunctionName` (`<Run>lambda2`,
+  `<Run>Helper`); a lambda's symbol name is empty and a local function's only unique in its scope,
+  so never build a call-graph id or node name from `IMethodSymbol.Name` directly - use
+  `SourceRenderCache.MemberName`.
 - Graph de-duplication and ordering go through `GraphAssembly`: an `EdgeSiteKey` struct
   instead of a concatenated key string per edge, stable in-place sorts instead of `OrderBy`
   chains (`ParallelSort.StableSort`: runs sorted on the worker team and merged along merge
@@ -204,7 +212,13 @@ dotnet test ./Dosai.sln
   builder calls) gives none. Every other build keeps placing a hidden call at the point before it.
   `Dosai.NormalizeTemplateCallsToSourceIds` moves a template call's endpoints onto the source node
   of the same member (`GraphIdNormalizer.SignatureKey`: `System.Int32` and `int`, arity markers
-  and nullable annotations made alike), so a template reaches the `.cs` member it calls. A
+  and nullable annotations made alike), so a template reaches the `.cs` member it calls.
+  `Dosai.NormalizeAssemblyGraphToSourceIds` resolves the other assembly ids whose exact source
+  match is missing through an identity fallback (`GraphIdNormalizer.MethodIdentityKey`) that
+  keeps what distinguishes overloads and refuses an identity several mapped methods share, and
+  an id whose member name instantiates an arity the mapped member does not carry; an id the
+  fallback leaves unmapped keeps its instantiation as the node's `GenericInstantiation`
+  (issue #168). A
   `.razor.cs` code-behind is a `.cs` file the source analysis already read, so its IL copy is
   dropped. A copy group with any member outside `bin/` is read whole whichever copy is analyzed,
   so a build copied to `out/` keeps the rows of issue #79. The embedded portable PDB is read for
@@ -235,7 +249,18 @@ dotnet test ./Dosai.sln
   output: classify them through `DependencyAssemblies` (built from source or a `project`
   library in the nearest `*.deps.json` is application code, everything else in that output is
   a dependency, restore metadata by whole name decides without a `*.deps.json`, a single-file
-  target is the application). IL nodes from dependencies carry `Properties["scope"]`, a slice
+  target is the application), and a file under a package repository folder is its package's
+  dependency whatever the tables say (issue #160: `PackageUrlResolver.ResolvePackageFolderAssembly`
+  reads both restore layouts, `packages/<id>.<version>/` and `packages/<lowercased id>/<version>/`,
+  and the folders a `project.assets.json` `packageFolders` entry declares, through concurrent
+  memo caches of a pure function whose input `Create` alone writes, and `Classify` asks it
+  before the built-from-source name match, so a committed package of a tree-built project stays
+  the package's; a folder that is the scan root or sits above it is the package the caller asked
+  about, and a root that holds nothing but package repository content (the repository folder
+  itself, one package's id folder of all its versions) asks about those packages the same way,
+  so its files are the application's, like a single-file target; never exclude a
+  `packages/` folder to get there, a real call into its lib must
+  keep its binding). IL nodes from dependencies carry `Properties["scope"]`, a slice
   whose every node does is `Scope: dependency` with severity capped at low
   (`TransparencyBuilder.DependencySeverity`), and every derived fact that ranks findings
   (weaknesses, dangerous-API and package reachability, agent context, diff) must honour it.
@@ -283,6 +308,29 @@ dotnet test ./Dosai.sln
   keyword list is one vectorized ordinal `SearchValues` search; keep its answers exactly the
   per-keyword `Contains` loop's). Never cache syntax nodes across trees: a node list pins the Roslyn
   red trees the walks let the collector reclaim (2.4 GB on dotnet/runtime).
+- The MVC provider runs for Visual Basic compilations too (issue #170): `AppliesTo` accepts
+  `ctx.VisualBasic`, its trees come from `FrameworkContext.VisualBasicTrees` and their
+  declarations from `FrameworkContext.VisualBasicDeclarations<T>` (the VB counterparts of
+  `CSharpTrees` and `Declarations<T>`), and the controller decision, class routes, action
+  inheritance and verb attributes read the VB compilation's symbols exactly as they read C#'s.
+  Only what anchors on syntax has a VB form: `DeclaredHeaderOf` finds the Sub/Function statement
+  that opens a method block, and `ClassBlockTypeOf` reads a class block's type through the Visual
+  Basic overload of `GetDeclaredSymbol` (the base method that takes any node binds as well, but
+  the build reports RS1039 on it).
+  `RouteScope.ProjectOf` maps a `.vb` source to its `.vbproj`, so the per-project scoping of
+  issue #173 holds for VB. `ApiEndpointAnalyzer` is the syntax-only remainder for Visual Basic:
+  `methods` (`Dosai.cs`) and `dataflows` (`DataFlow.cs`) pass its rows through
+  `ApiEndpointAnalyzer.WithoutFrameworkCoverage`, which drops a row only where a provider
+  endpoint names the same method on the same type in the same file, the provider's row by its
+  declaring type's metadata name, so nothing is silenced wholesale and a tree for which the
+  providers emit no endpoint keeps every row. The conventional route registrations
+  (`MapControllerRoute` and the like) are still read from C# alone, a best-effort area listed
+  in docs/frameworks.md: a Visual Basic project that registers them in VB gets its
+  attribute-routed actions and no rows for its conventional ones. An attribute whose class does
+  not bind (a tree with no ASP.NET reference) reports its constant constructor arguments but no
+  named ones, so `ReadAttribute` recovers a VB attribute's `Name:=` assignments from its own
+  syntax when the data carries none, keyed under the property names the readers query
+  (issue #161).
 - `PackageUrlResolver.Resolve` runs for every method, call, node and edge: keep it free of
   per-call splits, concatenations, substrings, regexes and scans over every known package (it
   probes the qualified name's dotted prefixes against the package tables through span lookups,
@@ -290,9 +338,13 @@ dotnet test ./Dosai.sln
   aliases for packages, no truncating `Castle.Core` to `Castle` as if `.Core` were an
   extension, and the longest matching name wins over a symbol's first segment. Enrichment resolves the lists on the
   worker team, so `Resolve` must also stay read-only: no memo tables filled while resolving
-  (the per-location project memo is a concurrent cache of a pure function). Pass every record's
-  file as `location`: each project has its own package tables and a record resolves in its own
-  project first, so two projects on two versions of a package each keep theirs (issue #72).
+  (the per-location project memo is a concurrent cache of a pure function, and so are the
+  package-folder purl and folder memos: `Resolve` fills the purl memo through
+  `ResolvePackageFolderAssembly`, and `DependencyAssemblies.Classify` and `HoldsApplicationCode`
+  fill the folder memo through `ResolvePackageFolder`, whose input, the declared restore
+  folders, `Create` alone writes). Pass every record's file as `location`: each project has its
+  own package tables and a record resolves in its own project first, so two projects on two
+  versions of a package each keep theirs (issue #72).
   A project whose package closure is known (restore output, `packages.lock.json`,
   `packages.config`) never falls through to the tree-wide tables: another project's package of
   a framework assembly's name is not its own (issue #82). The exception is a name the project
@@ -500,6 +552,16 @@ dotnet test ./Dosai.sln
 - Synthetic syntax trees (the implicit-usings tree) have no file behind them: never read a
   tree back from disk by `tree.FilePath` without excluding them.
 - Keep edge endpoints valid: every graph edge must reference existing nodes.
+- CLI entry points of assembly rows come from the assembly itself (issue #166):
+  `FillAssemblyRead` reads `Assembly.EntryPoint`, adds the entry method's row when the
+  public-member inventory lacks it, and marks it (`Method.IsAssemblyEntryPoint`), while the
+  `Main`/`<Main>$` name match decides only source rows. `BuildEntryPoints` folds an assembly
+  row onto the source row of the member it names only when the assembly is the tree's own
+  build (`TreeFrameworks.IsBuiltFromSource`), and a Cli signature names the row's file: two
+  applications in one scan root share the `dotnet new console` entry-point name
+  (global-namespace `Program.<Main>$`) and each keeps its own id and reachability walk. An
+  `async Task Main` image names the compiler's private `<Main>` wrapper, which the assembly
+  side reports and whose IL calls `Main`, so a merged tree reports both spellings.
 - Preserve JSON compatibility unless a task explicitly allows breaking changes.
 - PURL enrichment must be best-effort and must never fail analysis.
 - Add tests for every new analysis heuristic.
@@ -518,6 +580,12 @@ dotnet test ./Dosai.sln
   (`PackageReachabilityAccumulator`): the `PackageReachability` lists keep insertion order for
   byte-stable output while hash sets beside them answer membership, so a purl holding tens of
   thousands of edge ids stays linear instead of quadratic.
+- The cross-pass slice identity (`DataFlowAnalyzer.SliceFingerprint`) holds no lines or columns,
+  because the passes anchor a node differently (Roslyn syntax against the PDB's sequence
+  points), so a key that held them reported every built tree's flow once per pass (issue #162).
+  A key two genuinely distinct flows share (two calls of one sink name from one chain) is
+  resolved by the claimed sink's statement span, and a directive-mapped file decides by key
+  alone.
 
 ## Validation checklist
 
@@ -560,6 +628,28 @@ When adding a new source/sink:
 3. If the pattern compensates for unresolved references, document why.
 4. Prefer `Name` or `Method` pattern kinds for symbol-resolved APIs; use `Code` only as a fallback.
 
+Two `DataFlowPattern` flags bound a pattern that stands in for a reference the tree could not
+resolve. `UnboundOnly` (sinks) restricts a pattern to a call whose target binds nothing, a member
+of the error type Roslyn invents for an unresolved reference; the assembly pass skips such
+patterns because its metadata always resolves (issue #163: the bare `CopyTo` name and the
+`CopyTo(` text stay file sinks there alone, and the real copies resolve on their declaring
+type). `ReceiverNameOnly` (sources) applies a pattern to a member read whose receiver is a field
+or resolves to nothing, and on a bound read a symbol match of the same category supersedes it
+(issue #165: a local or parameter named like a control is not one). Decide that a call binds
+nothing through `DataFlowAnalyzer.BindsNothing`, never inline: the summary collector's matcher,
+the graph walk's matcher and the sink text fallback share it, and `ReceiverIsFieldOrUnbound`
+sits beside it so both matchers apply the receiver rule alike, method summaries included: a
+helper reading `input.Value` off a parameter seeds no `webforms` source across the boundary.
+
+A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
+severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
+lowest confidence of the patterns that made a source node a source in its `SourceConfidenceTable`
+where it creates the node and reads it in `AddSlice`; `DataFlowMethodSummary.ReturnSourceConfidence`
+and `OutSourceConfidence` and `DataFlowMemberFacts.SourceConfidence` carry an originating match's
+confidence into the patterns `MintSource` and the out-parameter seed mint, so a source one call
+away keeps demoting. A source pattern's severity override stays unused: the report claims the
+confidence, not the severity.
+
 ## Crediting contributors
 
 People outside the project report bugs, track down root causes, write reproducers and post sample code. When a change uses that work, credit them in the commit message. A thank-you in an issue comment reaches neither the git history nor the release notes.
@@ -596,6 +686,7 @@ The `docs` directory doubles as a Docsify site (see `docs/index.html`, `docs/_si
 - Migration to schema 4.1.0 (additive; supersedes the unreleased 4.0.1): `docs/migration-4.1.0.md`
 - Migration to schema 5.0.0 (.NET 11 / C# 15; additive output changes): `docs/migration-5.0.md`
 - Migration to schema 5.1.0 (structured attribute arguments, TFM-aware analysis): `docs/migration-5.1.0.md`
+- Migration to schema 5.2.0 (overload ids, VB endpoints, copy sinks, control sources, package folders): `docs/migration-5.2.0.md`
 - Data-flow custom patterns: `docs/dataflow-patterns.md`
 - Built-in data-flow pattern packs: `docs/pattern-packs.md`
 - PURL/supply-chain details: `docs/supply-chain-purl.md`

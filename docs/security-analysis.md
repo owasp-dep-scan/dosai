@@ -166,7 +166,7 @@ SINK    command Program.cs:6:9     Start           Process.Start(args[0])
 | `cli`          | `Main(string[] args)`, `Console.ReadLine()`                                                                          |
 | `http`         | ASP.NET route/action parameters, request headers/query/form/body/cookies                                            |
 | `proxy-derived`| `Connection.RemoteIpAddress`, `Request.Host`, `Request.Scheme`, `Request.Headers["X-Forwarded-For"]`; taint kinds `client-ip`, `host`, `scheme`, `forwarded-header` |
-| `webforms`     | `.Text`, `.SelectedItem.Value` controls                                                                             |
+| `webforms`     | WebForms, Windows Forms and WPF control values (`.Text`, `.Value`, `.SelectedValue` on a control type); by conventional control name for a field receiver or where nothing binds |
 | `message`      | `request`, `command`, `query` handler parameters                                                                    |
 | `serverless`   | Azure Function attributes/triggers                                                                                  |
 | `rpc`          | gRPC server call context                                                                                            |
@@ -187,7 +187,7 @@ the middleware is on, and `ForwardedHeadersTrustAll` records that its trust list
 | Category          | Examples                                                                                                         |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `command`         | `Process.Start`, `ProcessStartInfo`                                                                              |
-| `file`            | `File.*`, `Directory.*`, `FileStream`, `SaveAs`, `CopyTo`, `Server.MapPath`                                      |
+| `file`            | `File.*`, `Directory.*`, `FileStream`, `SaveAs`, `Stream.CopyTo`, `FileInfo.CopyTo`, `IFormFile.CopyTo`, `Server.MapPath`, bare `CopyTo` (unresolved calls only) |
 | `network`         | `HttpClient.*`                                                                                                   |
 | `redirect`        | `Response.Redirect`, `Redirect`                                                                                  |
 | `sql`             | `SqlCommand`, `MySqlCommand`, `SqliteCommand`, `ExecuteNonQuery`, `ExecuteReader`, `ExecuteSqlRaw`, `FromSqlRaw` |
@@ -241,10 +241,10 @@ Endpoints are emitted in `ApiEndpoints` from the `methods` command.
 
 Supported patterns:
 
-- Controller attributes: `[Route]`, `[HttpGet]`, `[HttpPost]`, etc.
+- Controller attributes: `[Route]`, `[HttpGet]`, `[HttpPost]`, etc., read for C# and Visual Basic controllers alike (a Visual Basic controller's class route and inherited actions come from its compilation, issue #170)
 - Minimal APIs: `MapGet`, `MapPost`, `MapPut`, `MapDelete`, `MapPatch`, `MapMethods`
-- VB.NET HTTP/route attributes
-- absolute URLs in source
+- Visual Basic HTTP/route attributes that no provider owns, such as a verb attribute on a type that is no controller
+- absolute URLs in source, listed in each endpoint's `RawUrls`
 
 Example:
 

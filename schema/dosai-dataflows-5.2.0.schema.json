@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-dataflows-5.1.0.schema.json",
+  "$id": "https://raw.githubusercontent.com/owasp-dep-scan/dosai/main/schema/dosai-dataflows-5.2.0.schema.json",
   "title": "Dosai dataflows report",
   "description": "The report of the dataflows command: the taint graph, its slices, and the weaknesses, chains and reachability derived from them.",
   "type": [
