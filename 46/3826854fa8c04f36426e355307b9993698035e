@@ -1,0 +1,14 @@
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 705,724,833,862-871,880-922,1133,1137,1624-1636,1638-1654,1717,1806-1821,2279,2609
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "463826854fa8c04f36426e355307b9993698035e",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
