@@ -309,13 +309,19 @@ public static partial class DataFlowAnalyzer
         }
 
         var isDependency = assemblies.Select(assembly => context.IsDependency(assembly.Path)).ToList();
-        // Without an application assembly among the files there is nothing to measure
-        // reachability from (the application is source, or the files are all packages): every
-        // dependency method stays in.
-        if (!isDependency.Contains(true) || !isDependency.Contains(false))
+        if (!isDependency.Contains(true))
         {
             return;
         }
+
+        // The walk starts from two seed sets (issue #183): every method of an application
+        // assembly among the files, and the methods of the dependency types the source pass
+        // named (a `new DbString` in an unbuilt program is application code reaching the
+        // package, although no application assembly exists to start from). With neither —
+        // every file a package, and the source naming no dependency type — there is nothing
+        // to measure reachability from: every dependency method stays in, and the report
+        // says so instead of silently matching `--dependency-flows all`.
+        var hasApplicationAssembly = isDependency.Contains(false);
 
         var reach = new DependencyReachIndex();
         var total = 0;
@@ -386,6 +392,35 @@ public static partial class DataFlowAnalyzer
             {
                 queue.Enqueue((index, handle));
             }
+        }
+
+        var sourceSeeded = 0;
+        var seedTypes = SourceDependencyTypeNames(result);
+        if (seedTypes.Count > 0)
+        {
+            for (var index = 0; index < assemblies.Count; index++)
+            {
+                if (!isDependency[index])
+                {
+                    continue;
+                }
+
+                var reader = assemblies[index].Reader;
+                foreach (var handle in reader.MethodDefinitions)
+                {
+                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(typeName))
+                    {
+                        sourceSeeded++;
+                        Reach([(index, handle)]);
+                    }
+                }
+            }
+        }
+
+        if (!hasApplicationAssembly && sourceSeeded == 0)
+        {
+            result.Diagnostics.Add("--dependency-flows reachable found no application code to start from (no application assembly among the analyzed files and no source-analysis node names a dependency type), so every method body in dependency assemblies was analyzed; for dependency code this report matches --dependency-flows all.");
+            return;
         }
 
         var scanned = new HashSet<(int, int)>();
@@ -506,6 +541,75 @@ public static partial class DataFlowAnalyzer
         {
             result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{total - kept} of {total} method bodies in dependency assemblies were not analyzed because no application code reaches them ({(DependencyFlowScope.Requested is null ? "the default for an assembly-only input; --dependency-flows all analyzes them" : "--dependency-flows reachable")}); flows that start or pass inside them are not reported."));
         }
+    }
+
+    /// <summary>
+    ///     The dependency types the source pass named, as full names: the declared type of
+    ///     its nodes (<c>Dapper.DbString</c> on the assignment a program makes) and the
+    ///     declaring type of its symbols (<c>System.Diagnostics.Process</c> of a
+    ///     <c>Process.Start</c> sink). These seed the reachable walk for an unbuilt program,
+    ///     which has no application assembly to start from (issue #183).
+    /// </summary>
+    private static HashSet<string> SourceDependencyTypeNames(DataFlowResult result)
+    {
+        var seedTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in result.Nodes)
+        {
+            if (!node.Evidence.Any(evidence => evidence.Kind.ToString().StartsWith("SourceRoslyn", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(node.Type))
+            {
+                seedTypes.Add(NormalizeTypeName(node.Type));
+            }
+
+            var symbol = node.Symbol;
+            if (!string.IsNullOrWhiteSpace(symbol))
+            {
+                var openParen = symbol.IndexOf('(');
+                var head = openParen >= 0 ? symbol[..openParen] : symbol;
+                var lastDot = head.LastIndexOf('.');
+                if (lastDot > 0)
+                {
+                    seedTypes.Add(NormalizeTypeName(head[..lastDot]));
+                }
+            }
+        }
+
+        return seedTypes;
+    }
+
+    private static string NormalizeTypeName(string typeName) =>
+        typeName.Trim().Replace("global::", string.Empty, StringComparison.Ordinal).Replace('+', '.');
+
+    /// <summary>The full name of the type declaring a method definition (<c>Ns.Outer.Inner</c> for a nested type), or null when it declares none.</summary>
+    private static string? DeclaringTypeFullName(MetadataReader reader, MethodDefinitionHandle handle)
+    {
+        var typeHandle = reader.GetMethodDefinition(handle).GetDeclaringType();
+        if (typeHandle.IsNil)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        for (var current = typeHandle; !current.IsNil;)
+        {
+            var type = reader.GetTypeDefinition(current);
+            parts.Add(reader.GetString(type.Name));
+            current = type.GetDeclaringType();
+        }
+
+        parts.Reverse();
+        var typeDefinition = reader.GetTypeDefinition(typeHandle);
+        while (typeDefinition.GetDeclaringType().IsNil == false)
+        {
+            typeDefinition = reader.GetTypeDefinition(typeDefinition.GetDeclaringType());
+        }
+
+        var ns = reader.GetString(typeDefinition.Namespace);
+        return (string.IsNullOrEmpty(ns) ? string.Empty : ns + ".") + string.Join('.', parts);
     }
 
     /// <summary>A call or field target as the reach walk keys it: a method specification by its generic method.</summary>
