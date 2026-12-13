@@ -4198,7 +4198,7 @@ class AdvancedFlow
         var upload = new Upload();
         upload.File.CopyTo(new object());
         using var source = new MemoryStream(Encoding.UTF8.GetBytes(args[0]));
-        using var target = new MemoryStream();
+        using var target = File.Create("out.bin");
         source.CopyTo(target);
     }
 

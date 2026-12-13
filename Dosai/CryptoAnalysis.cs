@@ -1640,6 +1640,15 @@ public static partial class CryptoAnalyzer
             return true;
         }
 
+        // The TLS protocol configuration surface: classifying a SecurityProtocolType
+        // assignment reads the version from the code, and the setter that carries it is
+        // ServicePointManager's, outside the Security namespaces the prefixes name.
+        if (type.Name is "ServicePointManager" or "SecurityProtocolType" &&
+            type.ContainingNamespace is { Name: "Net", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
+        {
+            return true;
+        }
+
         var segments = new List<string>();
         for (var ns = type.ContainingNamespace; ns is not null && !ns.IsGlobalNamespace; ns = ns.ContainingNamespace)
         {
@@ -1648,21 +1657,32 @@ public static partial class CryptoAnalyzer
 
         segments.Reverse();
         var nsName = string.Join('.', segments);
-        return nsName.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
-               nsName.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
-               nsName.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
-               nsName.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal) ||
-               nsName.StartsWith("System.IdentityModel", StringComparison.Ordinal);
+        return IsNamespaceOrInside(nsName, "System.Security.Cryptography") ||
+               IsNamespaceOrInside(nsName, "System.Security.Authentication") ||
+               IsNamespaceOrInside(nsName, "System.Net.Security") ||
+               IsNamespaceOrInside(nsName, "Microsoft.IdentityModel") ||
+               IsNamespaceOrInside(nsName, "System.IdentityModel");
     }
+
+    /// <summary>Whether a namespace name is <paramref name="ns" /> or inside it, on a segment boundary.</summary>
+    private static bool IsNamespaceOrInside(string nsName, string ns) =>
+        nsName.Equals(ns, StringComparison.Ordinal) || nsName.StartsWith(ns + ".", StringComparison.Ordinal);
 
     /// <summary>Whether a rendered symbol text opens on a crypto framework surface: the containing type prefixes <see cref="IsCryptoFrameworkType" /> already rendered into the text, checked without rendering again.</summary>
     private static bool HasCryptoFrameworkPrefix(string symbolText) =>
-        symbolText.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
-        symbolText.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
-        symbolText.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
-        symbolText.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal) ||
-        symbolText.StartsWith("System.IdentityModel", StringComparison.Ordinal) ||
-        symbolText.StartsWith("System.Random.", StringComparison.Ordinal);
+        HasTypePrefix(symbolText, "System.Security.Cryptography") ||
+        HasTypePrefix(symbolText, "System.Security.Authentication") ||
+        HasTypePrefix(symbolText, "System.Net.Security") ||
+        HasTypePrefix(symbolText, "Microsoft.IdentityModel") ||
+        HasTypePrefix(symbolText, "System.IdentityModel") ||
+        HasTypePrefix(symbolText, "System.Net.ServicePointManager") ||
+        HasTypePrefix(symbolText, "System.Random");
+
+    /// <summary>Whether a rendered symbol opens on the type/namespace <paramref name="prefix" />, on a segment boundary.</summary>
+    private static bool HasTypePrefix(string symbolText, string prefix) =>
+        symbolText.Equals(prefix, StringComparison.Ordinal) ||
+        symbolText.StartsWith(prefix + ".", StringComparison.Ordinal) ||
+        symbolText.StartsWith(prefix + "(", StringComparison.Ordinal);
 
     private static CryptoClassification? ClassifyCryptoSymbol(ISymbol? boundSymbol, string symbol, string code, string source)
     {

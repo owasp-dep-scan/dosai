@@ -5345,6 +5345,11 @@ public static partial class Dosai
             // assembly candidate, gets no mapping row, and its IL edge keeps a node of its
             // own beside the source node (issues #168 and its review).
             var canonical = CanonicalGenericType(normalized);
+            if (canonical.Length == 0)
+            {
+                yield break;
+            }
+
             yield return canonical;
             var canonicalDot = canonical.LastIndexOf('.');
             if (canonicalDot >= 0 && canonicalDot < canonical.Length - 1)
@@ -5384,7 +5389,8 @@ public static partial class Dosai
                 var name = type[start..index].Trim();
                 if (name.Length > 0)
                 {
-                    builder.Append(GraphIdNormalizer.WithoutArityMarker(name) switch
+                    var stripped = GraphIdNormalizer.WithoutArityMarker(name);
+                    builder.Append((stripped switch
                     {
                         "System.Boolean" => "bool",
                         "System.Byte" => "byte",
@@ -5405,7 +5411,7 @@ public static partial class Dosai
                         "System.IntPtr" => "nint",
                         "System.UIntPtr" => "nuint",
                         var other => other,
-                    });
+                    }) is var mapped && mapped != name ? mapped : string.Join('.', stripped.Split('.').Select(GraphIdNormalizer.WithoutArityMarker)));
                 }
 
                 if (index < type.Length && type[index] == '<')

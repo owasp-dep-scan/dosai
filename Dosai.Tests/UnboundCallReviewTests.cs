@@ -833,13 +833,17 @@ public static class MD5
 
         // Both projects declare MD5.Run; the two copies render different ids, and the object
         // one sorts first. Each command names the caller's own copy: methods as the target,
-        // dataflows as the sink, crypto as the operation's symbol.
+        // dataflows as the sink (crypto records neither copy any more, see below).
         var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Run", StringComparison.Ordinal));
         Assert.Equal("MD5.Run(string,string):string", call.TargetId);
         var sinkIds = flows.Slices.Select(flow => flow.SinkId).ToHashSet();
         var sink = Assert.Single(flows.Nodes, node => sinkIds.Contains(node.Id) && node.Symbol!.StartsWith("MD5.Run(", StringComparison.Ordinal));
         Assert.Equal("MD5.Run(string,string)", sink.Symbol);
-        Assert.Contains(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,string)");
+        // Crypto no longer records either copy as an MD5 operation: both are the tree's own
+        // MD5 class, and a bound symbol is judged by the type it binds to, not by its name
+        // carrying a crypto word (issue #182). The naming this test pins for crypto is
+        // therefore by absence, where methods and dataflows above pin it by presence.
+        Assert.DoesNotContain(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,string)");
         Assert.DoesNotContain(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,object)");
     }
 

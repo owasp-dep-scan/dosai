@@ -1207,6 +1207,17 @@ public static partial class DataFlowAnalyzer
     ///     passes one: the type of the argument as written, unwrapped from the conversion to
     ///     the parameter's <c>Stream</c> type that the operation carries around it.
     /// </summary>
+    /// <summary>An argument's static type as written, unwrapped from implicit conversions (see <see cref="CopyDestinationType" />).</summary>
+    private static ITypeSymbol? UnwrappedArgumentType(IOperation? value)
+    {
+        while (value is IConversionOperation { IsImplicit: true } conversion)
+        {
+            value = conversion.Operand;
+        }
+
+        return value?.Type;
+    }
+
     private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments)
     {
         // Only implicit conversions unwrap: an explicit `(Stream)ms` cast names Stream as
@@ -5386,7 +5397,7 @@ public static partial class DataFlowAnalyzer
                 if (summary.MemoryDestinationParameterIndexes.Count > 0 &&
                     summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
                         destinationIndex >= 0 && destinationIndex < argumentList.Count &&
-                        CopyDestinationType([(argumentList[destinationIndex].Value, argumentList[destinationIndex].Parameter)]) is { } destinationType &&
+                        UnwrappedArgumentType(argumentList[destinationIndex].Value) is { } destinationType &&
                         string.Equals(Normalize(destinationType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), "System.IO.MemoryStream", StringComparison.Ordinal)))
                 {
                     // The callee copies into the destination this call site supplies: a
