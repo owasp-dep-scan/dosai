@@ -702,7 +702,7 @@ public static partial class CryptoAnalyzer
             // the declarations its compilation left out.
             if (!ReferenceEquals(tree, implicitUsingsTree))
             {
-                AnalyzeLineFallback(basePath, tree.FilePath, CompiledLines(tree), reachability, result, language: "csharp");
+                AnalyzeLineFallback(basePath, tree.FilePath, CompiledLines(tree), reachability, result, language: "csharp", model, tree);
             }
         }
 
@@ -721,7 +721,7 @@ public static partial class CryptoAnalyzer
             }
             if (SafeFileRead.TryReadAllLines(tree.FilePath) is { } vbLines)
             {
-                AnalyzeLineFallback(basePath, tree.FilePath, vbLines, reachability, result, language: "vb");
+                AnalyzeLineFallback(basePath, tree.FilePath, vbLines, reachability, result, language: "vb", model, tree);
             }
         }
     }
@@ -830,7 +830,7 @@ public static partial class CryptoAnalyzer
         }
     }
 
-    private static void AnalyzeLineFallback(string basePath, string file, string[] lines, CryptoReachability reachability, CryptoAnalysisResult result, string language)
+    private static void AnalyzeLineFallback(string basePath, string file, string[] lines, CryptoReachability reachability, CryptoAnalysisResult result, string language, SemanticModel? model = null, SyntaxTree? tree = null)
     {
         // Commented-out code is not a use: `// var md5 = MD5.Create();` must not report MD5.
         if (language is "csharp" or "vb")
@@ -859,11 +859,64 @@ public static partial class CryptoAnalyzer
                     continue;
                 }
 
+                // On a compiled tree the text candidate may name something that is not a
+                // crypto API at all — an enum member called Random, a source class called
+                // Random — and the binding already proved it (issue #182). A candidate that
+                // binds to nothing keeps the text judgement this fallback exists for.
+                var column = Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1);
+                if (model is not null && tree is not null && BoundToNonCrypto(model, tree, index, column))
+                {
+                    continue;
+                }
+
                 RecordCryptoUse(symbol, line, basePath, file, index + 1, Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1), currentNamespace, currentClass, currentMethod, reachability, result, source: language);
             }
 
             DetectLiteralMaterial(line, basePath, file, index + 1, currentNamespace, currentClass, currentMethod, reachability, result);
             DetectLineMisuse(line, basePath, file, index + 1, currentNamespace, currentClass, currentMethod, reachability, result, semantic: language is "csharp" or "vb");
+        }
+    }
+
+    /// <summary>
+    ///     Whether the identifier at (<paramref name="lineIndex" />, <paramref name="column" />)
+    ///     binds to a symbol that is not a crypto framework API: an enum member, a
+    ///     source-declared type, any bound non-crypto member. Anything that binds to nothing
+    ///     keeps the text classification.
+    /// </summary>
+    private static bool BoundToNonCrypto(SemanticModel model, SyntaxTree tree, int lineIndex, int column)
+    {
+        try
+        {
+            var text = tree.GetText();
+            if (lineIndex < 0 || lineIndex >= text.Lines.Count)
+            {
+                return false;
+            }
+
+            var position = Math.Min(text.Length, text.Lines[lineIndex].Start + column - 1);
+            var token = tree.GetRoot().FindToken(position);
+            ISymbol? symbol = token.Parent switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier => model.GetSymbolInfo(identifier).Symbol,
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.IdentifierNameSyntax identifier => model.GetSymbolInfo(identifier).Symbol,
+                Microsoft.CodeAnalysis.CSharp.Syntax.EnumMemberDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.EnumMemberDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
+                Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
+                _ => token.Parent is null ? null : model.GetDeclaredSymbol(token.Parent),
+            };
+            if (symbol is null || symbol is ITypeSymbol { TypeKind: TypeKind.Error })
+            {
+                return false;
+            }
+
+            var containing = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+            return containing is not null &&
+                   containing.TypeKind != TypeKind.Error &&
+                   !IsCryptoFrameworkType(containing);
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -1077,11 +1130,11 @@ public static partial class CryptoAnalyzer
         return false;
     }
 
-    private static void RecordCryptoUse(string symbol, string code, string basePath, string file, int line, int column, string? namespaceName, string? className, string? methodName, CryptoReachability reachability, CryptoAnalysisResult result, string source, CryptoClassification? classification = null)
+    private static void RecordCryptoUse(string symbol, string code, string basePath, string file, int line, int column, string? namespaceName, string? className, string? methodName, CryptoReachability reachability, CryptoAnalysisResult result, string source, CryptoClassification? classification = null, ISymbol? boundSymbol = null)
     {
         // A caller that classified from an argument (the one-shot hash APIs' HashAlgorithmName)
         // passes its classification in and still names the API called as the symbol evidence.
-        classification ??= ClassifyCryptoSymbol(symbol, code, source);
+        classification ??= ClassifyCryptoSymbol(boundSymbol, symbol, code, source);
         if (classification is null)
         {
             return;
@@ -1568,8 +1621,37 @@ public static partial class CryptoAnalyzer
         }
     }
 
-    private static CryptoClassification? ClassifyCryptoSymbol(string symbol, string code, string source)
+    private static CryptoClassification? ClassifyCryptoSymbol(string symbol, string code, string source) =>
+        ClassifyCryptoSymbol(null, symbol, code, source);
+
+    /// <summary>
+    ///     Classifies a symbol the walk bound. A bound symbol is judged by what it is, not by
+    ///     its text: an enum member named <c>Random</c>, a source class named <c>Random</c>,
+    ///     a call into a namespace <c>Rand.Core</c> and a method whose parameter type merely
+    ///     mentions <c>System.Security.Cryptography</c> carry crypto words in their rendered
+    ///     text, and none of them is a crypto API (issue #182). A symbol that binds to nothing
+    ///     (an error type) keeps the text classification the line fallback relies on.
+    /// </summary>
+    /// <summary>Whether <paramref name="type" /> is one of the framework crypto surfaces the text classifier was written for, <c>System.Random</c> included: the types whose members a bound walk may classify by their text.</summary>
+    private static bool IsCryptoFrameworkType(ITypeSymbol type)
     {
+        var fullName = Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        return fullName == "System.Random" ||
+               fullName.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
+               fullName.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
+               fullName.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
+               fullName.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal);
+    }
+
+    private static CryptoClassification? ClassifyCryptoSymbol(ISymbol? boundSymbol, string symbol, string code, string source)
+    {
+        if (boundSymbol?.ContainingType is { } containingType &&
+            containingType.TypeKind != TypeKind.Error &&
+            !IsCryptoFrameworkType(containingType))
+        {
+            return null;
+        }
+
         var symbolText = symbol;
         var codeText = code;
 
@@ -1632,7 +1714,7 @@ public static partial class CryptoAnalyzer
         if (HasCryptoToken(symbolText, "X25519DiffieHellman", "X25519")) return Classify("X25519", "key-agreement", "strong", "key-agreement", "RFC 7748");
         if (HasCryptoToken(symbolText, "SHA256", "SHA384", "SHA512", "EVP_sha256", "EVP_sha512")) return Classify(symbol.Contains("512", StringComparison.Ordinal) ? "SHA-512" : "SHA-2", "hash", "strong");
         if (HasCryptoToken(symbolText, "RandomNumberGenerator", "RNGCryptoServiceProvider", "RAND_bytes")) return Classify("CSPRNG", "random", "strong", "random");
-        if (HasCryptoToken(symbolText, "System.Random", "Random", "rand", "srand")) return Classify("Non-cryptographic RNG", "random", "weak", "random", rule: "DOSAI-CRYPTO-INSECURE-RNG", severity: "Medium", summary: "Non-cryptographic random number generator was detected near security analysis context.", recommendation: "Use RandomNumberGenerator for security-sensitive randomness.");
+        if (HasCryptoToken(symbolText, "System.Random", "Random", "rand", "srand")) return Classify("Non-cryptographic RNG", "random", "weak", "random", rule: "DOSAI-CRYPTO-INSECURE-RNG", severity: "Medium", summary: "Non-cryptographic random number generator was detected.", recommendation: "Use RandomNumberGenerator for security-sensitive randomness.");
         if (HasCryptoToken(symbolText, "X509Certificate2", "X509CertificateLoader", "X509_STORE", "CertificateRequest")) return Classify("X.509", "certificate", "unknown", "certificate");
         if (HasCryptoToken(symbolText, "SslStream", "SSL_CTX", "SslProtocols", "SecurityProtocolType", "TlsContext", "TlsSession", "TlsBufferSession", "TlsSocketSession", "TlsOperationStatus", "TLS")) return Classify("TLS", "protocol", "acceptable", "transport-security", "TLS");
         if (HasCryptoToken(symbolText, "SecurityAlgorithms.None")) return Classify("JWT none", "signature", "weak", "sign", rule: "DOSAI-CRYPTO-JWT-NONE", severity: "High", summary: "JWT 'none' algorithm was detected.", recommendation: "Require strong token signing and validation.");
@@ -1721,6 +1803,22 @@ public static partial class CryptoAnalyzer
                                  symbol.Contains("Microsoft.IdentityModel", StringComparison.OrdinalIgnoreCase);
         foreach (var candidate in candidates)
         {
+            // `rand`/`srand` are C free functions: they match as the called name itself, never
+            // as a namespace segment (`Rand.Core.Loaded.Roll()` is not the C library's rand,
+            // however its first segment reads).
+            if (candidate is "rand" or "srand")
+            {
+                var parenIndex = symbol.IndexOf('(');
+                var namePart = parenIndex < 0 ? symbol : symbol[..parenIndex];
+                var segmentStart = Math.Max(namePart.LastIndexOf('.'), namePart.LastIndexOf("::", StringComparison.Ordinal)) + 1;
+                if (string.Equals(namePart[segmentStart..], candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
             if (HasCryptoTokenPrefix(symbol, candidate) || HasCryptoTokenPrefix(symbol, $"System.{candidate}"))
             {
                 return true;
@@ -2178,7 +2276,7 @@ public static partial class CryptoAnalyzer
                 {
                     // A MAC whose algorithm is not a constant is neither strong nor weak as
                     // far as Dosai can tell: it must not claim the strength of the generic HMAC.
-                    classification = ClassifyCryptoSymbol(DescribeSymbol(operation.TargetMethod), SafeSyntaxText.Text(operation.Syntax), "roslyn") is { } generic
+                    classification = ClassifyCryptoSymbol(operation.TargetMethod, DescribeSymbol(operation.TargetMethod), SafeSyntaxText.Text(operation.Syntax), "roslyn") is { } generic
                         ? generic with { Strength = "unknown" }
                         : null;
                 }
@@ -2508,7 +2606,7 @@ public static partial class CryptoAnalyzer
             var method = model.GetEnclosingSymbol(operation.Syntax.SpanStart) as IMethodSymbol;
             var linePosition = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
             var symbolText = DescribeSymbol(symbol);
-            RecordCryptoUse(symbolText, code, basePath, sourceFilePath, linePosition.Line + 1, linePosition.Character + 1, method?.ContainingNamespace?.ToDisplayString(), method?.ContainingType?.Name, method?.Name, reachability, result, "roslyn");
+            RecordCryptoUse(symbolText, code, basePath, sourceFilePath, linePosition.Line + 1, linePosition.Character + 1, method?.ContainingNamespace?.ToDisplayString(), method?.ContainingType?.Name, method?.Name, reachability, result, "roslyn", boundSymbol: symbol);
         }
 
         private static string DescribeSymbol(ISymbol symbol)
