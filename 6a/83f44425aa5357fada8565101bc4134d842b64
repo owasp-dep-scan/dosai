@@ -1,0 +1,18 @@
+Dosai.Tests/Issue165ControlSourceTests.cs
+  h_6a4cc5cdf68def 176,195-196,214,293-297,299,307
+Dosai/DataFlow.cs
+  h_6a4cc5cdf68def 91-98,394-402,987-993,1044-1055,1060-1073,1176-1204,1906-1910,1917-1921,1947,1949,3335-3337,5268-5270,6829-6841,6865,6871-6915
+Dosai/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 4667-4671,5361-5392,5431,5433-5434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a83f44425aa5357fada8565101bc4134d842b64",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
