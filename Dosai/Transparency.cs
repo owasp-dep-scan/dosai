@@ -1559,7 +1559,17 @@ public static class TransparencyBuilder
             _ => 1
         };
 
-        return Rank(first) <= Rank(second) ? first ?? "Medium" : second ?? "Medium";
+        // The row carries the canonical spelling of the rank that won, not the text a
+        // pattern file happened to write: a custom pattern's "low" reads `Low` here as it
+        // does everywhere else a confidence is printed.
+        return Rank(first) <= Rank(second) ? Canonical(first) : Canonical(second);
+
+        static string Canonical(string? confidence) => Rank(confidence) switch
+        {
+            0 => "Low",
+            2 => "High",
+            _ => "Medium",
+        };
     }
 
     public static string ToMarkdownReport(DataFlowResult result)
