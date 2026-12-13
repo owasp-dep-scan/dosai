@@ -1,0 +1,14 @@
+Dosai/PackageUrlResolver.cs
+  h_6a4cc5cdf68def 802,806-815,873-877,881-882
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "78a45bc2c5710c8101bcd7dc7d1737d0218a3cf6",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
