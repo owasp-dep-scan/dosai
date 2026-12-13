@@ -1,0 +1,26 @@
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  h_6a4cc5cdf68def 293-334
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  h_6a4cc5cdf68def 471-546
+Dosai.Tests/Issue163CopyToSinkTests.cs
+  h_6a4cc5cdf68def 115-118,125,266-322
+Dosai.Tests/Issue164OverloadMethodIdTests.cs
+  h_6a4cc5cdf68def 312-351
+Dosai.Tests/Issue165ControlSourceTests.cs
+  h_6a4cc5cdf68def 337-469
+Dosai.Tests/Issue167LowConfidenceSourceTests.cs
+  h_6a4cc5cdf68def 114-132
+Dosai.Tests/Issue168OverloadIdentityFallbackTests.cs
+  h_6a4cc5cdf68def 225-286,395-400,403,406-408,416-438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "97d95aa23673d438557c3efb312d4a9567f9e3b8",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
