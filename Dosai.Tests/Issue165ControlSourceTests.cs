@@ -334,6 +334,139 @@ public sealed class Issue165ControlSourceTests
             .ToList();
     }
 
+    // The review of the #165 fix: the bound patterns took every type in their namespace
+    // (`System.Windows.Forms.\w+`), so a Label, a Button, the form's own title and a
+    // ProgressBar were user input, while WPF's ComboBox.SelectedValue and Slider.Value —
+    // declared on Selector and RangeBase under Controls.Primitives — matched nothing. The
+    // stub types below declare their members where the framework declares them, so the
+    // declaring-type patterns are what answer.
+    private const string DesktopStubsProgram = """
+        using System.Diagnostics;
+
+        namespace System.Windows.Forms
+        {
+            public class Control { public string Text { get; set; } = ""; }
+            public class TextBoxBase : Control { public new string Text { get; set; } = ""; }
+            public class TextBox : TextBoxBase { }
+            public class Label : Control { }
+            public class Button : Control { }
+            public class Form : Control { }
+            public class ProgressBar : Control { public int Value { get; set; } }
+            public class NumericUpDown : Control { public decimal Value { get; set; } }
+        }
+
+        namespace System.Windows.Controls.Primitives
+        {
+            public class Selector { public object SelectedValue { get; set; } }
+            public class RangeBase { public double Value { get; set; } }
+        }
+
+        namespace System.Windows.Controls
+        {
+            public class TextBlock { public string Text { get; set; } = ""; }
+            public class ComboBox : Primitives.Selector { }
+            public class Slider : Primitives.RangeBase { }
+        }
+
+        namespace App
+        {
+            using System.Windows.Forms;
+
+            public class MainForm : Form
+            {
+                private readonly TextBox commandBox = new();
+                private readonly Label label1 = new();
+                private readonly Button button1 = new();
+                private readonly ProgressBar progressBar1 = new();
+                private readonly NumericUpDown amount = new();
+
+                public void Go()
+                {
+                    Process.Start(commandBox.Text);
+                    Process.Start(label1.Text);
+                    Process.Start(button1.Text);
+                    Process.Start(Text);
+                    Process.Start(progressBar1.Value.ToString());
+                    Process.Start(amount.Value.ToString());
+                    Process.Start((string)new System.Windows.Controls.ComboBox().SelectedValue);
+                    Process.Start(new System.Windows.Controls.Slider().Value.ToString());
+                    Process.Start(new System.Windows.Controls.TextBlock().Text);
+                }
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_BoundControlReads_InputControlsAreSourcesAndDisplaysAreNot()
+    {
+        using var fixture = new TempTree("issue165");
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), DesktopStubsProgram);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+
+        var present = MissingControlReadSlices(result, ["commandBox.Text", "amount.Value"]);
+        Assert.True(present.Count == 0,
+            "input-taking control reads did not become sources:\n" + string.Join("\n", present));
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("SelectedValue", StringComparison.Ordinal));
+        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("Slider().Value", StringComparison.Ordinal));
+
+        var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text" };
+        var unexpected = displayReads
+            .Where(read => result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
+            .ToList();
+        Assert.True(unexpected.Count == 0,
+            "display-only control reads became webforms sources:\n" + string.Join("\n", unexpected));
+    }
+
+    // The review's Visual Basic shape: a WithEvents member arrives as a property (the
+    // compiler replaces the field), so the receiver-name fallback missed it although the
+    // same control as a plain field was a source. Both reads are sources here.
+    private const string VbProject = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Library</OutputType>
+            <TargetFramework>net11.0</TargetFramework>
+            <RootNamespace>VbControls</RootNamespace>
+          </PropertyGroup>
+        </Project>
+        """;
+
+    private const string VbSearchBox = """
+        Public Class SearchBox
+            Public Property Text As String
+        End Class
+        """;
+
+    private const string VbMainForm = """
+        Imports System.Diagnostics
+
+        Public Class MainForm
+            Friend WithEvents txtDesigner As SearchBox
+            Friend txtField As SearchBox
+
+            Public Sub Go()
+                Process.Start(txtDesigner.Text)
+                Process.Start(txtField.Text)
+            End Sub
+        End Class
+        """;
+
+    [Fact]
+    public void DataFlows_VisualBasicWithEventsControlRead_IsASourceLikeTheField()
+    {
+        using var fixture = new TempTree("issue165");
+        File.WriteAllText(Path.Combine(fixture.Root, "VbControls.vbproj"), VbProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "SearchBox.vb"), VbSearchBox);
+        File.WriteAllText(Path.Combine(fixture.Root, "MainForm.vb"), VbMainForm);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+
+        var missing = MissingControlReadSlices(result, ["txtDesigner.Text", "txtField.Text"]);
+        Assert.True(missing.Count == 0,
+            "the WithEvents and field control reads did not both become sources:\n" + string.Join("\n", missing));
+    }
+
     // The distinct severities every webforms->command slice of the named reads reports.
     private static List<string> SeveritiesOfControlReadSlices(DataFlowResult result, string[] reads)
     {

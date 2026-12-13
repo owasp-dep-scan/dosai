@@ -111,6 +111,25 @@ public sealed class Issue167LowConfidenceSourceTests
         }
         """;
 
+    // The review's spelling variant: a pattern file's "low" is the same confidence as the
+    // built-in "Low", and the slice row must print the canonical spelling, not the file's.
+    private const string SourceLowercaseLowPatterns = """
+        {
+          "sources": [ { "kind": "Method", "match": "Contains", "pattern": "App.Feed.Next", "category": "feed", "confidence": "low" } ],
+          "sinks": [ { "kind": "Method", "match": "Contains", "pattern": "App.Vault.Put", "category": "command" } ]
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_LowercaseLowConfidence_PrintsCanonicalLowOnTheSlice()
+    {
+        var result = Analyze(DirectProgram, SourceLowercaseLowPatterns);
+
+        var slice = Assert.Single(result.Slices);
+        Assert.Equal("Low", slice.Confidence);
+        Assert.Equal("medium", slice.Severity);
+    }
+
     private const string SinkLowPatterns = """
         {
           "sources": [ { "kind": "Method", "match": "Contains", "pattern": "App.Feed.Next", "category": "feed" } ],

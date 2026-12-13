@@ -112,16 +112,17 @@ public sealed class Issue163CopyToSinkTests
         }
         """;
 
-    // The in-memory copies the report names, as their sink nodes render the called symbol. The
-    // copy between the two MemoryStreams is deliberately absent: it carries the base
-    // `Stream.CopyTo(Stream)` signature, the real file-copy surface a symbol-resolved sink keeps
-    // matching, so its row says nothing about correctness either way.
+    // The in-memory copies the report names, as their sink nodes render the called symbol,
+    // plus the copy between two MemoryStreams: it carries the base `Stream.CopyTo(Stream)`
+    // signature, but its destination is statically a MemoryStream, so the copy sink skips it
+    // by destination (the review's upload shape, in its console form).
     private static readonly string[] InMemoryCopySymbols =
     [
         "string.CopyTo",
         "System.Array.CopyTo",
         "System.ReadOnlySpan<char>.CopyTo",
         "System.ReadOnlySpan<char>.TryCopyTo",
+        "System.IO.Stream.CopyTo",
         "CopyApp.Program.Box.CopyTo"
     ];
 
@@ -260,6 +261,63 @@ public sealed class Issue163CopyToSinkTests
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
         var slice = Assert.Single(result.Slices, slice => slice.SinkCategory == "file" && (nodes[slice.SinkId].Symbol ?? "").StartsWith("System.IO.Stream.CopyTo", StringComparison.Ordinal));
         Assert.Equal(0, slice.SinkArgumentIndex);
+    }
+
+    // The review's destination shape: the same upload copied into a MemoryStream (and the
+    // request body copied into one) writes no file, so the copy sink must not judge it,
+    // while the copy into a File.Create stream beside it keeps its flow. Before the fix all
+    // three were high http->file slices because the sink named the declaring type and never
+    // looked at where the copy goes.
+    private const string MemoryUploadController = """
+        using Microsoft.AspNetCore.Mvc;
+
+        namespace UploadApp;
+
+        [ApiController]
+        [Route("upload")]
+        public class UploadController : ControllerBase
+        {
+            [HttpPost("disk")]
+            public async Task<IActionResult> ToDisk(IFormFile file)
+            {
+                await using var stream = System.IO.File.Create("upload.bin");
+                await file.CopyToAsync(stream);
+                return Ok();
+            }
+
+            [HttpPost("memory")]
+            public async Task<IActionResult> ToMemory(IFormFile file)
+            {
+                using var buffer = new System.IO.MemoryStream();
+                await file.CopyToAsync(buffer);
+                return Ok(buffer.Length);
+            }
+
+            [HttpPost("body")]
+            public async Task<IActionResult> BodyToMemory()
+            {
+                using var buffer = new System.IO.MemoryStream();
+                await Request.Body.CopyToAsync(buffer);
+                return Ok(buffer.Length);
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_UploadCopyToMemoryStream_IsNotAFileSink()
+    {
+        using var fixture = new TempTree("issue163");
+        File.WriteAllText(Path.Combine(fixture.Root, "Upload.csproj"), UploadProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "UploadController.cs"), MemoryUploadController);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+
+        var fileSlices = result.Slices.Where(slice => slice.SinkCategory == "file").ToList();
+        var slice = Assert.Single(fileSlices);
+        Assert.Equal("http", slice.SourceCategory);
+        // The disk copy is the only file flow: its sink is the CopyToAsync on the File.Create stream.
+        Assert.Equal("ToDisk", nodes[slice.SourceId].MethodName);
     }
 
     private static bool IsInMemoryCopy(DataFlowNode node) =>

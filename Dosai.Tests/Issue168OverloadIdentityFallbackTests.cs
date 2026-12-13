@@ -222,6 +222,68 @@ public static class Util
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
     }
 
+    // The review's variants on one tree: Mix overloads whose generic parameters spell
+    // differently in source and assembly, and Box<T>.Put beside Box.Put. Before the
+    // mapping fix none of these had a SourceAssemblyMapping row (the parameter spellings
+    // matched no candidate, and Box<T> found no candidates under its own name), so the
+    // fallback could only refuse them and each IL edge kept a truncated node of its own
+    // beside the source node. Now each called overload has its row and the IL record
+    // names the source id exactly.
+    private const string GenericParameterProgram = """
+        namespace App;
+
+        public static class Program
+        {
+            public static void Main()
+            {
+                Lib.Util.Mix("a", new System.Collections.Generic.List<int>());
+                Lib.Util.Mix("a", 1);
+                new Lib.Box<string>().Put("a");
+            }
+        }
+        """;
+
+    private const string GenericParameterUtil = """
+        namespace Lib;
+
+        public static class Util
+        {
+            public static void Mix(string value) { }
+            public static void Mix(string value, System.Collections.Generic.List<int> values) { }
+            public static void Mix(string value, int? count) { }
+            public static void Marker() { }
+        }
+
+        public class Box { public void Put(string value) { } }
+
+        public class Box<T> { public void Put(T value) => Util.Marker(); }
+        """;
+
+    [Fact]
+    public void Methods_TheIlRecordOfGenericParameterCalls_NamesTheCalledOverloadsExactly()
+    {
+        using var fixture = new TempDir();
+        WriteTree(fixture.Path, GenericParameterProgram, GenericParameterUtil);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var mainId = Assert.Single(slice.Methods!, method => method.FileName == "Program.cs" && method.Name == "Main").SourceSignature!;
+
+        var ilTargets = slice.CallGraph!.Edges
+            .Where(edge => edge.SourceId == mainId && edge.EvidenceKind == AnalysisEvidenceKind.AssemblyIlDirect)
+            .Select(edge => edge.TargetId)
+            .ToList();
+        Assert.Contains("Lib.Util.Mix(string,System.Collections.Generic.List<int>):void", ilTargets);
+        Assert.Contains("Lib.Util.Mix(string,int?):void", ilTargets);
+        Assert.Contains("Lib.Box<T>.Put(T):void", ilTargets);
+        Assert.DoesNotContain(ilTargets, target => target.Contains("List`1<int>)", StringComparison.Ordinal) || target.Contains("Box`1<string>.Put", StringComparison.Ordinal));
+
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,System.Collections.Generic.List<int>):void" && mapping.IsMapped);
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,int?):void" && mapping.IsMapped);
+        Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Util.Mix(string):void");
+        Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Box.Put(string):void");
+        Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId == "Lib.Box<T>.Put(T):void");
+    }
+
     /// <summary>
     ///     The fallback key itself: one member's spellings (the inventory's <c>System.Int32</c>
     ///     form, the IL call's instantiated form, the source's arity-marked form, and an
@@ -330,17 +392,48 @@ public static class Util
         Assert.True(wrongTargets.Count == 0,
             "Main's call carries a record for the overload nothing calls: " + string.Join("; ", wrongTargets));
 
-        // The IL record of the call keeps the called overload or its own instantiation.
+        // The IL record of the call keeps the called overload or its own instantiation: an
+        // instantiated id is accepted only when its identity key is the called overload's —
+        // any generic marker alone proves nothing, since every generic id carries one. The
+        // check judges the records of this member's calls; other calls Main makes (a
+        // constructor beside the call) are not records of it.
+        var calledMemberName = MemberStem(calledId);
         var ilTargets = edges.Where(edge => edge.SourceId == mainId && edge.EvidenceKind == AnalysisEvidenceKind.AssemblyIlDirect)
             .Select(edge => edge.TargetId)
+            .Where(target => MemberStem(target) == calledMemberName)
             .ToList();
         Assert.True(ilTargets.Count > 0, "the IL call graph holds no record of Main's call");
-        Assert.True(ilTargets.All(target => target == calledId || GraphIdNormalizer.HasGenericInstantiation(target)),
+        Assert.True(ilTargets.All(target => target == calledId ||
+                (GraphIdNormalizer.HasGenericInstantiation(target) &&
+                 GraphIdNormalizer.MethodIdentityKey(target) == GraphIdNormalizer.MethodIdentityKey(calledId))),
             "the IL record of the call names a member that was not called: " + string.Join(", ", ilTargets));
 
         // The genuinely dead overload is dead again.
         Assert.Contains(slice.DeadCode!, entry => entry.NodeId == deadId);
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId == calledId);
+    }
+
+    /// <summary>The member stem of an id: the segment after the last dot before the parameter list, cut at its generic group or arity marker.</summary>
+    private static string MemberStem(string id)
+    {
+        var paren = id.IndexOf('(');
+        var head = paren >= 0 ? id[..paren] : id;
+        var dot = head.LastIndexOf('.');
+        var segment = dot >= 0 ? head[(dot + 1)..] : head;
+        var cut = segment.Length;
+        var angle = segment.IndexOf('<');
+        if (angle >= 0)
+        {
+            cut = Math.Min(cut, angle);
+        }
+
+        var tick = segment.IndexOf('`');
+        if (tick >= 0)
+        {
+            cut = Math.Min(cut, tick);
+        }
+
+        return segment[..cut];
     }
 
     /// <summary>
