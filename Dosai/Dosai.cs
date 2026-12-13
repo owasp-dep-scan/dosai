@@ -2679,10 +2679,17 @@ public static partial class Dosai
                 var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
                 var className = method.DeclaringType?.Name ?? "UnknownType";
                 var ns = method.DeclaringType?.Namespace ?? "";
-                var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
+                // A generic method's name carries its arity marker, as the source rendering
+                // does (issue #164): reflection's Name spells none, so `Arity()`,
+                // `Arity<T>()` and `Arity<T, U>()` of one class shared one assembly id and
+                // one call-graph node on an assembly-only scan.
+                var methodName = method.IsGenericMethod
+                    ? string.Create(CultureInfo.InvariantCulture, $"{method.Name}`{method.GetGenericArguments().Length}")
+                    : method.Name;
+                var assemblySignature = $"{ns}.{className}.{methodName}({paramString}):{returnType}";
                 if (method.Name is ".ctor" or ".cctor")
                 {
-                    assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
+                    assemblySignature = $"{ns}.{className}.{methodName}({paramString})";
                 }
 
                 var methodParams = method.GetParameters().Select(p => new Parameter
@@ -5147,7 +5154,39 @@ public static partial class Dosai
             }
         }
 
-        static string MemberNameLookupKey(string? namespaceName, string? className, string? memberName) => string.Join('.', new[] { namespaceName is "<global namespace>" ? null : namespaceName, className, memberName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        static string MemberNameLookupKey(string? namespaceName, string? className, string? memberName) => string.Join('.', new[] { namespaceName is "<global namespace>" ? null : namespaceName, CanonicalClassKey(className), memberName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
+        // The declaring-type segment of a lookup key with the spellings made alike: source
+        // `Box<T>`, metadata `Box`1`, instantiated `Box`1<string>` are one class, so a
+        // generic type's members find their assembly candidates at all (issue #168's review:
+        // `Box<T>.Put` got no mapping row and its IL edge kept a node of its own).
+        static string? CanonicalClassKey(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className))
+            {
+                return className;
+            }
+
+            var builder = new System.Text.StringBuilder();
+            var depth = 0;
+            foreach (var c in className.Replace('+', '.'))
+            {
+                if (c == '<')
+                {
+                    depth++;
+                }
+                else if (c == '>' && depth > 0)
+                {
+                    depth--;
+                }
+                else if (depth == 0)
+                {
+                    builder.Append(c);
+                }
+            }
+
+            return string.Join('.', builder.ToString().Split('.').Select(GraphIdNormalizer.WithoutArityMarker));
+        }
 
         static string? GetMappedAssemblyName(Method? assemblyMethod, string? fallback) =>
             !string.IsNullOrWhiteSpace(assemblyMethod?.Assembly)
@@ -5277,6 +5316,171 @@ public static partial class Dosai
             foreach (var alias in PrimitiveTypeAliases(normalized))
             {
                 yield return alias;
+            }
+
+            // One canonical spelling for the generic forms the two renderers choose
+            // differently: source `List<int>` / `int?`, metadata
+            // `List`1[[System.Int32, System.Private.CoreLib, …]]` /
+            // `Nullable`1[[System.Int32, …]]`. Without it a generic overload matches no
+            // assembly candidate, gets no mapping row, and its IL edge keeps a node of its
+            // own beside the source node (issues #168 and its review).
+            var canonical = CanonicalGenericType(normalized);
+            yield return canonical;
+            var canonicalDot = canonical.LastIndexOf('.');
+            if (canonicalDot >= 0 && canonicalDot < canonical.Length - 1)
+            {
+                yield return canonical[(canonicalDot + 1)..];
+            }
+
+            if (canonical.EndsWith('?') && canonical.Length > 1)
+            {
+                yield return $"System.Nullable<{canonical[..^1]}>";
+            }
+            else if (canonical.StartsWith("System.Nullable<", StringComparison.Ordinal) && canonical.EndsWith('>'))
+            {
+                yield return canonical["System.Nullable<".Length..^1] + "?";
+            }
+        }
+
+        static string CanonicalGenericType(string type)
+        {
+            var builder = new System.Text.StringBuilder();
+            var index = 0;
+            AppendCanonicalType(builder, type, ref index);
+            return builder.ToString();
+        }
+
+        static void AppendCanonicalType(System.Text.StringBuilder builder, string type, ref int index)
+        {
+            var start = index;
+            while (index < type.Length && type[index] is not ('<' or '[' or ',' or '>' or ']' or '(' or ')'))
+            {
+                index++;
+            }
+
+            var name = type[start..index].Trim();
+            builder.Append(GraphIdNormalizer.WithoutArityMarker(name) switch
+            {
+                "System.Boolean" => "bool",
+                "System.Byte" => "byte",
+                "System.SByte" => "sbyte",
+                "System.Char" => "char",
+                "System.Decimal" => "decimal",
+                "System.Double" => "double",
+                "System.Single" => "float",
+                "System.Int16" => "short",
+                "System.UInt16" => "ushort",
+                "System.Int32" => "int",
+                "System.UInt32" => "uint",
+                "System.Int64" => "long",
+                "System.UInt64" => "ulong",
+                "System.Object" => "object",
+                "System.String" => "string",
+                "System.Void" => "void",
+                "System.IntPtr" => "nint",
+                "System.UIntPtr" => "nuint",
+                var other => other,
+            });
+            if (index < type.Length && type[index] == '<')
+            {
+                index++;
+                builder.Append('<');
+                var first = true;
+                while (index < type.Length && type[index] != '>')
+                {
+                    if (!first)
+                    {
+                        builder.Append(',');
+                    }
+
+                    first = false;
+                    SkipSpaces(type, ref index);
+                    AppendCanonicalType(builder, type, ref index);
+                    SkipSpaces(type, ref index);
+                    if (index < type.Length && type[index] == ',')
+                    {
+                        index++;
+                    }
+                }
+
+                if (index < type.Length)
+                {
+                    index++;
+                }
+
+                builder.Append('>');
+            }
+            else if (index + 1 < type.Length && type[index] == '[' && type[index + 1] == '[')
+            {
+                // `List`1[[System.Int32, System.Private.CoreLib, Version=…]]`: each argument
+                // keeps only its type, the assembly qualification after the comma is dropped.
+                index += 2;
+                builder.Append('<');
+                var first = true;
+                while (index < type.Length)
+                {
+                    SkipSpaces(type, ref index);
+                    if (index < type.Length && type[index] == ']')
+                    {
+                        break;
+                    }
+
+                    if (type[index] == ',')
+                    {
+                        index++;
+                        continue;
+                    }
+
+                    if (type[index] == '[')
+                    {
+                        index++;
+                    }
+
+                    if (!first)
+                    {
+                        builder.Append(',');
+                    }
+
+                    first = false;
+                    SkipSpaces(type, ref index);
+                    AppendCanonicalType(builder, type, ref index);
+                    // Skip the assembly qualification up to this argument's closing bracket.
+                    while (index < type.Length && type[index] != ']')
+                    {
+                        index++;
+                    }
+
+                    if (index < type.Length)
+                    {
+                        index++;
+                    }
+                }
+
+                if (index < type.Length && type[index] == ']')
+                {
+                    index++;
+                }
+
+                builder.Append('>');
+            }
+
+            // Suffixes the renderers spell alike (array, by-ref, nullable) copy through.
+            while (index < type.Length && type[index] is '[' or '?' or '&')
+            {
+                if (type[index] == '[' && index + 1 < type.Length && type[index + 1] == '[')
+                {
+                    break;
+                }
+
+                builder.Append(type[index++]);
+            }
+        }
+
+        static void SkipSpaces(string type, ref int index)
+        {
+            while (index < type.Length && type[index] == ' ')
+            {
+                index++;
             }
         }
 
