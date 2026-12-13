@@ -1,0 +1,26 @@
+Dosai.Tests/ConfinedReadGuardTests.cs
+  h_6a4cc5cdf68def 28
+Dosai.Tests/DosaiTests.cs
+  h_6a4cc5cdf68def 4201
+Dosai.Tests/UnboundCallReviewTests.cs
+  h_6a4cc5cdf68def 836,842-846
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 1643-1651,1660-1664,1667-1670,1673-1685
+Dosai/DataFlow.cs
+  h_6a4cc5cdf68def 1210-1220,5400
+Dosai/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 597-598,600,613-620,2642-2644,2647-2653,3208,3278,3341-3358,3360,3378-3385,3518-3519,3521,3523,3526,3528,3530,3534-3564,3568-3583,3585,3589,3596,3605-3619,3624,3626,3628,3630,3636,3641,3646,3650,3654-3656,3660-3662,3664,3669,3675-3676,3681-3683,3688,3701,3706,3708-3709,5988-5989,6011
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 5348-5352,5392-5393,5414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cdd349d1ead2b861ddaa474a5e58800803b44a9c",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
