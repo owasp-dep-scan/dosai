@@ -761,7 +761,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path)));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path), PackageUrlResolver.MissingHintPathReferences(path)));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -902,13 +902,13 @@ public static partial class Dosai
     ///     or building again binds none of the sites, and the generic message says what does
     ///     leave a call unresolved instead of advising it.
     /// </param>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false)
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath)>? missingHintPaths = null)
     {
         var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
         var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
             ? " Some of them are written through an extern alias that no reference of their project carries (see the extern alias diagnostic)."
             : string.Empty;
-        return FrameworkReferences.Current.References.Count == 0
+        var message = FrameworkReferences.Current.References.Count == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: Dosai resolved no framework metadata references (see the framework-reference diagnostic), so every framework call is unresolved regardless of the tree's restore state.")
             : treeReferences.Diagnostic is { } treeNote && treeNote.Contains("No reference pack", StringComparison.Ordinal)
                 ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: reference assemblies are missing (see the framework-reference diagnostics naming the packs); installing the SDK or runtime that ships them fixes it, restoring or building the tree does not.")
@@ -919,6 +919,15 @@ public static partial class Dosai
                         : treeRestored
                             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites.{aliasNote} Every project's restore output was read, so restoring or building the tree again does not bind them: a call also stays unresolved when one of its arguments or its receiver does not bind, when it is late bound (dynamic), or when its target's assembly is not among the tree's references.")
                             : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references.{aliasNote} Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+        if (missingHintPaths is { Count: > 0 })
+        {
+            // A call whose assembly a project names by a hint path that is not in the tree
+            // lacks that file, whatever framework note the tree also carries (issue #181):
+            // name the hint path instead of letting one cause speak for every site.
+            message += string.Create(CultureInfo.InvariantCulture, $" {missingHintPaths.Count} project reference(s) name an assembly by a hint path whose file is absent (for example {missingHintPaths[0].HintPath}); restoring that packages folder provides the assembly, and a sibling project's restore output of the same assembly is offered to the binding.");
+        }
+
+        return message;
     }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
@@ -3557,12 +3566,7 @@ public static partial class Dosai
             {
                 foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
                 {
-                    if (!familyPartition.OffersProject(family, projectDirectory))
-                    {
-                        continue;
-                    }
-
-                    foreach (var offer in paths)
+                    foreach (var offer in paths.Where(offer => familyPartition.OffersRestoreAssembly(family, projectDirectory, offer)))
                     {
                         if (!TreeFrameworks.IsBuiltFromSource(path, offer))
                         {

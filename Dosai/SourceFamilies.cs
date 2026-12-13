@@ -155,6 +155,21 @@ internal static class SourceFamilies
             => IsSingleFamily || !FamilyByProjectDirectory.TryGetValue(projectDirectory, out var owner) || owner.Kind == family.Kind;
 
         /// <summary>
+        ///     The simple names a project of the tree references by a hint path whose file is
+        ///     absent (issue #181): an unrestored legacy project's package assembly, which a
+        ///     sibling project's restore output of the same simple name can bind against
+        ///     although the sibling was analyzed in another family. Name-scoped on purpose:
+        ///     only the assembly the missing hint path names crosses families, never a whole
+        ///     project's closure (issues #72 and #82 keep their per-project answers elsewhere).
+        /// </summary>
+        internal IReadOnlySet<string> CrossFamilyAssemblyNames { get; init; } = ImmutableHashSet<string>.Empty;
+
+        /// <summary>Whether the family compiles against the restore assembly at <paramref name="assemblyPath" /> of <paramref name="projectDirectory" />: its own project's output, or a cross-family copy of an assembly some project names by an absent hint path.</summary>
+        internal bool OffersRestoreAssembly(FamilyPlan family, string projectDirectory, string assemblyPath)
+            => OffersProject(family, projectDirectory) ||
+               (!IsSingleFamily && CrossFamilyAssemblyNames.Contains(Path.GetFileNameWithoutExtension(assemblyPath)));
+
+        /// <summary>
         ///     The projects whose references carry an extern alias, each compiled on its own
         ///     (issue #157), in the order their first file comes. Empty on a tree without aliases,
         ///     whose compilations stay exactly what they were.
@@ -551,7 +566,10 @@ internal static class SourceFamilies
             AliasPlans = aliasPlans,
             AliasReferencedFiles = aliasReferencedFiles,
             AliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily,
-            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root)
+            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root),
+            CrossFamilyAssemblyNames = isSingleFamily
+                ? ImmutableHashSet<string>.Empty
+                : PackageUrlResolver.MissingHintPathReferences(root).Select(missing => missing.SimpleName).ToImmutableHashSet(StringComparer.OrdinalIgnoreCase)
         };
     }
 

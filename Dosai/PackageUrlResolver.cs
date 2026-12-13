@@ -1658,6 +1658,90 @@ public sealed partial class PackageUrlResolver
         return count;
     }
 
+    /// <summary>
+    ///     The file references whose hint-path file is absent from the tree: a legacy project
+    ///     naming a package assembly under an unrestored <c>packages/</c> folder, by simple
+    ///     assembly name and the hint path as written. Only hint paths resolving inside
+    ///     <paramref name="root" /> are judged — the check must not probe outside the scan.
+    ///     Such a project still states the package and version its calls belong to
+    ///     (<see cref="ReadFileReferences" />), but it has no assembly to bind against; a
+    ///     sibling project's restore output of the same simple name is that assembly
+    ///     (issue #181), which is what the partition's cross-family offers lend it.
+    /// </summary>
+    internal static IReadOnlyList<(string SimpleName, string HintPath)> MissingHintPathReferences(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return [];
+        }
+
+        var missing = new List<(string SimpleName, string HintPath)>();
+        var seen = new HashSet<(string, string)>();
+        string rootFull;
+        try
+        {
+            rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return missing;
+        }
+
+        // The project files themselves, not the TFM detection over them: an old-style
+        // project's TargetFrameworkVersion is not a TargetFramework, and it is exactly the
+        // old-style projects that name packages by hint path.
+        foreach (var projectFile in new[] { ".csproj", ".vbproj", ".fsproj" }
+                     .SelectMany(extension => SafeFileRead.EnumerateTreeFiles(rootFull, "*" + extension)
+                         .Where(file => !MsBuildImports.IsUnderBuildDirectory(rootFull, file))))
+        {
+                XDocument document;
+                try
+                {
+                    using var stream = SafeFileRead.OpenRead(projectFile);
+                    document = XDocument.Load(stream);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException)
+                {
+                    continue;
+                }
+
+                var projectDirectory = Path.GetDirectoryName(projectFile) ?? root;
+                foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
+                {
+                    var include = reference.Attribute("Include")?.Value.Trim();
+                    var hintPath = (reference.Attribute("HintPath")?.Value ?? reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value)?.Trim();
+                    var includeIsFile = include is not null && IsAssemblyFile(include);
+                    var file = !string.IsNullOrEmpty(hintPath) ? hintPath : includeIsFile ? include : null;
+                    if (string.IsNullOrEmpty(file) || IsFrameworkReferenceAssemblyPath(file))
+                    {
+                        continue;
+                    }
+
+                    var resolved = Path.GetFullPath(Path.Combine(projectDirectory, file.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar)));
+                    if (!resolved.StartsWith(rootFull + Path.DirectorySeparatorChar, SafeFileRead.PathComparison) &&
+                        !string.Equals(resolved, rootFull, SafeFileRead.PathComparison))
+                    {
+                        continue;
+                    }
+
+                    if (File.Exists(resolved))
+                    {
+                        continue;
+                    }
+
+                    var name = !string.IsNullOrEmpty(include) && !includeIsFile
+                        ? include.Split(',', 2)[0].Trim()
+                        : WithoutAssemblyExtension(Path.GetFileName(file.Replace('\\', '/').AsSpan())).ToString();
+                    if (!string.IsNullOrWhiteSpace(name) && seen.Add((name, file)))
+                    {
+                        missing.Add((name, file));
+                    }
+                }
+        }
+
+        return missing;
+    }
+
     /// <summary>A hint path into the .NET Framework reference assemblies (<c>Reference Assemblies/Microsoft/Framework</c>).</summary>
     private static bool IsFrameworkReferenceAssemblyPath(string path) =>
         path.Contains("Reference Assemblies", StringComparison.OrdinalIgnoreCase);

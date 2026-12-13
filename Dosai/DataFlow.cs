@@ -2375,7 +2375,7 @@ public static partial class DataFlowAnalyzer
 
             var restoreOffers = family is null
                 ? NuGetRestoreCache.GetReferencePaths(path)
-                : NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(family, project.ProjectDirectory)).SelectMany(project => project.Paths);
+                : NuGetRestoreCache.GetReferenceOffersByProject(path).SelectMany(project => project.Paths.Where(assemblyPath => partition.OffersRestoreAssembly(family, project.ProjectDirectory, assemblyPath)));
             foreach (var offer in restoreOffers.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
             {
                 set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
@@ -2443,9 +2443,9 @@ public static partial class DataFlowAnalyzer
                 references.AddBuildOutput(offer, CreateReference);
             }
 
-            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path).Where(project => partition.OffersProject(plan, project.ProjectDirectory)))
+            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
             {
-                foreach (var offer in paths.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
+                foreach (var offer in paths.Where(cacheAssembly => partition.OffersRestoreAssembly(plan, projectDirectory, cacheAssembly) && !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
                 {
                     references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
                 }
