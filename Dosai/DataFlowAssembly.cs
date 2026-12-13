@@ -4664,6 +4664,11 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, DataFlowNode> _nodesByKey = new(StringComparer.Ordinal);
         private readonly HashSet<string> _edgeKeys = result.Edges.Select(edge => $"{edge.SourceId}\u001f{edge.TargetId}\u001f{edge.Kind}\u001f{edge.Label}").ToHashSet(StringComparer.Ordinal);
         private readonly HashSet<string> _sliceKeys = result.Slices.Select(slice => $"{slice.SourceId}\u001f{slice.SinkId}\u001f{slice.SinkArgumentIndex}\u001f{slice.SinkArgument}").ToHashSet(StringComparer.Ordinal);
+        // Per fingerprint, how many of the source pass's claims this pass has already
+        // consumed, on the result (see DataFlowResult.ConsumedSinkClaims): one claim covers
+        // one assembly flow, so two calls of one sink inside a claimed statement (the two
+        // arms of a conditional, both anchored on its first line) leave the second flow
+        // standing.
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = result.Edges.GroupBy(edge => edge.SourceId, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         private readonly DataFlowPatternIndex _patternIndex = new(patterns);
         private readonly PackageUrlResolver _purlResolver = sharedPurlResolver ?? PackageUrlResolver.Create(basePath);
@@ -5353,6 +5358,38 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        /// <summary>
+        ///     Whether an assembly flow is one the source pass already claimed: its sink line
+        ///     sits inside a claimed span (outside the span's excluded parts), and the claim
+        ///     has not been consumed by an earlier assembly flow of the same fingerprint.
+        ///     Consumption is what keeps the second of two same-sink calls inside one
+        ///     claimed statement — both conditional arms anchor on the statement's first
+        ///     line, so no span can tell them apart, but the source pass claimed only one.
+        /// </summary>
+        private bool IsClaimedFlow(string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine)
+        {
+            if (claimed.Count == 0)
+            {
+                return true;
+            }
+
+            for (var index = 0; index < claimed.Count; index++)
+            {
+                var span = claimed[index];
+                if (!span.Mapped && !span.Contains(sinkLine))
+                {
+                    continue;
+                }
+
+                if (result.ConsumedSinkClaims.Add(fingerprint + "\u001f" + index.ToString(CultureInfo.InvariantCulture)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
         {
             var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
@@ -5391,10 +5428,10 @@ public static partial class DataFlowAnalyzer
             // A node whose document did not resolve into the tree carries only a file name, so
             // such a flow is compared with the source pass's name-keyed fingerprints.
             var byFileName = _unresolvedNodeIds.Contains(sourceNode!.Id) || _unresolvedNodeIds.Contains(sinkNode.Id);
+            var fingerprint = DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
-                && fingerprints.TryGetValue(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName), out var claimed)
-                && (claimed.Count == 0
-                    || claimed.Any(span => span.Mapped || (sinkNode.LineNumber >= span.Start && sinkNode.LineNumber <= span.End))))
+                && fingerprints.TryGetValue(fingerprint, out var claimed)
+                && IsClaimedFlow(fingerprint, claimed, sinkNode.LineNumber))
             {
                 return;
             }

@@ -66,7 +66,6 @@ public sealed class Issue165ControlSourceTests
 
     // The receiver-name fallback: the conventional control name behind an optional this./Me.
     // qualifier, judged on field receivers and receivers that bind nothing only.
-    private const string ReceiverNamePattern = @"^(?:(?i:this|me)\.)?(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$";
 
     // Run 2 of the reproducer: a console program whose only prefix-shaped read is a Dictionary
     // loop variable named input. Nothing is read from outside, so a correct report holds no
@@ -174,7 +173,7 @@ public sealed class Issue165ControlSourceTests
         // The fixture must bind the controls, or the name fallback matches txtViewer.Text for
         // the wrong reason and the test proves nothing about binding.
         AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, DeskControlReads);
         Assert.True(missing.Count == 0,
@@ -193,7 +192,8 @@ public sealed class Issue165ControlSourceTests
         var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(WpfCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtName.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.\w+\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider)\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.Primitives\.(TextBoxBase|Selector|RangeBase)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, WpfControlReads);
         Assert.True(missing.Count == 0,
@@ -211,7 +211,7 @@ public sealed class Issue165ControlSourceTests
         var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(VbCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.\w+\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, VbControlReads);
         Assert.True(missing.Count == 0,
@@ -290,11 +290,13 @@ public sealed class Issue165ControlSourceTests
             "the unbound page's control reads did not all become sources although each is passed to Process.Start:\n" + string.Join("\n", missing));
     }
 
-    // The fallback keeps judging field receivers on a bound tree, so over-narrowing the gate
-    // (unbound reads only) fails here while the loop variable above stays correctly absent.
-    // Passes on the code before the fix too: it guards, not the defect.
+    // A field whose bound type is a framework container is not a control whatever its
+    // conventional name: the binding proved `input` a KeyValuePair, so the name fallback
+    // must not judge it (the review of the #165 fix on the branch that carried it; the
+    // test this replaces pinned the opposite). Source-declared and package control types
+    // keep the fallback, and a read that binds nothing keeps it too.
     [Fact]
-    public void DataFlows_ConventionalFieldOnBoundTree_KeepsTheNameFallback()
+    public void DataFlows_FrameworkContainerFieldNamedLikeAControl_IsNotAWebFormsSource()
     {
         using var fixture = new TempTree("issue165");
         File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), ConventionalFieldProgram);
@@ -302,9 +304,7 @@ public sealed class Issue165ControlSourceTests
         var result = DataFlowAnalyzer.Analyze(fixture.Root);
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
 
-        var slice = Assert.Single(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code == "input.Value");
-        Assert.Equal("command", slice.SinkCategory);
-        Assert.Contains(nodes[slice.SourceId].MatchedPatterns, pattern => pattern == ReceiverNamePattern);
+        Assert.DoesNotContain(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code == "input.Value");
     }
 
 
