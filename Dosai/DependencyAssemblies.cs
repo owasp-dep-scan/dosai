@@ -173,8 +173,9 @@ internal sealed class DependencyAssemblies
 
     /// <summary>
     ///     Whether anything under the scan root is application code rather than package
-    ///     repository content: a source, template, project or restore-output file, or an
-    ///     assembly outside every package folder. Memoized once, and asked only for a file the
+    ///     repository content: a source, template or restore-output file, or an
+    ///     assembly outside every package folder (a project file alone does not count).
+    ///     Memoized once, and asked only for a file the
     ///     resolver places under a package folder, so a tree without package folders never
     ///     walks and a tree with them walks once. Read and written on the same single thread as
     ///     <see cref="_evidenceByPath" />.
@@ -208,9 +209,6 @@ internal sealed class DependencyAssemblies
                 extension.Equals(".fs", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".razor", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".cshtml", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".vbproj", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".fsproj", StringComparison.OrdinalIgnoreCase) ||
                 file.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(Constants.AssemblyExtension, StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(Constants.ExeExtension, StringComparison.OrdinalIgnoreCase))
@@ -219,6 +217,10 @@ internal sealed class DependencyAssemblies
             }
         }
 
+        // A bare project file beside the packages is not application code either: with no
+        // source under the root it answers no methods, and counting it made a repository
+        // root holding only a project file scope every package out as a dependency in
+        // silence. A project whose sources are in the tree is caught by the walk above.
         return false;
     }
 

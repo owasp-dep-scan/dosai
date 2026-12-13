@@ -157,10 +157,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheTwoParameterOverloadCall_NeverNamesTheDeadOneParameterOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, PickProgram, PickUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, PickProgram, PickUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Pick");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -175,10 +175,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheBoxOfTPutCall_NeverNamesThePutMemberOfTheOtherClass()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, BoxProgram, BoxUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, BoxProgram, BoxUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Put");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -194,10 +194,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheNullableOverloadCall_NeverNamesTheDeadStringOnlyOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, MixProgram, MixUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, MixProgram, MixUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Mix");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -213,10 +213,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheTaskReturningOverloadCall_NeverNamesTheDeadOneParameterOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, LoadProgram, LoadUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, LoadProgram, LoadUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Load");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -262,10 +262,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfGenericParameterCalls_NamesTheCalledOverloadsExactly()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, GenericParameterProgram, GenericParameterUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, GenericParameterProgram, GenericParameterUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var mainId = Assert.Single(slice.Methods!, method => method.FileName == "Program.cs" && method.Name == "Main").SourceSignature!;
 
         var ilTargets = slice.CallGraph!.Edges
@@ -476,24 +476,4 @@ public static class Util
         File.WriteAllText(Path.Combine(outDir, "App.deps.json"), """{"libraries":{"App/1.0.0":{"type":"project"},"Lib/1.0.0":{"type":"project"}}}""");
     }
 
-    private sealed class TempDir : IDisposable
-    {
-        public TempDir() => Directory.CreateDirectory(Path);
-
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue168-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
-    }
 }

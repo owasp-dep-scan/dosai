@@ -394,6 +394,24 @@ public sealed class Issue160PackageFolderScopeTests
         Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("Assembly scoping used the name heuristic", StringComparison.Ordinal));
     }
 
+    // The review's stray-project shape: a repository root holding only a project file
+    // beside the packages answered no methods and wrote no diagnostic, because the bare
+    // project file counted as application code and every package scoped out as its
+    // dependency. A project file with no source under the root is not application code:
+    // the packages are what the caller asked about.
+    [Fact]
+    public void Methods_RepositoryRootWithOnlyAProjectFileBesideThePackages_AnswersItsPackages()
+    {
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
+        var repository = Path.Combine(fixture.Root, "packages");
+        File.WriteAllText(Path.Combine(repository, "Stray.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(repository);
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.dll" && method.Name == "Greet");
+    }
+
     [Fact]
     public void Methods_TheV3LayoutIdFolderOfAllVersionsAsTheScanRoot_AnswersThem()
     {
