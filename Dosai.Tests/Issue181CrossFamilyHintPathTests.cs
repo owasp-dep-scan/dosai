@@ -117,9 +117,9 @@ public sealed class Issue181CrossFamilyHintPathTests
     [Fact]
     public void UnresolvedCallDiagnostic_NamesTheAbsentHintPath()
     {
-        var missing = new List<(string SimpleName, string HintPath)>
+        var missing = new List<(string SimpleName, string HintPath, string ProjectDirectory)>
         {
-            ("Microsoft.VisualStudio.TestPlatform.TestFramework", @"..\packages\MSTest.TestFramework.2.2.10\lib\net45\Microsoft.VisualStudio.TestPlatform.TestFramework.dll"),
+            ("Microsoft.VisualStudio.TestPlatform.TestFramework", @"..\packages\MSTest.TestFramework.2.2.10\lib\net45\Microsoft.VisualStudio.TestPlatform.TestFramework.dll", "legacy"),
         };
 
         var diagnostic = Depscan.Dosai.UnresolvedCallDiagnostic(1, FrameworkReferences.ForTree(null), [], missingHintPaths: missing);

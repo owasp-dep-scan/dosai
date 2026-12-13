@@ -157,6 +157,7 @@ public static class McpServer
         TreeFrameworks.ResetCache();
         NuGetRestoreCache.ResetCache();
         ExternAliases.ResetCache();
+        PackageUrlResolver.ResetMissingHintPathCache();
         // One scope per tool call: every analysis the tool runs reports the call's own failures.
         using var readFailures = SafeFileRead.BeginReadFailureScope();
         var arguments = GetProperty(parameters.Value, "arguments") ?? default;

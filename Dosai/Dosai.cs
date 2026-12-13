@@ -902,7 +902,7 @@ public static partial class Dosai
     ///     or building again binds none of the sites, and the generic message says what does
     ///     leave a call unresolved instead of advising it.
     /// </param>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath)>? missingHintPaths = null)
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>? missingHintPaths = null)
     {
         var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
         var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
@@ -1760,6 +1760,12 @@ public static partial class Dosai
         // member of another arity cannot be the called one and the id stays unmapped.
         var sourceIdByMethodIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
         var ambiguousMethodIdentities = new HashSet<string>(StringComparer.Ordinal);
+        // The arguments-keeping twin of the identity key: two overloads the stripping key
+        // merges (`Mix(string, List<int>)` and `Mix(string, List<int[]>)` both key to
+        // `Mix(string, List)`) separate here, so a call the primary key rightly refuses
+        // can still land on the overload its concrete arguments name.
+        var sourceIdByExactIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
+        var ambiguousExactIdentities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var mapping in sourceAssemblyMappings)
         {
             if (!mapping.IsMapped || string.IsNullOrWhiteSpace(mapping.SourceId) || string.IsNullOrWhiteSpace(mapping.AssemblyId))
@@ -1772,6 +1778,8 @@ public static partial class Dosai
             // name onto another member's row) must refuse the identity, which the
             // per-assembly-id dictionary above would hide by keeping only the first row.
             ClaimIdentity(GraphIdNormalizer.MethodIdentityKey(mapping.AssemblyId!), mapping.SourceId!, sourceIdByMethodIdentity, ambiguousMethodIdentities);
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKeyKeepingArguments(mapping.SourceId!), mapping.SourceId!, sourceIdByExactIdentity, ambiguousExactIdentities);
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKeyKeepingArguments(mapping.AssemblyId!), mapping.SourceId!, sourceIdByExactIdentity, ambiguousExactIdentities);
         }
 
         string? Resolve(string id)
@@ -1792,6 +1800,14 @@ public static partial class Dosai
                 && MemberArityMatches(id, byIdentity))
             {
                 return byIdentity;
+            }
+
+            var exactIdentity = GraphIdNormalizer.MethodIdentityKeyKeepingArguments(id);
+            if (!ambiguousExactIdentities.Contains(exactIdentity)
+                && sourceIdByExactIdentity.TryGetValue(exactIdentity, out var byExactIdentity)
+                && MemberArityMatches(id, byExactIdentity))
+            {
+                return byExactIdentity;
             }
 
             return null;
@@ -5356,127 +5372,193 @@ public static partial class Dosai
 
         static void AppendCanonicalType(System.Text.StringBuilder builder, string type, ref int index)
         {
-            var start = index;
-            while (index < type.Length && type[index] is not ('<' or '[' or ',' or '>' or ']' or '(' or ')'))
+            while (index < type.Length)
             {
-                index++;
-            }
-
-            var name = type[start..index].Trim();
-            builder.Append(GraphIdNormalizer.WithoutArityMarker(name) switch
-            {
-                "System.Boolean" => "bool",
-                "System.Byte" => "byte",
-                "System.SByte" => "sbyte",
-                "System.Char" => "char",
-                "System.Decimal" => "decimal",
-                "System.Double" => "double",
-                "System.Single" => "float",
-                "System.Int16" => "short",
-                "System.UInt16" => "ushort",
-                "System.Int32" => "int",
-                "System.UInt32" => "uint",
-                "System.Int64" => "long",
-                "System.UInt64" => "ulong",
-                "System.Object" => "object",
-                "System.String" => "string",
-                "System.Void" => "void",
-                "System.IntPtr" => "nint",
-                "System.UIntPtr" => "nuint",
-                var other => other,
-            });
-            if (index < type.Length && type[index] == '<')
-            {
-                index++;
-                builder.Append('<');
-                var first = true;
-                while (index < type.Length && type[index] != '>')
-                {
-                    if (!first)
-                    {
-                        builder.Append(',');
-                    }
-
-                    first = false;
-                    SkipSpaces(type, ref index);
-                    AppendCanonicalType(builder, type, ref index);
-                    SkipSpaces(type, ref index);
-                    if (index < type.Length && type[index] == ',')
-                    {
-                        index++;
-                    }
-                }
-
-                if (index < type.Length)
+                SkipSpaces(type, ref index);
+                var start = index;
+                while (index < type.Length && type[index] is not ('<' or '[' or ',' or '>' or ']' or '(' or ')' or '?' or '*' or '&'))
                 {
                     index++;
                 }
 
-                builder.Append('>');
-            }
-            else if (index + 1 < type.Length && type[index] == '[' && type[index + 1] == '[')
-            {
-                // `List`1[[System.Int32, System.Private.CoreLib, Version=…]]`: each argument
-                // keeps only its type, the assembly qualification after the comma is dropped.
-                index += 2;
-                builder.Append('<');
-                var first = true;
-                while (index < type.Length)
+                var name = type[start..index].Trim();
+                if (name.Length > 0)
                 {
-                    SkipSpaces(type, ref index);
-                    if (index < type.Length && type[index] == ']')
+                    builder.Append(GraphIdNormalizer.WithoutArityMarker(name) switch
                     {
-                        break;
-                    }
+                        "System.Boolean" => "bool",
+                        "System.Byte" => "byte",
+                        "System.SByte" => "sbyte",
+                        "System.Char" => "char",
+                        "System.Decimal" => "decimal",
+                        "System.Double" => "double",
+                        "System.Single" => "float",
+                        "System.Int16" => "short",
+                        "System.UInt16" => "ushort",
+                        "System.Int32" => "int",
+                        "System.UInt32" => "uint",
+                        "System.Int64" => "long",
+                        "System.UInt64" => "ulong",
+                        "System.Object" => "object",
+                        "System.String" => "string",
+                        "System.Void" => "void",
+                        "System.IntPtr" => "nint",
+                        "System.UIntPtr" => "nuint",
+                        var other => other,
+                    });
+                }
 
-                    if (type[index] == ',')
+                if (index < type.Length && type[index] == '<')
+                {
+                    index++;
+                    builder.Append('<');
+                    var first = true;
+                    while (index < type.Length && type[index] != '>')
                     {
-                        index++;
-                        continue;
-                    }
+                        var before = index;
+                        SkipSpaces(type, ref index);
+                        if (index < type.Length && type[index] == '>')
+                        {
+                            break;
+                        }
 
-                    if (type[index] == '[')
-                    {
-                        index++;
-                    }
+                        if (!first)
+                        {
+                            builder.Append(',');
+                        }
 
-                    if (!first)
-                    {
-                        builder.Append(',');
-                    }
-
-                    first = false;
-                    SkipSpaces(type, ref index);
-                    AppendCanonicalType(builder, type, ref index);
-                    // Skip the assembly qualification up to this argument's closing bracket.
-                    while (index < type.Length && type[index] != ']')
-                    {
-                        index++;
+                        first = false;
+                        AppendCanonicalType(builder, type, ref index);
+                        SkipSpaces(type, ref index);
+                        if (index == before)
+                        {
+                            // A malformed spelling must not spin the loop (the review's hang).
+                            index++;
+                        }
+                        else if (index < type.Length && type[index] == ',')
+                        {
+                            index++;
+                        }
                     }
 
                     if (index < type.Length)
                     {
                         index++;
                     }
+
+                    builder.Append('>');
+                    continue;
                 }
 
-                if (index < type.Length && type[index] == ']')
+                if (index + 1 < type.Length && type[index] == '[' && type[index + 1] == '[')
                 {
+                    // `List`1[[System.Int32, System.Private.CoreLib, Version=…]]`: each argument
+                    // keeps only its type, the assembly qualification after the comma is dropped.
+                    // An array argument (`Int32[]`) is consumed whole by the argument parse, so
+                    // its brackets never read as the qualification's end.
+                    index += 2;
+                    builder.Append('<');
+                    var first = true;
+                    while (index < type.Length)
+                    {
+                        var before = index;
+                        SkipSpaces(type, ref index);
+                        if (index < type.Length && type[index] == ']')
+                        {
+                            break;
+                        }
+
+                        if (index < type.Length && type[index] == ',')
+                        {
+                            index++;
+                            continue;
+                        }
+
+                        if (index < type.Length && type[index] == '[')
+                        {
+                            index++;
+                        }
+
+                        if (!first)
+                        {
+                            builder.Append(',');
+                        }
+
+                        first = false;
+                        SkipSpaces(type, ref index);
+                        AppendCanonicalType(builder, type, ref index);
+                        // Skip the assembly qualification up to this argument's closing bracket.
+                        while (index < type.Length && type[index] != ']')
+                        {
+                            index++;
+                        }
+
+                        if (index < type.Length)
+                        {
+                            index++;
+                        }
+
+                        if (index == before)
+                        {
+                            index++;
+                        }
+                    }
+
+                    if (index < type.Length && type[index] == ']')
+                    {
+                        index++;
+                    }
+
+                    builder.Append('>');
+                    continue;
+                }
+
+                if (index < type.Length && type[index] == '[')
+                {
+                    // An array suffix, rank included, copies whole: `int[]` and `int[,]` are
+                    // different overloads and must not collapse (the review's hang began here,
+                    // where a copied `[` was left facing its `]`).
+                    var arrayStart = index;
+                    var depth = 0;
+                    while (index < type.Length)
+                    {
+                        if (type[index] == '[')
+                        {
+                            depth++;
+                        }
+                        else if (type[index] == ']')
+                        {
+                            depth--;
+                            index++;
+                            if (depth == 0)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        index++;
+                    }
+
+                    builder.Append(type[arrayStart..index].Replace(" ", string.Empty, StringComparison.Ordinal));
+                    continue;
+                }
+
+                if (index < type.Length && type[index] == '.')
+                {
+                    builder.Append('.');
                     index++;
+                    continue;
                 }
 
-                builder.Append('>');
-            }
-
-            // Suffixes the renderers spell alike (array, by-ref, nullable) copy through.
-            while (index < type.Length && type[index] is '[' or '?' or '&')
-            {
-                if (type[index] == '[' && index + 1 < type.Length && type[index + 1] == '[')
+                if (index < type.Length && type[index] is '?' or '*' or '&')
                 {
-                    break;
+                    builder.Append(type[index++]);
+                    continue;
                 }
 
-                builder.Append(type[index++]);
+                break;
             }
         }
 

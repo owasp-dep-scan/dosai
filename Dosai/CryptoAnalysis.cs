@@ -1632,21 +1632,43 @@ public static partial class CryptoAnalyzer
     ///     text, and none of them is a crypto API (issue #182). A symbol that binds to nothing
     ///     (an error type) keeps the text classification the line fallback relies on.
     /// </summary>
-    /// <summary>Whether <paramref name="type" /> is one of the framework crypto surfaces the text classifier was written for, <c>System.Random</c> included: the types whose members a bound walk may classify by their text.</summary>
+    /// <summary>Whether <paramref name="type" /> is one of the framework crypto surfaces the text classifier was written for, <c>System.Random</c> included: the types whose members a bound walk may classify by their text. Judged on the namespace chain's names, without rendering the type.</summary>
     private static bool IsCryptoFrameworkType(ITypeSymbol type)
     {
-        var fullName = Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        return fullName == "System.Random" ||
-               fullName.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
-               fullName.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
-               fullName.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
-               fullName.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal);
+        if (type.Name == "Random" && type.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true })
+        {
+            return true;
+        }
+
+        var segments = new List<string>();
+        for (var ns = type.ContainingNamespace; ns is not null && !ns.IsGlobalNamespace; ns = ns.ContainingNamespace)
+        {
+            segments.Add(ns.Name);
+        }
+
+        segments.Reverse();
+        var nsName = string.Join('.', segments);
+        return nsName.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
+               nsName.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
+               nsName.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
+               nsName.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal) ||
+               nsName.StartsWith("System.IdentityModel", StringComparison.Ordinal);
     }
+
+    /// <summary>Whether a rendered symbol text opens on a crypto framework surface: the containing type prefixes <see cref="IsCryptoFrameworkType" /> already rendered into the text, checked without rendering again.</summary>
+    private static bool HasCryptoFrameworkPrefix(string symbolText) =>
+        symbolText.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) ||
+        symbolText.StartsWith("System.Security.Authentication", StringComparison.Ordinal) ||
+        symbolText.StartsWith("System.Net.Security", StringComparison.Ordinal) ||
+        symbolText.StartsWith("Microsoft.IdentityModel", StringComparison.Ordinal) ||
+        symbolText.StartsWith("System.IdentityModel", StringComparison.Ordinal) ||
+        symbolText.StartsWith("System.Random.", StringComparison.Ordinal);
 
     private static CryptoClassification? ClassifyCryptoSymbol(ISymbol? boundSymbol, string symbol, string code, string source)
     {
         if (boundSymbol?.ContainingType is { } containingType &&
             containingType.TypeKind != TypeKind.Error &&
+            !HasCryptoFrameworkPrefix(symbol) &&
             !IsCryptoFrameworkType(containingType))
         {
             return null;

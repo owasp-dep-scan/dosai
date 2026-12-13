@@ -408,7 +408,7 @@ public static partial class DataFlowAnalyzer
                 var reader = assemblies[index].Reader;
                 foreach (var handle in reader.MethodDefinitions)
                 {
-                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(typeName))
+                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(CanonicalSeedName(typeName)))
                     {
                         sourceSeeded++;
                         Reach([(index, handle)]);
@@ -562,7 +562,7 @@ public static partial class DataFlowAnalyzer
 
             if (!string.IsNullOrWhiteSpace(node.Type))
             {
-                seedTypes.Add(NormalizeTypeName(node.Type));
+                seedTypes.Add(CanonicalSeedName(node.Type));
             }
 
             var symbol = node.Symbol;
@@ -573,7 +573,7 @@ public static partial class DataFlowAnalyzer
                 var lastDot = head.LastIndexOf('.');
                 if (lastDot > 0)
                 {
-                    seedTypes.Add(NormalizeTypeName(head[..lastDot]));
+                    seedTypes.Add(CanonicalSeedName(head[..lastDot]));
                 }
             }
         }
@@ -584,6 +584,42 @@ public static partial class DataFlowAnalyzer
     private static string NormalizeTypeName(string typeName) =>
         typeName.Trim().Replace("global::", string.Empty, StringComparison.Ordinal).Replace('+', '.');
 
+    /// <summary>
+    ///     A seed/declaring type name with the spellings made alike: generic instantiations
+    ///     and arity markers dropped (<c>Lib.Box&lt;int&gt;</c> and <c>Lib.Box`1</c> are one
+    ///     seed type), so a generic package type the source constructs seeds its bodies
+    ///     instead of being pruned as unreachable (the review's seeding gap).
+    /// </summary>
+    private static string CanonicalSeedName(string typeName)
+    {
+        var builder = new System.Text.StringBuilder();
+        var depth = 0;
+        foreach (var c in NormalizeTypeName(typeName))
+        {
+            if (c == '<')
+            {
+                depth++;
+            }
+            else if (c == '>' && depth > 0)
+            {
+                depth--;
+            }
+            else if (depth == 0 && c != '[')
+            {
+                if (c == '`')
+                {
+                    break;
+                }
+
+                builder.Append(c);
+            }
+        }
+
+        // An arity marker ends a segment wherever the cut above stopped at it; a trailing
+        // marker left by a dotted segment is dropped segment-wise.
+        return string.Join('.', builder.ToString().TrimEnd('.').Split('.').Select(GraphIdNormalizer.WithoutArityMarker));
+    }
+
     /// <summary>The full name of the type declaring a method definition (<c>Ns.Outer.Inner</c> for a nested type), or null when it declares none.</summary>
     private static string? DeclaringTypeFullName(MetadataReader reader, MethodDefinitionHandle handle)
     {
@@ -593,22 +629,24 @@ public static partial class DataFlowAnalyzer
             return null;
         }
 
+        // Inspected metadata is untrusted: a nesting cycle must not walk forever (the same
+        // bound the IL call graph's QualifiedTypeName keeps).
         var parts = new List<string>();
-        for (var current = typeHandle; !current.IsNil;)
+        var ns = string.Empty;
+        for (var current = typeHandle; !current.IsNil && parts.Count <= 64;)
         {
             var type = reader.GetTypeDefinition(current);
             parts.Add(reader.GetString(type.Name));
+            ns = reader.GetString(type.Namespace);
             current = type.GetDeclaringType();
         }
 
-        parts.Reverse();
-        var typeDefinition = reader.GetTypeDefinition(typeHandle);
-        while (typeDefinition.GetDeclaringType().IsNil == false)
+        if (parts.Count > 64)
         {
-            typeDefinition = reader.GetTypeDefinition(typeDefinition.GetDeclaringType());
+            return null;
         }
 
-        var ns = reader.GetString(typeDefinition.Namespace);
+        parts.Reverse();
         return (string.IsNullOrEmpty(ns) ? string.Empty : ns + ".") + string.Join('.', parts);
     }
 
@@ -2542,6 +2580,11 @@ public static partial class DataFlowAnalyzer
                 : null;
             var sinkTaint = dangerous is null ? entering : CombineAssemblyTaints(dangerous.Select(TaintAt).OfType<AssemblyTaint>().Where(taint => !taint.IsAddress));
             var livePatterns = sinkTaint is null ? [] : sinkPatterns.Where(pattern => !sinkTaint.IsSanitizedFor(pattern.Category)).ToList();
+            if (livePatterns.Any(pattern => pattern.SkipInMemoryDestination) &&
+                DestinationIsMemoryStream(reader, instructions, instructionIndex, member, token, context))
+            {
+                livePatterns = livePatterns.Where(pattern => !pattern.SkipInMemoryDestination).ToList();
+            }
             if (sinkTaint is not null && livePatterns.Count > 0)
             {
                 var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, livePatterns, livePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
@@ -3415,6 +3458,175 @@ public static partial class DataFlowAnalyzer
     ///     null when every argument is (a pattern names none, or the callee's parameter names
     ///     cannot be resolved, which keeps the flow rather than hiding it).
     /// </summary>
+    /// <summary>
+    ///     Whether the destination argument of a copy call was constructed as a
+    ///     <c>System.IO.MemoryStream</c> earlier in the same method: a straight-line
+    ///     provenance walk over the instructions before the call, tracking each stack
+    ///     slot's constructed type through locals. The taint origins the interpreters carry
+    ///     are null for untainted values (a fresh buffer carries no taint), so the type has
+    ///     to come from the instructions themselves. A branch forgets the stack (an async
+    ///     state machine's dispatch included) but not locals and fields, whose stores the
+    ///     fallthrough path still reads; a destination that arrives from a parameter or a
+    ///     call answers false: the copy keeps its sink. The IL half of the
+    ///     copy sinks' destination rule — the source
+    ///     pass suppresses the same call and writes no claim for it, so without this check
+    ///     the assembly pass re-adds the flow on a built tree.
+    /// </summary>
+    private static bool DestinationIsMemoryStream(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, int token, AssemblyDataFlowContext context)
+    {
+        var names = context.ParameterNames(reader, token, member);
+        if (names is null)
+        {
+            return false;
+        }
+
+        var destinationIndex = -1;
+        for (var index = 0; index < names.Length; index++)
+        {
+            if (names[index] is "destination" or "target")
+            {
+                destinationIndex = index;
+                break;
+            }
+        }
+
+        if (destinationIndex < 0 || callIndex <= 0 || member.ParameterCount == 0)
+        {
+            return false;
+        }
+
+        var stack = new List<string?>();
+        var locals = new Dictionary<int, string?>();
+        var fields = new Dictionary<int, string?>();
+        string? Pop()
+        {
+            if (stack.Count == 0)
+            {
+                return null;
+            }
+
+            var value = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            return value;
+        }
+        void PopMany(int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                Pop();
+            }
+        }
+
+        for (var index = 0; index < callIndex; index++)
+        {
+            var instr = instructions[index];
+            var op = instr.OpCode;
+            if (op == OpCodes.Ldloc && instr.Operand is int localSlot)
+            {
+                stack.Add(locals.GetValueOrDefault(localSlot));
+            }
+            else if (op == OpCodes.Stloc && instr.Operand is int storeSlot)
+            {
+                locals[storeSlot] = Pop();
+            }
+            else if (op == OpCodes.Stfld && instr.Operand is int fieldToken)
+            {
+                // A buffer an async method created before its await lives in a state
+                // machine field by the time the copy call reads it back.
+                fields[fieldToken] = Pop();
+                Pop();
+            }
+            else if (op == OpCodes.Stsfld && instr.Operand is int staticFieldToken)
+            {
+                fields[staticFieldToken] = Pop();
+            }
+            else if (op == OpCodes.Ldfld && instr.Operand is int loadFieldToken)
+            {
+                Pop();
+                stack.Add(fields.GetValueOrDefault(loadFieldToken));
+            }
+            else if (op == OpCodes.Ldsfld && instr.Operand is int loadStaticToken)
+            {
+                stack.Add(fields.GetValueOrDefault(loadStaticToken));
+            }
+            else if (op == OpCodes.Newobj && instr.Operand is int ctorToken)
+            {
+                var ctor = ResolveMember(reader, ctorToken);
+                PopMany(ctor?.ParameterCount ?? 0);
+                stack.Add(TypeNameOfCtor(reader, ctorToken));
+            }
+            else if ((op == OpCodes.Call || op == OpCodes.Callvirt) && instr.Operand is int callToken)
+            {
+                var callee = ResolveMember(reader, callToken);
+                PopMany((callee?.ParameterCount ?? 0) + (callee?.HasThis == true ? 1 : 0));
+                if (callee is not null && !callee.ReturnsVoid)
+                {
+                    stack.Add(null);
+                }
+            }
+            else if (op == OpCodes.Dup)
+            {
+                stack.Add(stack.Count > 0 ? stack[^1] : null);
+            }
+            else if (op == OpCodes.Pop)
+            {
+                Pop();
+            }
+            else if (op == OpCodes.Ret || op == OpCodes.Throw || op == OpCodes.Rethrow)
+            {
+                return false;
+            }
+            else if (op == OpCodes.Br || op == OpCodes.Br_S || op == OpCodes.Brfalse || op == OpCodes.Brfalse_S || op == OpCodes.Brtrue || op == OpCodes.Brtrue_S ||
+                     op == OpCodes.Beq || op == OpCodes.Beq_S || op == OpCodes.Bne_Un || op == OpCodes.Bne_Un_S || op == OpCodes.Blt || op == OpCodes.Blt_S ||
+                     op == OpCodes.Bgt || op == OpCodes.Bgt_S || op == OpCodes.Ble || op == OpCodes.Ble_S || op == OpCodes.Bge || op == OpCodes.Bge_S ||
+                     op == OpCodes.Switch)
+            {
+                // A branch (an async state machine's dispatch and await checks included)
+                // merges stack states, so the stack's provenance is forgotten — but a
+                // buffer created before the branch and stored in a local or field is read
+                // after it on the fallthrough path this linear walk follows, so locals and
+                // fields keep their provenance across it.
+                stack.Clear();
+            }
+            else if (op == OpCodes.Ldarg || op == OpCodes.Ldarga || op == OpCodes.Ldarg_S || op == OpCodes.Ldarga_S)
+            {
+                stack.Add(null);
+            }
+            else
+            {
+                var (popCount, pushCount) = GetStackEffect(reader, instr);
+                if (popCount < 0)
+                {
+                    return false;
+                }
+
+                PopMany(popCount);
+                for (var i = 0; i < pushCount; i++)
+                {
+                    stack.Add(null);
+                }
+            }
+        }
+
+        var destinationSlot = stack.Count - member.ParameterCount + destinationIndex;
+        return destinationSlot >= 0 && destinationSlot < stack.Count &&
+               string.Equals(stack[destinationSlot], "System.IO.MemoryStream", StringComparison.Ordinal);
+    }
+
+    /// <summary>The declaring type's full name of a constructor token, or null when it does not resolve.</summary>
+    private static string? TypeNameOfCtor(MetadataReader reader, int token)
+    {
+        var handle = MetadataTokens.EntityHandle(token);
+        return handle.Kind switch
+        {
+            HandleKind.MethodDefinition => GetFullTypeName(reader, reader.GetTypeDefinition(reader.GetMethodDefinition((MethodDefinitionHandle)handle).GetDeclaringType())),
+            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)handle).Parent.Kind == HandleKind.TypeReference
+                ? GetFullTypeName(reader, reader.GetTypeReference((TypeReferenceHandle)reader.GetMemberReference((MemberReferenceHandle)handle).Parent))
+                : null,
+            _ => null,
+        };
+    }
+
     private static List<int>? DangerousArgumentIndexes(IReadOnlyList<DataFlowPattern> sinkPatterns, string[]? parameterNames, AssemblyMemberInfo member, bool isConstruction)
     {
         if (sinkPatterns.Any(pattern => pattern.SinkParameters.Count == 0) || parameterNames is null || parameterNames.Length != member.ParameterCount)
@@ -5470,7 +5682,7 @@ public static partial class DataFlowAnalyzer
         ///     claimed statement — both conditional arms anchor on the statement's first
         ///     line, so no span can tell them apart, but the source pass claimed only one.
         /// </summary>
-        private bool IsClaimedFlow(string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine)
+        private bool IsClaimedFlow(string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine, int sinkColumn)
         {
             if (claimed.Count == 0)
             {
@@ -5480,7 +5692,7 @@ public static partial class DataFlowAnalyzer
             for (var index = 0; index < claimed.Count; index++)
             {
                 var span = claimed[index];
-                if (!span.Mapped && !span.Contains(sinkLine))
+                if (!span.Mapped && !span.Contains(sinkLine, sinkColumn))
                 {
                     continue;
                 }
@@ -5535,7 +5747,7 @@ public static partial class DataFlowAnalyzer
             var fingerprint = DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
                 && fingerprints.TryGetValue(fingerprint, out var claimed)
-                && IsClaimedFlow(fingerprint, claimed, sinkNode.LineNumber))
+                && IsClaimedFlow(fingerprint, claimed, sinkNode.LineNumber, sinkNode.ColumnNumber))
             {
                 return;
             }

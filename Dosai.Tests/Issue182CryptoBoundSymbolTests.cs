@@ -108,6 +108,40 @@ public sealed class Issue182CryptoBoundSymbolTests
         Assert.DoesNotContain(result.Operations, operation => (operation.Symbol ?? "").Contains("PickRandomMode", StringComparison.Ordinal));
     }
 
+    // The legacy WIF surface is a crypto framework type too: a SecurityAlgorithms.None
+    // read through a System.IdentityModel type keeps its JWT-none finding instead of
+    // being gated out as a bound non-crypto symbol (the review's allowlist gap).
+    private const string IdentityModelProgram = """
+        using System;
+
+        namespace System.IdentityModel.Tokens
+        {
+            public static class SecurityAlgorithms
+            {
+                public const string None = "none";
+            }
+        }
+
+        namespace Contoso
+        {
+            public static class Program
+            {
+                public static void Main()
+                {
+                    Console.WriteLine(System.IdentityModel.Tokens.SecurityAlgorithms.None);
+                }
+            }
+        }
+        """;
+
+    [Fact]
+    public void Crypto_SecurityAlgorithmsNoneThroughIdentityModel_KeepsItsFinding()
+    {
+        var result = Analyze(IdentityModelProgram);
+
+        Assert.Contains(result.Findings, finding => finding.RuleId == "DOSAI-CRYPTO-JWT-NONE");
+    }
+
     [Fact]
     public void Crypto_GenuineSystemRandomUses_KeepTheirFindings()
     {

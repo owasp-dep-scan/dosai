@@ -355,6 +355,11 @@ public sealed class Issue165ControlSourceTests
             public class NumericUpDown : Control { public decimal Value { get; set; } }
         }
 
+        namespace System.Web.UI.HtmlControls
+        {
+            public class HtmlInputHidden { public string Value { get; set; } = ""; }
+        }
+
         namespace System.Windows.Controls.Primitives
         {
             public class Selector { public object SelectedValue { get; set; } }
@@ -391,6 +396,7 @@ public sealed class Issue165ControlSourceTests
                     Process.Start((string)new System.Windows.Controls.ComboBox().SelectedValue);
                     Process.Start(new System.Windows.Controls.Slider().Value.ToString());
                     Process.Start(new System.Windows.Controls.TextBlock().Text);
+                    Process.Start(new System.Web.UI.HtmlControls.HtmlInputHidden().Value);
                 }
             }
         }
@@ -410,6 +416,7 @@ public sealed class Issue165ControlSourceTests
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
         Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("SelectedValue", StringComparison.Ordinal));
         Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("Slider().Value", StringComparison.Ordinal));
+        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("HtmlInputHidden().Value", StringComparison.Ordinal));
 
         var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text" };
         var unexpected = displayReads

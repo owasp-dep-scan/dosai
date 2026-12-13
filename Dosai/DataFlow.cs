@@ -147,6 +147,14 @@ public sealed class DataFlowMethodSummary
     public List<int> ReturnParameterIndexes { get; set; } = [];
     public List<int> SinkParameterIndexes { get; set; } = [];
     /// <summary>
+    ///     Indexes of parameters this method forwards as the destination of a copy sink
+    ///     (<see cref="DataFlowPattern.SkipInMemoryDestination" />): a call site passing a
+    ///     <c>MemoryStream</c> there writes no file, so the interprocedural slice is
+    ///     suppressed there even though the summary recorded the sink parameter. Internal,
+    ///     like <see cref="OutSourceConfidence" />.
+    /// </summary>
+    internal List<int> MemoryDestinationParameterIndexes { get; } = [];
+    /// <summary>
     ///     Indexes of <c>out</c>/<c>ref</c> parameters written inside the method. By-value
     ///     parameter assignments are excluded: reassigning a by-value parameter is local to the
     ///     callee and never reaches the caller.
@@ -984,12 +992,20 @@ public static partial class DataFlowAnalyzer
     ///     file's line directives map the PDB's lines away from these physical ones, which
     ///     makes the two passes' lines incomparable and the key alone decisive.
     /// </summary>
-    internal readonly record struct SinkStatementSpan(int Start, int End, bool Mapped, (int Start, int End)[]? Exclusions = null)
+    internal readonly record struct SinkStatementSpan(int Start, int End, bool Mapped, (int StartLine, int StartColumn, int EndLine, int EndColumn)[]? Exclusions = null)
     {
-        /// <summary>Whether <paramref name="line" /> sits in the claimed lines and outside every excluded part (a lambda body the claimed statement merely holds).</summary>
-        internal bool Contains(int line) =>
+        /// <summary>
+        ///     Whether (<paramref name="line" />, <paramref name="column" />) sits in the
+        ///     claimed lines and outside every excluded part (a lambda body the claimed
+        ///     statement merely holds). Column-aware, so a one-line lambda beside the
+        ///     claiming call (`Use(Start(x), () => Start(x))`) excludes only the body's own
+        ///     calls, not the statement's first call on the same line.
+        /// </summary>
+        internal bool Contains(int line, int column) =>
             line >= Start && line <= End &&
-            (Exclusions is null || !Exclusions.Any(exclusion => line >= exclusion.Start && line <= exclusion.End));
+            (Exclusions is null || !Exclusions.Any(exclusion =>
+                (line, column).CompareTo((exclusion.StartLine, exclusion.StartColumn)) >= 0 &&
+                (line, column).CompareTo((exclusion.EndLine, exclusion.EndColumn)) <= 0));
     }
 
     /// <summary>Records one claim with its sink's statement span, keyed by the flow's fingerprint.</summary>
@@ -1193,8 +1209,11 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments)
     {
+        // Only implicit conversions unwrap: an explicit `(Stream)ms` cast names Stream as
+        // the destination's static type on purpose, and judges as a copy like any
+        // Stream-typed destination.
         var value = arguments.FirstOrDefault(argument => argument.Parameter?.Name is "destination" or "target").Value;
-        while (value is IConversionOperation conversion)
+        while (value is IConversionOperation { IsImplicit: true } conversion)
         {
             value = conversion.Operand;
         }
@@ -1915,7 +1934,7 @@ public static partial class DataFlowAnalyzer
             // A bare ".Text" substring matched System.Text, StringBuilder and every Roslyn
             // `syntax.Text` in the tree.
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.WebControls\.(TextBox|ListControl|DropDownList|ListBox|CheckBoxList|RadioButtonList)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
-            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.HtmlControls\.(HtmlInputText|HtmlTextArea|HtmlSelect)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.HtmlControls\.(HtmlInputText|HtmlInputHidden|HtmlTextArea|HtmlSelect)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "Windows Forms control value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.Primitives\.(TextBoxBase|Selector|RangeBase)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
@@ -1952,9 +1971,9 @@ public static partial class DataFlowAnalyzer
             // string.CopyTo, Array.CopyTo or the app's own copy, an in-memory move no file
             // receives, and a TryCopyTo( text is indistinguishable from a CopyTo( one (issue
             // #163).
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "CopyTo", Match = DataFlowMatchKind.Exact, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true, SkipInMemoryDestination = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "SaveAs(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File upload save" },
-            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "CopyTo(", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Unresolved stream/file copy", UnboundOnly = true, SkipInMemoryDestination = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Code, Pattern = "Server.MapPath", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Server path mapping" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.HttpClient.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP request" },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.Net.Http.Json.HttpClientJsonExtensions.", Match = DataFlowMatchKind.Contains, Category = "network", Description = "Outbound HTTP JSON request", SinkParameters = ["requestUri"] },
@@ -3302,6 +3321,16 @@ public static partial class DataFlowAnalyzer
                     }
                 }
 
+                if (calleeSummary.MemoryDestinationParameterIndexes.Contains(parameterIndex))
+                {
+                    // The argument this method forwards into the callee's copy destination
+                    // slot is its own destination, whatever the sink argument is.
+                    foreach (var callerIndex in indexes)
+                    {
+                        AddUnique(callerSummary.MemoryDestinationParameterIndexes, callerIndex);
+                    }
+                }
+
                 if (calleeSummary.ReturnParameterIndexes.Contains(parameterIndex))
                 {
                     foreach (var callerIndex in indexes)
@@ -3332,15 +3361,35 @@ public static partial class DataFlowAnalyzer
             IEnumerable<DataFlowPattern> sinkCode = BindsNothing(targetMethod)
                 ? patterns.Sinks
                 : _boundOnlySinks;
-            var sinkPatterns = ExcludeInMemoryCopySinks(
-                MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList(),
-                CopyDestinationType(arguments));
-            if (sinkPatterns.Count == 0)
+            var allSinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
+            var sinkPatterns = ExcludeInMemoryCopySinks(allSinkPatterns, CopyDestinationType(arguments));
+            if (allSinkPatterns.Count == 0)
             {
                 return;
             }
 
             var summary = GetSummary(_currentMethod);
+            if (allSinkPatterns.Any(pattern => pattern.SkipInMemoryDestination))
+            {
+                // The wrapper forwards one of its parameters as the copy destination: a
+                // caller passing a MemoryStream there writes no file, which only the call
+                // site can judge — record the destination indexes beside the sink indexes.
+                foreach (var (value, parameter) in arguments)
+                {
+                    if (parameter?.Name is "destination" or "target")
+                    {
+                        foreach (var destinationIndex in Derive(value).Parameters)
+                        {
+                            AddUnique(summary.MemoryDestinationParameterIndexes, destinationIndex);
+                        }
+                    }
+                }
+            }
+
+            if (sinkPatterns.Count == 0)
+            {
+                return;
+            }
             // A receiver member reaching the sink, as an argument or as the sink's own receiver
             // (`_command.ExecuteReader()`), makes calls on a receiver holding taint there a flow.
             if (IsSinkArgument(sinkPatterns, null))
@@ -5334,6 +5383,17 @@ public static partial class DataFlowAnalyzer
             foreach (var parameterIndex in summary.SinkParameterIndexes.Where(index => index >= 0 && index < argumentList.Count))
             {
                 var argument = argumentList[parameterIndex];
+                if (summary.MemoryDestinationParameterIndexes.Count > 0 &&
+                    summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
+                        destinationIndex >= 0 && destinationIndex < argumentList.Count &&
+                        CopyDestinationType([(argumentList[destinationIndex].Value, argumentList[destinationIndex].Parameter)]) is { } destinationType &&
+                        string.Equals(Normalize(destinationType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), "System.IO.MemoryStream", StringComparison.Ordinal)))
+                {
+                    // The callee copies into the destination this call site supplies: a
+                    // MemoryStream there writes no file, so the summarized sink does not fire.
+                    continue;
+                }
+
                 var category = summary.SinkCategories.FirstOrDefault() ?? "interprocedural";
                 if (argumentTaints[parameterIndex] is not { } taint || SuppressedAtSink(taint, category, operation.Syntax))
                 {
@@ -5697,7 +5757,9 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationText = SyntaxText(operation.Syntax);
-            var matchedSinkPatterns = MatchCode(operationText, SinkCodeFor(operation)).ToList();
+            var matchedSinkPatterns = ExcludeInMemoryCopySinks(
+                MatchCode(operationText, SinkCodeFor(operation)).ToList(),
+                CopyDestinationType(arguments.Select(argument => (argument.Value, argument.Parameter))));
             if (matchedSinkPatterns.Count == 0)
             {
                 return;
@@ -6836,7 +6898,7 @@ public static partial class DataFlowAnalyzer
             {
                 var labelLocation = label.GetLocation();
                 var labelLines = labelLocation.GetLineSpan();
-                return new SinkStatementSpan(labelLines.StartLinePosition.Line + 1, labelLines.EndLinePosition.Line + 1, labelLocation.GetMappedLineSpan().StartLinePosition.Line != labelLines.StartLinePosition.Line);
+                return new SinkStatementSpan(labelLines.StartLinePosition.Line + 1, labelLines.EndLinePosition.Line + 1, labelLocation.GetMappedLineSpan().StartLinePosition.Line != labelLines.StartLinePosition.Line, LambdaExclusions(label, syntax));
             }
 
             var span = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StatementSyntax>().FirstOrDefault()
@@ -6875,15 +6937,16 @@ public static partial class DataFlowAnalyzer
         // is not inside: a block lambda passed to the claiming statement (`Use(Start(x),
         // () => { Start(x); })`) keeps its own flow, which only the assembly pass reports,
         // while the statement's claim covers the call the source pass already reported.
-        private static (int Start, int End)[]? LambdaExclusions(SyntaxNode span, SyntaxNode sink)
+        private static (int StartLine, int StartColumn, int EndLine, int EndColumn)[]? LambdaExclusions(SyntaxNode span, SyntaxNode sink)
         {
-            List<(int Start, int End)>? exclusions = null;
+            List<(int StartLine, int StartColumn, int EndLine, int EndColumn)>? exclusions = null;
             void AddLines(SyntaxNode node)
             {
                 var lines = node.GetLocation().GetLineSpan();
-                (exclusions ??= []).Add((lines.StartLinePosition.Line + 1, lines.EndLinePosition.Line + 1));
+                (exclusions ??= []).Add((lines.StartLinePosition.Line + 1, lines.StartLinePosition.Character + 1, lines.EndLinePosition.Line + 1, lines.EndLinePosition.Character + 1));
             }
 
+            var isVisualBasic = span.SyntaxTree is Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree;
             foreach (var function in span.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax>())
             {
                 if (function.Span.Contains(sink.Span))
@@ -6898,8 +6961,12 @@ public static partial class DataFlowAnalyzer
             }
 
             // Visual Basic lambdas (`MultiLineLambdaExpressionSyntax` and its single-line
-            // form) spell the same exclusion through their body statements.
-            foreach (var function in span.DescendantNodes().Where(node => node.GetType().Name.EndsWith("LambdaExpressionSyntax", StringComparison.Ordinal)))
+            // form) spell the same exclusion through their body statements. Gated on the
+            // tree's language: the walk enumerates every descendant, and a C# span holds
+            // no Visual Basic lambda.
+            foreach (var function in isVisualBasic
+                         ? span.DescendantNodes().Where(node => node.GetType().Name.EndsWith("LambdaExpressionSyntax", StringComparison.Ordinal))
+                         : [])
             {
                 if (function.Span.Contains(sink.Span))
                 {

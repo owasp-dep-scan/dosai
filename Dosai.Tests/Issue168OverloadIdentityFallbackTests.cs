@@ -237,6 +237,7 @@ public static class Util
             public static void Main()
             {
                 Lib.Util.Mix("a", new System.Collections.Generic.List<int>());
+                Lib.Util.Mix("a", new System.Collections.Generic.List<int[]>());
                 Lib.Util.Mix("a", 1);
                 new Lib.Box<string>().Put("a");
             }
@@ -250,6 +251,7 @@ public static class Util
         {
             public static void Mix(string value) { }
             public static void Mix(string value, System.Collections.Generic.List<int> values) { }
+            public static void Mix(string value, System.Collections.Generic.List<int[]> values) { }
             public static void Mix(string value, int? count) { }
             public static void Marker() { }
         }
@@ -273,11 +275,13 @@ public static class Util
             .Select(edge => edge.TargetId)
             .ToList();
         Assert.Contains("Lib.Util.Mix(string,System.Collections.Generic.List<int>):void", ilTargets);
+        Assert.Contains("Lib.Util.Mix(string,System.Collections.Generic.List<int[]>):void", ilTargets);
         Assert.Contains("Lib.Util.Mix(string,int?):void", ilTargets);
         Assert.Contains("Lib.Box<T>.Put(T):void", ilTargets);
         Assert.DoesNotContain(ilTargets, target => target.Contains("List`1<int>)", StringComparison.Ordinal) || target.Contains("Box`1<string>.Put", StringComparison.Ordinal));
 
         Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,System.Collections.Generic.List<int>):void" && mapping.IsMapped);
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,System.Collections.Generic.List<int[]>):void" && mapping.IsMapped);
         Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,int?):void" && mapping.IsMapped);
         Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Util.Mix(string):void");
         Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Box.Put(string):void");

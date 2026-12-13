@@ -113,14 +113,26 @@ internal static partial class GraphIdNormalizer
     ///     Generic-parameter references reduce to <c>T</c> (<c>!!0</c>, <c>!0</c>), nullable
     ///     annotations are dropped (<c>int?</c>, <c>System.Nullable`1&lt;int&gt;</c> and
     ///     <c>System.Nullable`1[System.Int32]</c> are one parameter: the two cannot overload each
-    ///     other), generic arguments are stripped (<c>List`1&lt;int&gt;</c>,
-    ///     <c>List`1[System.Int32]</c> and <c>List&lt;int&gt;</c> are one), and array ranks stay.
+    ///     other), generic arguments strip (<c>List`1&lt;int&gt;</c>,
+    ///     <c>List`1[System.Int32]</c> and <c>List&lt;int&gt;</c> are one; the arguments-keeping
+    ///     twin key separates <c>List&lt;int&gt;</c> from <c>List&lt;int[]&gt;</c> when this key
+    ///     is shared), and array ranks stay.
     ///     The declaring type's arity and the member's own arity are dropped: spellings disagree
     ///     on both (the IL spells the member's only through the instantiation, the source spells
     ///     neither), so two overloads that still share the key cannot be told apart here and the
     ///     caller must refuse the fallback for such keys rather than resolve them by first win.
     /// </summary>
-    public static string MethodIdentityKey(string id)
+    public static string MethodIdentityKey(string id) => MethodIdentityKey(id, keepGenericArguments: false);
+
+    /// <summary>
+    ///     The identity key with concrete generic arguments kept (<c>List&lt;int[]&gt;</c> apart
+    ///     from <c>List&lt;int&gt;</c>): the fallback's second chance when the stripping key is
+    ///     shared by overloads the arguments distinguish. An instantiated call whose arguments
+    ///     hold type-parameter references still strips, so it cannot meet a definition here.
+    /// </summary>
+    internal static string MethodIdentityKeyKeepingArguments(string id) => MethodIdentityKey(id, keepGenericArguments: true);
+
+    private static string MethodIdentityKey(string id, bool keepGenericArguments)
     {
         var cleaned = id.Replace("global::", string.Empty, StringComparison.Ordinal)
             .Replace("Global.", string.Empty, StringComparison.Ordinal)
@@ -136,7 +148,7 @@ internal static partial class GraphIdNormalizer
         {
             var close = cleaned.LastIndexOf(')', StringComparison.Ordinal);
             var parameters = close > parameterStart ? cleaned.AsSpan(parameterStart + 1, close - parameterStart - 1) : default;
-            AppendParameterList(key, parameters, typeArgument);
+            AppendParameterList(key, parameters, typeArgument, keepGenericArguments);
         }
 
         key.Append(')');
@@ -325,7 +337,7 @@ internal static partial class GraphIdNormalizer
     }
 
     /// <summary>Comma-separated parameter types, each normalized; separators keep one comma per boundary.</summary>
-    private static void AppendParameterList(StringBuilder key, ReadOnlySpan<char> parameters, string typeArgument)
+    private static void AppendParameterList(StringBuilder key, ReadOnlySpan<char> parameters, string typeArgument, bool keepGenericArguments = false)
     {
         var depth = 0;
         var parameterStart = 0;
@@ -342,7 +354,7 @@ internal static partial class GraphIdNormalizer
             }
             else if (c == ',' && depth == 0)
             {
-                AppendParameterType(key, parameters[parameterStart..index], typeArgument);
+                AppendParameterType(key, parameters[parameterStart..index], typeArgument, keepGenericArguments);
                 key.Append(',');
                 parameterStart = index + 1;
             }
@@ -350,7 +362,7 @@ internal static partial class GraphIdNormalizer
 
         if (parameterStart < parameters.Length)
         {
-            AppendParameterType(key, parameters[parameterStart..], typeArgument);
+            AppendParameterType(key, parameters[parameterStart..], typeArgument, keepGenericArguments);
         }
     }
 
@@ -359,12 +371,12 @@ internal static partial class GraphIdNormalizer
     ///     declaring type's type argument (<paramref name="typeArgument" />) reduces to the same
     ///     generic name, nullable wrappers unwrap, generic arguments strip, array ranks stay.
     /// </summary>
-    private static void AppendParameterType(StringBuilder key, ReadOnlySpan<char> type, string typeArgument)
+    private static void AppendParameterType(StringBuilder key, ReadOnlySpan<char> type, string typeArgument, bool keepGenericArguments = false)
     {
         if (!string.IsNullOrEmpty(typeArgument))
         {
             var scratch = new StringBuilder(type.Length + 8);
-            AppendParameterType(scratch, type, string.Empty);
+            AppendParameterType(scratch, type, string.Empty, keepGenericArguments);
             var normalized = PredefinedTypeNameRegex().Replace(scratch.ToString(), PredefinedTypeNameKeyword);
             if (normalized == typeArgument)
             {
@@ -376,10 +388,10 @@ internal static partial class GraphIdNormalizer
             return;
         }
 
-        AppendParameterTypeInner(key, type);
+        AppendParameterTypeInner(key, type, keepGenericArguments);
     }
 
-    private static void AppendParameterTypeInner(StringBuilder key, ReadOnlySpan<char> type)
+    private static void AppendParameterTypeInner(StringBuilder key, ReadOnlySpan<char> type, bool keepGenericArguments = false)
     {
         var index = 0;
         while (index < type.Length)
@@ -390,14 +402,14 @@ internal static partial class GraphIdNormalizer
                 key.Append(type[..index]);
                 while (index < type.Length && (type[index] == '!' || char.IsDigit(type[index]))) index++;
                 key.Append('T');
-                AppendRemainder(key, type, index);
+                AppendRemainder(key, type, index, keepGenericArguments);
                 return;
             }
 
             if (c == '?' || c == ' ')
             {
                 key.Append(type[..index]);
-                AppendRemainder(key, type, index + 1);
+                AppendRemainder(key, type, index + 1, keepGenericArguments);
                 return;
             }
 
@@ -406,7 +418,7 @@ internal static partial class GraphIdNormalizer
                 key.Append(type[..index]);
                 index++;
                 _ = ReadArityDigits(type, ref index);
-                AppendRemainder(key, type, index);
+                AppendRemainder(key, type, index, keepGenericArguments);
                 return;
             }
 
@@ -414,6 +426,34 @@ internal static partial class GraphIdNormalizer
             {
                 key.Append(type[..index]);
                 var arguments = TopLevelArguments(type, index);
+                if (keepGenericArguments && c == '<' && KeepsGenericArguments(type, index))
+                {
+                    // Concrete generic arguments distinguish overloads the strip-everything
+                    // spelling merged (`List<int>` against `List<int[]>` are two Mix
+                    // overloads, and the fallback rightly refused both). Arguments holding
+                    // a type-parameter reference strip instead, as before: an instantiated
+                    // call's substitution must still meet its definition.
+                    key.Append('<');
+                    var rest = type.Slice(index + 1);
+                    var remaining = arguments;
+                    while (remaining > 0)
+                    {
+                        var length = FirstTopLevelArgumentLength(rest);
+                        AppendParameterTypeInner(key, rest[..length], keepGenericArguments);
+                        remaining--;
+                        rest = rest[length..];
+                        if (remaining > 0 && rest.Length > 0 && rest[0] == ',')
+                        {
+                            key.Append(',');
+                            rest = rest[1..];
+                        }
+                    }
+
+                    key.Append('>');
+                    AppendRemainder(key, type, SkipGroup(type, index), keepGenericArguments);
+                    return;
+                }
+
                 if (arguments == 1 && EndsAtNullableWrapper(key))
                 {
                     // Nullable annotations never distinguish overloads (`int` and `int?` cannot
@@ -431,8 +471,8 @@ internal static partial class GraphIdNormalizer
                         inner = content[..FirstTopLevelArgumentLength(content)];
                     }
 
-                    AppendParameterTypeInner(key, inner);
-                    AppendRemainder(key, type, SkipGroup(type, index));
+                    AppendParameterTypeInner(key, inner, keepGenericArguments);
+                    AppendRemainder(key, type, SkipGroup(type, index), keepGenericArguments);
                     return;
                 }
 
@@ -445,7 +485,7 @@ internal static partial class GraphIdNormalizer
                     key.Append(']');
                 }
 
-                AppendRemainder(key, type, SkipGroup(type, index));
+                AppendRemainder(key, type, SkipGroup(type, index), keepGenericArguments);
                 return;
             }
 
@@ -455,12 +495,27 @@ internal static partial class GraphIdNormalizer
         key.Append(type);
     }
 
+    /// <summary>Whether the <c>&lt;…&gt;</c> group at <paramref name="index" /> holds concrete arguments worth keeping: no type-parameter reference (<c>!!0</c>, <c>!0</c>) anywhere inside it.</summary>
+    private static bool KeepsGenericArguments(ReadOnlySpan<char> type, int index)
+    {
+        var end = SkipGroup(type, index);
+        for (var i = index + 1; i < end; i++)
+        {
+            if (type[i] == '!' && i + 1 < end && char.IsDigit(type[i + 1]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Appends <paramref name="type" /> from <paramref name="index" /> on; the tail recurses through the same rules.</summary>
-    private static void AppendRemainder(StringBuilder key, ReadOnlySpan<char> type, int index)
+    private static void AppendRemainder(StringBuilder key, ReadOnlySpan<char> type, int index, bool keepGenericArguments = false)
     {
         if (index < type.Length)
         {
-            AppendParameterTypeInner(key, type[index..]);
+            AppendParameterTypeInner(key, type[index..], keepGenericArguments);
         }
     }
 

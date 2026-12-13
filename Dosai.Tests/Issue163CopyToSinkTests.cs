@@ -320,6 +320,100 @@ public sealed class Issue163CopyToSinkTests
         Assert.Equal("ToDisk", nodes[slice.SourceId].MethodName);
     }
 
+    // The built-tree half: the source pass suppresses the memory copy and writes no claim
+    // fingerprint for it, so the assembly pass must suppress it by destination provenance
+    // or it re-adds the flow from IL. The disk copy beside it keeps both passes' one slice.
+    private const string BuiltUploadProgram = """
+        using System;
+        using System.Diagnostics;
+        using System.IO;
+        using System.Threading.Tasks;
+
+        namespace UploadApp;
+
+        public static class Program
+        {
+            public static async Task Main(string[] args)
+            {
+                await using var disk = File.Create("upload.bin");
+                await File.OpenRead(args[0]).CopyToAsync(disk);
+                using var buffer = new MemoryStream();
+                await File.OpenRead(args[0]).CopyToAsync(buffer);
+                _ = buffer.Length;
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_BuiltTree_UploadCopyToMemoryStream_IsNotAFileSinkInEitherPass()
+    {
+        using var fixture = new TempTree("issue163");
+        var bin = Path.Combine(fixture.Root, "bin", "Release", "net11.0");
+        Directory.CreateDirectory(bin);
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), BuiltUploadProgram);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
+        EmitFixture.EmitApplication(Path.Combine(bin, "App.dll"), "App",
+            (Path.Combine(fixture.Root, "obj", "Release", "net11.0", "App.GlobalUsings.g.cs"), "global using System;\nglobal using System.IO;\n"),
+            (Path.Combine(fixture.Root, "Program.cs"), BuiltUploadProgram));
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+
+        var copySlices = result.Slices
+            .Where(slice => slice.SinkCategory == "file" && nodes[slice.SinkId].Name == "CopyToAsync")
+            .ToList();
+        Assert.Single(copySlices);
+    }
+
+    // The interprocedural shape: the wrapper forwards its destination parameter, so the
+    // summary records the sink parameter without the destination type — the call site that
+    // passes a MemoryStream must not fire, the one passing a file stream must.
+    private const string WrapperUploadController = """
+        using System.IO;
+        using System.Threading.Tasks;
+        using Microsoft.AspNetCore.Mvc;
+
+        namespace UploadApp;
+
+        [ApiController]
+        [Route("upload")]
+        public class UploadController : ControllerBase
+        {
+            private static async Task Save(IFormFile file, Stream destination) => await file.CopyToAsync(destination);
+
+            [HttpPost("memory")]
+            public async Task<IActionResult> ToMemory(IFormFile file)
+            {
+                using var buffer = new MemoryStream();
+                await Save(file, buffer);
+                return Ok(buffer.Length);
+            }
+
+            [HttpPost("disk")]
+            public async Task<IActionResult> ToDisk(IFormFile file)
+            {
+                await using var stream = System.IO.File.Create("upload.bin");
+                await Save(file, stream);
+                return Ok();
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_WrapperCopyToMemoryStreamDestination_IsNotAFileSink()
+    {
+        using var fixture = new TempTree("issue163");
+        File.WriteAllText(Path.Combine(fixture.Root, "Upload.csproj"), UploadProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "UploadController.cs"), WrapperUploadController);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+
+        var fileSlices = result.Slices.Where(slice => slice.SinkCategory == "file" && nodes[slice.SinkId].MethodName == "Save").ToList();
+        var slice = Assert.Single(fileSlices);
+        Assert.Equal("http", slice.SourceCategory);
+    }
+
     private static bool IsInMemoryCopy(DataFlowNode node) =>
         InMemoryCopySymbols.Any(prefix => (node.Symbol ?? node.Name).StartsWith(prefix, StringComparison.Ordinal));
 }

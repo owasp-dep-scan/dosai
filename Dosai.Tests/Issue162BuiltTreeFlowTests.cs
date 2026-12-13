@@ -544,6 +544,43 @@ public sealed class Issue162BuiltTreeFlowTests
                 .ToList());
     }
 
+    // The one-line form of the lambda shape: the lambda body and the claiming call share
+    // the statement's line, so a line-range exclusion would unclaim the direct call too.
+    // The exclusion is column-aware: the direct call keeps its claim, the body's call
+    // keeps its flow, each once.
+    private const string OneLineLambdaSource = """
+        using System;
+        using System.Diagnostics;
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                string command = Console.ReadLine();
+                Use(Process.Start(command), () => Process.Start(command));
+            }
+            private static void Use(Process process, Action later) { later(); }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_EmittedBuild_OneLineLambdaBesideTheClaimingCall_KeepsBothFlows()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), OneLineLambdaSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), OneLineLambdaSource);
+
+        var flows = AnalyzeFlows(fixture.Root);
+        Assert.Equal(
+            ["8 AssemblyIlDirect", "8 SourceRoslynDirect"],
+            flows
+                .Where(flow => flow.Slice.SinkCategory == "command")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
+    }
+
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
     // separate document, as `dotnet build` produces them, so the program tree's lines stay the
     // fixture's lines.
