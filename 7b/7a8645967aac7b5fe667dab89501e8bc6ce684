@@ -1,0 +1,22 @@
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 2028,2085,2087
+Dosai/DataFlow.cs
+  h_6a4cc5cdf68def 2378,2446,2448
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 764,905,911,922-930,3569
+Dosai/PackageUrlResolver.cs
+  h_6a4cc5cdf68def 1661-1744
+Dosai/SourceFamilies.cs
+  h_6a4cc5cdf68def 157-171,569-572
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b7a8645967aac7b5fe667dab89501e8bc6ce684",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
