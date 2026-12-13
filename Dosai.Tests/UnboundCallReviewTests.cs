@@ -109,6 +109,47 @@ public static class Program
         Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Semantic binding failed for 2", StringComparison.Ordinal));
     }
 
+    // Issue #174: `?.ToList()` on a failed Select kept a SourceUnresolved row of its own
+    // when another `?.` followed in the chain, because the receiver of a `?.` call was read
+    // from the nearest conditional access above it — the inner one, whose expression is the
+    // ToList call itself. The chain walk now takes each call's receiver through its own
+    // conditional access, so every shape — a second `?.`, a `?[`, a call between them —
+    // gives no row past the failed Select. On the builds that carry the #177 chain rewrite
+    // this already held; the test pins it against a receiver read that regresses.
+    [Fact]
+    public void Methods_ConditionalChainPastAFailedSelect_GivesNoUnresolvedRows()
+    {
+        using var fixture = new TempDir();
+        const string probes = """
+using System.Collections.Generic;
+using System.Linq;
+
+public static class Probes
+{
+    public static int? OneConditional() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList().Count;
+
+    public static int? TwoConditionals() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList()?.Count;
+
+    public static int? SkipChain() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.Skip(0)?.ToList()?.Count;
+
+    public static int? IndexChain() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList()?[0]?.Length;
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Probes.cs", probes);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The fixture really reproduces the failure: each Select is a candidate row, and the
+        // calls past it are OnFailedInnerCall sites with no row of their own.
+        Assert.Equal(4, slice.MethodCalls!.Count(call => call.FileName == "Probes.cs" && IsCandidate(call) && call.CalledMethod!.Contains("Select", StringComparison.Ordinal)));
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Probes.cs" && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Probes.cs" &&
+            (call.CalledMethod!.Contains("Enumerable.ToList", StringComparison.Ordinal) || call.CalledMethod!.Contains("Enumerable.Skip", StringComparison.Ordinal)));
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Semantic binding failed for", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Classify_LongChainPastAFailedCall_WalksEachCallOnce()
     {
