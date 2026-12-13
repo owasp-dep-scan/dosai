@@ -1,0 +1,46 @@
+Dosai.Tests/Issue162BuiltTreeFlowTests.cs
+  h_6a4cc5cdf68def 547-583
+Dosai.Tests/Issue163CopyToSinkTests.cs
+  h_6a4cc5cdf68def 323-416
+Dosai.Tests/Issue165ControlSourceTests.cs
+  h_6a4cc5cdf68def 358-362,399,419
+Dosai.Tests/Issue168OverloadIdentityFallbackTests.cs
+  h_6a4cc5cdf68def 240,254,278,284
+Dosai.Tests/Issue181CrossFamilyHintPathTests.cs
+  h_6a4cc5cdf68def 120,122
+Dosai.Tests/Issue182CryptoBoundSymbolTests.cs
+  h_6a4cc5cdf68def 111-144
+Dosai/AssemblyCallGraphAnalyzer.cs
+  h_6a4cc5cdf68def 933-940,1047,1053,1287
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 1635,1638-1655,1658-1666,1671
+Dosai/DataFlow.cs
+  h_6a4cc5cdf68def 150-157,995,997-1004,1006-1008,1212-1214,1216,1937,1974,1976,3324-3333,3364-3366,3372-3392,5386-5396,5760-5762,6901,6940,6942,6946,6949,6964-6969
+Dosai/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 411,565,576,587-622,632-633,635-636,640,644,646,649,2583-2587,3461-3629,5685,5695,5750
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 905,1763-1768,1781-1782,1805-1812,5375,5377-5379,5381,5384-5385,5387-5408,5411,5413-5416,5418-5423,5425-5441,5444,5449-5462,5464-5504,5507,5512-5523,5525-5540,5543-5545,5548,5550,5552,5555,5557-5558,5561
+Dosai/Frameworks/FrameworkContext.cs
+  h_6a4cc5cdf68def 368,370
+Dosai/McpServer.cs
+  h_6a4cc5cdf68def 160
+Dosai/PackageUrlResolver.cs
+  h_6a4cc5cdf68def 812-821,824-825,887-889,895-896,1685-1690,1697-1713,1750-1752,1774
+Dosai/Reachability.cs
+  h_6a4cc5cdf68def 116-119,125-135,151,340,357,365,374,379,391,394,405,412,421,429-456,474-475,488,498-512,514,518
+Dosai/SourceFamilies.cs
+  h_6a4cc5cdf68def 158-165,167,169,172-174,568-595,602
+docs/pattern-packs.md
+  h_6a4cc5cdf68def 55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "38588915541b221b4eb5da437fc76e199af6ec29",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
