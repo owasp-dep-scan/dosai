@@ -1,0 +1,74 @@
+Dosai.Tests/BuildReference/Baselines/alias-through-library.json
+  h_6a4cc5cdf68def 1-11
+Dosai.Tests/BuildReference/Baselines/generic-parameter-overloads.json
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/Baselines/probe-net48.json
+  h_6a4cc5cdf68def 1-11
+Dosai.Tests/BuildReference/Baselines/probe-netstandard2.0.json
+  h_6a4cc5cdf68def 1-11
+Dosai.Tests/BuildReference/BuildCall.cs
+  h_6a4cc5cdf68def 1-12
+Dosai.Tests/BuildReference/BuildCalls.cs
+  h_6a4cc5cdf68def 1-276
+Dosai.Tests/BuildReference/BuildReferenceBaseline.cs
+  h_6a4cc5cdf68def 1-36
+Dosai.Tests/BuildReference/BuildReferenceTests.cs
+  h_6a4cc5cdf68def 1-131
+Dosai.Tests/BuildReference/CallRowComparison.cs
+  h_6a4cc5cdf68def 1-233
+Dosai.Tests/BuildReference/CallRowComparisonResult.cs
+  h_6a4cc5cdf68def 1-12
+Dosai.Tests/BuildReference/CallSite.cs
+  h_6a4cc5cdf68def 1-20
+Dosai.Tests/BuildReference/Cases/alias-through-library/App/App.csproj
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/Cases/alias-through-library/App/Program.cs
+  h_6a4cc5cdf68def 1-18
+Dosai.Tests/BuildReference/Cases/alias-through-library/Core/Core.csproj
+  h_6a4cc5cdf68def 1-5
+Dosai.Tests/BuildReference/Cases/alias-through-library/Core/Widget.cs
+  h_6a4cc5cdf68def 1-7
+Dosai.Tests/BuildReference/Cases/alias-through-library/Lib/Factory.cs
+  h_6a4cc5cdf68def 1-9
+Dosai.Tests/BuildReference/Cases/alias-through-library/Lib/Lib.csproj
+  h_6a4cc5cdf68def 1-8
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/App/App.csproj
+  h_6a4cc5cdf68def 1-9
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/App/Program.cs
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/Lib/Lib.csproj
+  h_6a4cc5cdf68def 1-5
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/Lib/Util.cs
+  h_6a4cc5cdf68def 1-11
+Dosai.Tests/BuildReference/Cases/probe-net48/Probe/Probe.cs
+  h_6a4cc5cdf68def 1-21
+Dosai.Tests/BuildReference/Cases/probe-net48/Probe/Probe.csproj
+  h_6a4cc5cdf68def 1-8
+Dosai.Tests/BuildReference/Cases/probe-netstandard2.0/Probe/Probe.cs
+  h_6a4cc5cdf68def 1-21
+Dosai.Tests/BuildReference/Cases/probe-netstandard2.0/Probe/Probe.csproj
+  h_6a4cc5cdf68def 1-5
+Dosai.Tests/BuildReference/IlCall.cs
+  h_6a4cc5cdf68def 1-27
+Dosai.Tests/BuildReference/IlCalls.cs
+  h_6a4cc5cdf68def 1-213
+Dosai.Tests/BuildReference/MsBuildProject.cs
+  h_6a4cc5cdf68def 1-186
+Dosai.Tests/BuildReference/MsBuildReference.cs
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/README.md
+  h_6a4cc5cdf68def 1-21
+Dosai.Tests/Dosai.Tests.csproj
+  h_6a4cc5cdf68def 41-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6d11f0fe262709801ea2706e85c8730683c8de19",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
