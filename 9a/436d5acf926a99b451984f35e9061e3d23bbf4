@@ -1,0 +1,20 @@
+Dosai.Tests/Issue181CrossFamilyHintPathTests.cs
+  h_6a4cc5cdf68def 1-186
+Dosai.Tests/Issue182CryptoBoundSymbolTests.cs
+  h_6a4cc5cdf68def 1-125
+Dosai.Tests/Issue183ReachableSeedTests.cs
+  h_6a4cc5cdf68def 1-146
+Dosai.Tests/UnboundCallReviewTests.cs
+  h_6a4cc5cdf68def 112-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9a436d5acf926a99b451984f35e9061e3d23bbf4",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
