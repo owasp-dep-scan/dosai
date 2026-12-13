@@ -1,0 +1,26 @@
+Dosai.Tests/EmitFixture.cs
+  h_6a4cc5cdf68def 44,56-61
+Dosai.Tests/Issue160PackageFolderScopeTests.cs
+  h_6a4cc5cdf68def 397-414
+Dosai.Tests/Issue168OverloadIdentityFallbackTests.cs
+  h_6a4cc5cdf68def 160-161,163,178-179,181,197-198,200,216-217,219,265-266,268
+Dosai/DependencyAssemblies.cs
+  h_6a4cc5cdf68def 176-178,220-223
+docs/compiler-engineering.md
+  h_6a4cc5cdf68def 466-470,516
+docs/pattern-packs.md
+  h_6a4cc5cdf68def 54-58,84
+docs/security-analysis.md
+  h_6a4cc5cdf68def 169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "719fe0f3228c28c8c5e7f5526729662568b5162f",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
