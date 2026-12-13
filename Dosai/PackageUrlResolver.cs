@@ -799,9 +799,19 @@ public sealed partial class PackageUrlResolver
     ///     though no restore table names them. null when the path is under no package folder.
     /// </summary>
     public string? ResolvePackageFolderAssembly(string? assemblyPath) =>
-        string.IsNullOrWhiteSpace(assemblyPath)
+        string.IsNullOrWhiteSpace(assemblyPath) || !IsAssemblyPath(assemblyPath)
             ? null
             : _packageFolderPurlsByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path) is { } folder ? BuildNuGetPurl(folder.Name, folder.Version) : null, this);
+
+    /// <summary>
+    ///     Whether <paramref name="path" /> names an assembly file. The folder rule answers for
+    ///     assemblies only: a source file that happens to sit under a <c>packages/&lt;name&gt;/&lt;version&gt;/</c>
+    ///     shaped path (an application checked out under such a folder) is the application's
+    ///     code, and its <c>using</c> rows must not take the folder's purl.
+    /// </summary>
+    private static bool IsAssemblyPath(string path) =>
+        path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     ///     The package repository folder the file at <paramref name="assemblyPath" /> sits under, the
@@ -860,10 +870,16 @@ public sealed partial class PackageUrlResolver
         }
 
         var segments = full.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        // The folder must reach the scan root from inside it, or end at the root itself (the
+        // root is the package folder, or sits inside it at its id or version segment): an
+        // application that lives below a packages-shaped path above the root
+        // (`packages/team/1.0/app`) is not that folder's package, however its path reads.
+        var rootSegments = _root.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).Length;
         for (var index = 0; index < segments.Length - 1; index++)
         {
             if (segments[index].Equals("packages", StringComparison.OrdinalIgnoreCase) &&
-                PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical)
+                PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical &&
+                index + 1 + physical.Folders >= rootSegments)
             {
                 return (PrefixThroughSegments(full, index + 1 + physical.Folders), physical.Name, physical.Version);
             }
