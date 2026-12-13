@@ -1,0 +1,14 @@
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 2682-2689,2692,5157-5189,5320-5484
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5ee162fdf72221e80d9cfe8b84e2c5570cd9986c",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
