@@ -580,6 +580,8 @@ Link: https://github.com/OWNER/REPO/issues/123#issuecomment-456
 - Put the trailers in every commit that uses the work, and repeat them under `## Credits` in the pull request description. A merge commit keeps only the pull request title, so the description alone does not reach the history.
 - Do not use these trailers for bots, AI tools or yourself.
 
+When a change takes, ports or supersedes work from someone else's pull request, bring their commits in rather than copying their files into a commit of your own. Fetch them with `git fetch https://github.com/owasp-dep-scan/dosai.git pull/<number>/head`. Then take them with `git merge FETCH_HEAD`, or with `git cherry-pick <oldest-sha>^..<newest-sha>` when the pull request holds no merge commit. Both keep each commit's author and author date. Put your own changes on top as separate commits. When you use only part of a commit, credit its author with `Helped-by:` instead.
+
 ## Documentation locations
 
 The `docs` directory doubles as a Docsify site (see `docs/index.html`, `docs/_sidebar.md`, and `docs/_coverpage.md`), published to GitHub Pages by `.github/workflows/docs-pages.yml`.
