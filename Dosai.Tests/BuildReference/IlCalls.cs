@@ -50,7 +50,7 @@ internal static class IlCalls
                 var (type, name, parameters) = names.Method(MetadataTokens.EntityHandle(token));
                 calls.Add(new IlCall
                 {
-                    Path = Path.GetRelativePath(scanRoot, document).Replace('\\', '/'),
+                    Path = RelativeTo(scanRoot, document),
                     StartLine = point.StartLine,
                     StartColumn = point.StartColumn,
                     EndLine = point.EndLine,
@@ -63,6 +63,34 @@ internal static class IlCalls
         }
 
         return calls;
+    }
+
+    // The PDB document path and the scan root spell the same directory differently where a
+    // path component is a symlink (macOS: the temp root is /var/..., the compiler records
+    // /private/var/...), and GetRelativePath then walks up out of the tree instead of down
+    // into it. Canonicalize both sides component by component first.
+    private static string RelativeTo(string scanRoot, string document)
+    {
+        var relative = Path.GetRelativePath(Canonical(scanRoot), Canonical(document));
+        return relative.Replace('\\', '/');
+    }
+
+    private static string Canonical(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? string.Empty;
+        var current = root;
+        foreach (var segment in full[root.Length..].Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            FileSystemInfo? link = Directory.Exists(current) ? new DirectoryInfo(current) : File.Exists(current) ? new FileInfo(current) : null;
+            if (link?.LinkTarget is not null && link.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                current = target.FullName;
+            }
+        }
+
+        return current;
     }
 
     private static IEnumerable<(int Offset, int Token)> CallTokens(BlobReader reader)

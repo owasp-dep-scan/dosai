@@ -19,6 +19,7 @@ public sealed class BuildReferenceTests
     [InlineData("probe-net48", "Probe/Probe.csproj")]
     [InlineData("probe-netstandard2.0", "Probe/Probe.csproj")]
     [InlineData("call-shapes", "App/App.csproj")]
+    [InlineData("generic-parameter-overloads", "App/App.csproj")]
     public void MethodCalls_KeepEveryBaselineCallTheBuildBindsAndAddNoRowWithoutOne(string caseName, string projectFile)
     {
         using var tree = new CaseTree(
