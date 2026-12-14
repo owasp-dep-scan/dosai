@@ -1,0 +1,46 @@
+.github/workflows/test.yml
+  h_6a4cc5cdf68def 458-459
+AGENTS.md
+  h_6a4cc5cdf68def 690
+Dosai.Tests/DosaiTests.cs
+  h_6a4cc5cdf68def 4672
+Dosai.Tests/Goldens/graph-exports/crypto-cyclonedx.json
+  h_6a4cc5cdf68def 13
+Dosai.Tests/Issue135ReportSchemaTests.cs
+  h_6a4cc5cdf68def 23,43
+Dosai/Dosai.csproj
+  h_6a4cc5cdf68def 21
+Dosai/ReportSchema.cs
+  h_6a4cc5cdf68def 47
+Dosai/Transparency.cs
+  h_6a4cc5cdf68def 8
+README.md
+  h_6a4cc5cdf68def 11,210-211,308
+docs/README.md
+  h_6a4cc5cdf68def 63
+docs/THREAT_MODEL.md
+  h_6a4cc5cdf68def 88
+docs/_sidebar.md
+  h_6a4cc5cdf68def 23
+docs/agent-workflows.md
+  h_6a4cc5cdf68def 195
+docs/commands.md
+  h_6a4cc5cdf68def 750,756,768-769
+docs/migration-5.2.1.md
+  h_6a4cc5cdf68def 1-67
+schema/dosai-dataflows-5.2.1.schema.json
+  h_6a4cc5cdf68def 3
+schema/dosai-methods-5.2.1.schema.json
+  h_6a4cc5cdf68def 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2df8f8b14438e039be3e6f26371325937647c52b",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
