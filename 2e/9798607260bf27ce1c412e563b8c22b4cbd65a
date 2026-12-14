@@ -1,0 +1,26 @@
+Dosai.Tests/BuildReference/Baselines/generic-parameter-overloads.json
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/BuildReferenceTests.cs
+  h_6a4cc5cdf68def 22
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/App/App.csproj
+  h_6a4cc5cdf68def 1-9
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/App/Program.cs
+  h_6a4cc5cdf68def 1-10
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/Lib/Lib.csproj
+  h_6a4cc5cdf68def 1-5
+Dosai.Tests/BuildReference/Cases/generic-parameter-overloads/Lib/Util.cs
+  h_6a4cc5cdf68def 1-11
+Dosai.Tests/BuildReference/IlCalls.cs
+  h_6a4cc5cdf68def 53,68-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2e9798607260bf27ce1c412e563b8c22b4cbd65a",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
