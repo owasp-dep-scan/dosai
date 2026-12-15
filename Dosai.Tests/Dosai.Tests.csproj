@@ -39,6 +39,12 @@
   </ItemGroup>
 
   <ItemGroup>
+  <Compile Remove="BuildReference/Cases/**/*.cs" />
+  <None Include="BuildReference/Cases/**/*.cs;BuildReference/Cases/**/*.csproj" CopyToOutputDirectory="PreserveNewest" />
+  <None Include="BuildReference/Baselines/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
   <None Include="./../Dosai.TestData/FooBar.cs" CopyToOutputDirectory="PreserveNewest" />
   <None Include="./../Dosai.TestData/HelloWorld.cs" CopyToOutputDirectory="PreserveNewest" />
   <None Include="./../Dosai.TestData/FooBar.vb" CopyToOutputDirectory="PreserveNewest" />
