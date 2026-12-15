@@ -157,10 +157,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheTwoParameterOverloadCall_NeverNamesTheDeadOneParameterOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, PickProgram, PickUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, PickProgram, PickUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Pick");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -175,10 +175,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheBoxOfTPutCall_NeverNamesThePutMemberOfTheOtherClass()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, BoxProgram, BoxUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, BoxProgram, BoxUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Put");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -194,10 +194,10 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheNullableOverloadCall_NeverNamesTheDeadStringOnlyOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, MixProgram, MixUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, MixProgram, MixUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Mix");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
@@ -213,13 +213,79 @@ public static class Util
     [Fact]
     public void Methods_TheIlRecordOfTheTaskReturningOverloadCall_NeverNamesTheDeadOneParameterOverload()
     {
-        using var fixture = new TempDir();
-        WriteTree(fixture.Path, LoadProgram, LoadUtil);
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, LoadProgram, LoadUtil);
 
-        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
         var (mainId, calledId, deadId) = OverloadIds(slice, "Load");
 
         AssertTheCallNeverNamesTheDeadOverload(slice, mainId, calledId, deadId);
+    }
+
+    // The review's variants on one tree: Mix overloads whose generic parameters spell
+    // differently in source and assembly, and Box<T>.Put beside Box.Put. Before the
+    // mapping fix none of these had a SourceAssemblyMapping row (the parameter spellings
+    // matched no candidate, and Box<T> found no candidates under its own name), so the
+    // fallback could only refuse them and each IL edge kept a truncated node of its own
+    // beside the source node. Now each called overload has its row and the IL record
+    // names the source id exactly.
+    private const string GenericParameterProgram = """
+        namespace App;
+
+        public static class Program
+        {
+            public static void Main()
+            {
+                Lib.Util.Mix("a", new System.Collections.Generic.List<int>());
+                Lib.Util.Mix("a", new System.Collections.Generic.List<int[]>());
+                Lib.Util.Mix("a", 1);
+                new Lib.Box<string>().Put("a");
+            }
+        }
+        """;
+
+    private const string GenericParameterUtil = """
+        namespace Lib;
+
+        public static class Util
+        {
+            public static void Mix(string value) { }
+            public static void Mix(string value, System.Collections.Generic.List<int> values) { }
+            public static void Mix(string value, System.Collections.Generic.List<int[]> values) { }
+            public static void Mix(string value, int? count) { }
+            public static void Marker() { }
+        }
+
+        public class Box { public void Put(string value) { } }
+
+        public class Box<T> { public void Put(T value) => Util.Marker(); }
+        """;
+
+    [Fact]
+    public void Methods_TheIlRecordOfGenericParameterCalls_NamesTheCalledOverloadsExactly()
+    {
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, GenericParameterProgram, GenericParameterUtil);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+        var mainId = Assert.Single(slice.Methods!, method => method.FileName == "Program.cs" && method.Name == "Main").SourceSignature!;
+
+        var ilTargets = slice.CallGraph!.Edges
+            .Where(edge => edge.SourceId == mainId && edge.EvidenceKind == AnalysisEvidenceKind.AssemblyIlDirect)
+            .Select(edge => edge.TargetId)
+            .ToList();
+        Assert.Contains("Lib.Util.Mix(string,System.Collections.Generic.List<int>):void", ilTargets);
+        Assert.Contains("Lib.Util.Mix(string,System.Collections.Generic.List<int[]>):void", ilTargets);
+        Assert.Contains("Lib.Util.Mix(string,int?):void", ilTargets);
+        Assert.Contains("Lib.Box<T>.Put(T):void", ilTargets);
+        Assert.DoesNotContain(ilTargets, target => target.Contains("List`1<int>)", StringComparison.Ordinal) || target.Contains("Box`1<string>.Put", StringComparison.Ordinal));
+
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,System.Collections.Generic.List<int>):void" && mapping.IsMapped);
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,System.Collections.Generic.List<int[]>):void" && mapping.IsMapped);
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId == "Lib.Util.Mix(string,int?):void" && mapping.IsMapped);
+        Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Util.Mix(string):void");
+        Assert.Contains(slice.DeadCode!, entry => entry.NodeId == "Lib.Box.Put(string):void");
+        Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId == "Lib.Box<T>.Put(T):void");
     }
 
     /// <summary>
@@ -330,17 +396,48 @@ public static class Util
         Assert.True(wrongTargets.Count == 0,
             "Main's call carries a record for the overload nothing calls: " + string.Join("; ", wrongTargets));
 
-        // The IL record of the call keeps the called overload or its own instantiation.
+        // The IL record of the call keeps the called overload or its own instantiation: an
+        // instantiated id is accepted only when its identity key is the called overload's —
+        // any generic marker alone proves nothing, since every generic id carries one. The
+        // check judges the records of this member's calls; other calls Main makes (a
+        // constructor beside the call) are not records of it.
+        var calledMemberName = MemberStem(calledId);
         var ilTargets = edges.Where(edge => edge.SourceId == mainId && edge.EvidenceKind == AnalysisEvidenceKind.AssemblyIlDirect)
             .Select(edge => edge.TargetId)
+            .Where(target => MemberStem(target) == calledMemberName)
             .ToList();
         Assert.True(ilTargets.Count > 0, "the IL call graph holds no record of Main's call");
-        Assert.True(ilTargets.All(target => target == calledId || GraphIdNormalizer.HasGenericInstantiation(target)),
+        Assert.True(ilTargets.All(target => target == calledId ||
+                (GraphIdNormalizer.HasGenericInstantiation(target) &&
+                 GraphIdNormalizer.MethodIdentityKey(target) == GraphIdNormalizer.MethodIdentityKey(calledId))),
             "the IL record of the call names a member that was not called: " + string.Join(", ", ilTargets));
 
         // The genuinely dead overload is dead again.
         Assert.Contains(slice.DeadCode!, entry => entry.NodeId == deadId);
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId == calledId);
+    }
+
+    /// <summary>The member stem of an id: the segment after the last dot before the parameter list, cut at its generic group or arity marker.</summary>
+    private static string MemberStem(string id)
+    {
+        var paren = id.IndexOf('(');
+        var head = paren >= 0 ? id[..paren] : id;
+        var dot = head.LastIndexOf('.');
+        var segment = dot >= 0 ? head[(dot + 1)..] : head;
+        var cut = segment.Length;
+        var angle = segment.IndexOf('<');
+        if (angle >= 0)
+        {
+            cut = Math.Min(cut, angle);
+        }
+
+        var tick = segment.IndexOf('`');
+        if (tick >= 0)
+        {
+            cut = Math.Min(cut, tick);
+        }
+
+        return segment[..cut];
     }
 
     /// <summary>
@@ -383,24 +480,4 @@ public static class Util
         File.WriteAllText(Path.Combine(outDir, "App.deps.json"), """{"libraries":{"App/1.0.0":{"type":"project"},"Lib/1.0.0":{"type":"project"}}}""");
     }
 
-    private sealed class TempDir : IDisposable
-    {
-        public TempDir() => Directory.CreateDirectory(Path);
-
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dosai-issue168-" + Guid.NewGuid().ToString("N"));
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
-    }
 }

@@ -468,6 +468,119 @@ public sealed class Issue162BuiltTreeFlowTests
                 .ToList());
     }
 
+    // The review of the #162 batch found three more shapes where a second call sits inside
+    // the first call's claimed span and lost its flow on a built tree: a `when` guard sink
+    // claimed the whole switch (the default section's call vanished), a block lambda passed
+    // to the claiming statement lost the call in its body, and the two arms of one
+    // conditional anchored on the statement's first line so no span could tell them apart.
+    // Each shape keeps both flows, once each: the guard and the lambda body by narrowing
+    // the claim, the arms by consuming one claim per assembly flow.
+    private const string SecondCallInClaimedStatementSource = """
+        using System;
+        using System.Diagnostics;
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                TwoStatements();
+                CaseGuard(1);
+                LambdaInStatement();
+                TwoArms(true);
+            }
+            public static void TwoStatements()
+            {
+                string command = Console.ReadLine();
+                Process.Start(command);
+                Process.Start(command);
+            }
+            public static void CaseGuard(int kind)
+            {
+                string command = Console.ReadLine();
+                switch (kind)
+                {
+                    case 1 when Process.Start(command) != null:
+                        break;
+                    default:
+                        Process.Start(command);
+                        break;
+                }
+            }
+            public static void LambdaInStatement()
+            {
+                string command = Console.ReadLine();
+                Use(Process.Start(command), () =>
+                {
+                    Process.Start(command);
+                });
+            }
+            public static Process TwoArms(bool quiet)
+            {
+                string command = Console.ReadLine();
+                string arguments = string.Empty;
+                return quiet
+                    ? Process.Start(command)
+                    : Process.Start(command, arguments);
+            }
+            private static void Use(Process process, Action later) { later(); }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_EmittedBuild_SecondCallInsideAClaimedStatement_KeepsItsFlow()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), SecondCallInClaimedStatementSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), SecondCallInClaimedStatementSource);
+
+        var flows = AnalyzeFlows(fixture.Root);
+        Assert.Equal(
+            ["15 SourceRoslynDirect", "16 AssemblyIlDirect", "23 SourceRoslynDirect", "26 AssemblyIlDirect", "33 SourceRoslynDirect", "35 AssemblyIlDirect", "42 AssemblyIlDirect", "43 SourceRoslynDirect"],
+            flows
+                .Where(flow => flow.Slice.SinkCategory == "command")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
+    }
+
+    // The one-line form of the lambda shape: the lambda body and the claiming call share
+    // the statement's line, so a line-range exclusion would unclaim the direct call too.
+    // The exclusion is column-aware: the direct call keeps its claim, the body's call
+    // keeps its flow, each once.
+    private const string OneLineLambdaSource = """
+        using System;
+        using System.Diagnostics;
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                string command = Console.ReadLine();
+                Use(Process.Start(command), () => Process.Start(command));
+            }
+            private static void Use(Process process, Action later) { later(); }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_EmittedBuild_OneLineLambdaBesideTheClaimingCall_KeepsBothFlows()
+    {
+        using var fixture = new TempTree("issue162");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", "Release", "net11.0"));
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), OneLineLambdaSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), OneLineLambdaSource);
+
+        var flows = AnalyzeFlows(fixture.Root);
+        Assert.Equal(
+            ["8 AssemblyIlDirect", "8 SourceRoslynDirect"],
+            flows
+                .Where(flow => flow.Slice.SinkCategory == "command")
+                .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
+                .Order()
+                .ToList());
+    }
+
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
     // separate document, as `dotnet build` produces them, so the program tree's lines stay the
     // fixture's lines.

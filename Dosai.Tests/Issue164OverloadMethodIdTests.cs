@@ -309,4 +309,44 @@ public static class Generics
             "an exploit chain was built from the cli entry point to the sink in the never-called overload: "
             + string.Join("; ", result.ExploitChains.Select(chain => $"{chain.Summary} {string.Join(" <- ", chain.CallPath)}")));
     }
+
+    // The review's assembly-only half: a scan of the build output alone gave the three
+    // Arity overloads one node, because the reflection inventory built its id from Name,
+    // which spells no arity. Source ids carry the marker since the #164 fix; assembly ids
+    // must too, or the same class has one identity per pass.
+    private const string AritySource = """
+        namespace ArityApp;
+
+        public static class C
+        {
+            public static void Arity() { }
+            public static void Arity<T>() { }
+            public static void Arity<T, U>() { }
+            public static void Main2() { Arity(); Arity<string>(); Arity<int, string>(); }
+        }
+
+        public static class Program { public static void Main() { C.Main2(); } }
+        """;
+
+    [Fact]
+    public void Methods_AssemblyOnlyScan_ArityOverloads_GetDistinctNodes()
+    {
+        using var fixture = new TempTree("issue164");
+        var outDir = Path.Combine(fixture.Root, "built");
+        Directory.CreateDirectory(outDir);
+        EmitFixture.EmitApplication(Path.Combine(outDir, "App.dll"), "App",
+            (Path.Combine(outDir, "Program.cs"), AritySource));
+
+        var slice = Depscan.Dosai.GetMethodsSlice(outDir);
+
+        var arityIds = slice.Methods!
+            .Where(method => method.Name == "Arity")
+            .Select(method => method.Identity?.Id)
+            .ToList();
+        Assert.Equal(
+            ["ArityApp.C.Arity():System.Void", "ArityApp.C.Arity`1():System.Void", "ArityApp.C.Arity`2():System.Void"],
+            arityIds.OrderBy(id => id, StringComparer.Ordinal).ToList());
+        var arityNodes = slice.CallGraph!.Nodes.Where(node => node.Name == "Arity").Select(node => node.Id).ToList();
+        Assert.Equal(3, arityNodes.Distinct(StringComparer.Ordinal).Count());
+    }
 }

@@ -799,9 +799,30 @@ public sealed partial class PackageUrlResolver
     ///     though no restore table names them. null when the path is under no package folder.
     /// </summary>
     public string? ResolvePackageFolderAssembly(string? assemblyPath) =>
-        string.IsNullOrWhiteSpace(assemblyPath)
+        string.IsNullOrWhiteSpace(assemblyPath) || !IsAssemblyPath(assemblyPath)
             ? null
             : _packageFolderPurlsByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path) is { } folder ? BuildNuGetPurl(folder.Name, folder.Version) : null, this);
+
+    /// <summary>
+    ///     Whether <paramref name="path" /> names an assembly file. The folder rule answers for
+    ///     assemblies only: a source file that happens to sit under a <c>packages/&lt;name&gt;/&lt;version&gt;/</c>
+    ///     shaped path (an application checked out under such a folder) is the application's
+    ///     code, and its <c>using</c> rows must not take the folder's purl.
+    /// </summary>
+    /// <summary>Whether a path segment names a package's own content folder (<c>lib</c>, <c>tools</c>, …): a scan root inside one asks about that package.</summary>
+    private static bool IsPackageContentSegment(string segment) =>
+        segment.Equals("lib", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("tools", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("ref", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("runtimes", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("contentFiles", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("analyzers", StringComparison.OrdinalIgnoreCase) ||
+        segment.Equals("build", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAssemblyPath(string path) =>
+        path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     ///     The package repository folder the file at <paramref name="assemblyPath" /> sits under, the
@@ -860,10 +881,19 @@ public sealed partial class PackageUrlResolver
         }
 
         var segments = full.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        // The folder must reach the scan root from inside it, or end at the root itself (the
+        // root is the package folder, or sits inside it at its id or version segment): an
+        // application that lives below a packages-shaped path above the root
+        // (`packages/team/1.0/app`) is not that folder's package, however its path reads. A
+        // root inside the package's own content folders (`.../<version>/lib`) still asks
+        // about that package, as it did before the root bound existed.
+        var rootSegments = _root.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).Length;
         for (var index = 0; index < segments.Length - 1; index++)
         {
             if (segments[index].Equals("packages", StringComparison.OrdinalIgnoreCase) &&
-                PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical)
+                PackageFolderIdOf(string.Join('/', segments[(index + 1)..])) is { } physical &&
+                (index + 1 + physical.Folders >= rootSegments ||
+                 (index + 1 + physical.Folders < segments.Length && IsPackageContentSegment(segments[index + 1 + physical.Folders]))))
             {
                 return (PrefixThroughSegments(full, index + 1 + physical.Folders), physical.Name, physical.Version);
             }
@@ -1640,6 +1670,113 @@ public sealed partial class PackageUrlResolver
         }
 
         return count;
+    }
+
+    /// <summary>
+    ///     The file references whose hint-path file is absent from the tree: a legacy project
+    ///     naming a package assembly under an unrestored <c>packages/</c> folder, by simple
+    ///     assembly name and the hint path as written. Only hint paths resolving inside
+    ///     <paramref name="root" /> are judged — the check must not probe outside the scan.
+    ///     Such a project still states the package and version its calls belong to
+    ///     (<see cref="ReadFileReferences" />), but it has no assembly to bind against; a
+    ///     sibling project's restore output of the same simple name is that assembly
+    ///     (issue #181), which is what the partition's cross-family offers lend it.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>> MissingHintPathCache = new(SafeFileRead.PathComparer);
+
+    /// <summary>Forgets every per-root missing-hint-path decision (see <see cref="TargetFrameworkDetection.ResetCaches" />).</summary>
+    internal static void ResetMissingHintPathCache() => MissingHintPathCache.Clear();
+
+    internal static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> MissingHintPathReferences(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return [];
+        }
+
+        string cacheKey;
+        try
+        {
+            cacheKey = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
+
+        return MissingHintPathCache.GetOrAdd(cacheKey, static key => ComputeMissingHintPathReferences(key));
+    }
+
+    private static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> ComputeMissingHintPathReferences(string root)
+    {
+
+        var missing = new List<(string SimpleName, string HintPath, string ProjectDirectory)>();
+        var seen = new HashSet<(string, string)>();
+        string rootFull;
+        try
+        {
+            rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        }
+        catch (ArgumentException)
+        {
+            return missing;
+        }
+
+        // The project files themselves, not the TFM detection over them: an old-style
+        // project's TargetFrameworkVersion is not a TargetFramework, and it is exactly the
+        // old-style projects that name packages by hint path.
+        foreach (var projectFile in new[] { ".csproj", ".vbproj", ".fsproj" }
+                     .SelectMany(extension => SafeFileRead.EnumerateTreeFiles(rootFull, "*" + extension)
+                         .Where(file => !MsBuildImports.IsUnderBuildDirectory(rootFull, file))))
+        {
+                XDocument document;
+                try
+                {
+                    using var stream = SafeFileRead.OpenRead(projectFile);
+                    document = XDocument.Load(stream);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException)
+                {
+                    continue;
+                }
+
+                var projectDirectory = Path.GetDirectoryName(projectFile) ?? root;
+                foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
+                {
+                    var include = reference.Attribute("Include")?.Value.Trim();
+                    var hintPath = (reference.Attribute("HintPath")?.Value ?? reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value)?.Trim();
+                    var includeIsFile = include is not null && IsAssemblyFile(include);
+                    var file = !string.IsNullOrEmpty(hintPath) ? hintPath : includeIsFile ? include : null;
+                    // An unevaluated MSBuild property ($(PackagesDir)) cannot be judged
+                    // missing: the file may well be there once the build evaluates it.
+                    if (string.IsNullOrEmpty(file) || file.Contains('$') || IsFrameworkReferenceAssemblyPath(file))
+                    {
+                        continue;
+                    }
+
+                    var resolved = Path.GetFullPath(Path.Combine(projectDirectory, file.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar)));
+                    if (!resolved.StartsWith(rootFull + Path.DirectorySeparatorChar, SafeFileRead.PathComparison) &&
+                        !string.Equals(resolved, rootFull, SafeFileRead.PathComparison))
+                    {
+                        continue;
+                    }
+
+                    if (File.Exists(resolved))
+                    {
+                        continue;
+                    }
+
+                    var name = !string.IsNullOrEmpty(include) && !includeIsFile
+                        ? include.Split(',', 2)[0].Trim()
+                        : WithoutAssemblyExtension(Path.GetFileName(file.Replace('\\', '/').AsSpan())).ToString();
+                    if (!string.IsNullOrWhiteSpace(name) && seen.Add((name, file)))
+                    {
+                        missing.Add((name, file, projectDirectory));
+                    }
+                }
+        }
+
+        return missing;
     }
 
     /// <summary>A hint path into the .NET Framework reference assemblies (<c>Reference Assemblies/Microsoft/Framework</c>).</summary>

@@ -4198,7 +4198,7 @@ class AdvancedFlow
         var upload = new Upload();
         upload.File.CopyTo(new object());
         using var source = new MemoryStream(Encoding.UTF8.GetBytes(args[0]));
-        using var target = new MemoryStream();
+        using var target = File.Create("out.bin");
         source.CopyTo(target);
     }
 
@@ -4669,7 +4669,7 @@ class Program
         Assert.Contains(methodsSlice.ApiEndpoints ?? [], endpoint => endpoint is { HttpMethod: "GET", Route: "api/[controller]/{id}", Path: "/api/Orders/{id}", FilePath: "Endpoints.cs" } && endpoint.RawUrls.Contains("https://api.example.test/orders/"));
         Assert.Contains(methodsSlice.ApiEndpoints ?? [], endpoint => endpoint is { HttpMethod: "POST", Route: "/upload", Path: "/upload", EndpointKind: "MinimalApi" });
         Assert.NotNull(methodsSlice.Metadata);
-        Assert.Equal("5.2.0", methodsSlice.Metadata.SchemaVersion);
+        Assert.Equal("5.2.1", methodsSlice.Metadata.SchemaVersion);
         Assert.Contains(methodsSlice.EntryPoints ?? [], entryPoint => entryPoint is { Kind: "HttpController", Route: "/api/Orders/{id}" });
     }
 

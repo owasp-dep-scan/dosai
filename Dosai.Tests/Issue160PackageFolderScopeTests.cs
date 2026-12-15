@@ -290,6 +290,48 @@ public sealed class Issue160PackageFolderScopeTests
         Assert.DoesNotContain(slice.AssemblyInformation ?? [], assembly => assembly.Name == "Shop");
     }
 
+    // The review's path shape: an application checked out under a packages-shaped path
+    // (`packages/team/1.0/app`) took the folder's purl on its source rows — `using System;`
+    // read pkg:nuget/team@1.0 and PackageReachability gained the row — because the folder
+    // rule answered for a record whose file is a source file above the scan root's own
+    // segments. The folder rule now answers only for assemblies at or below the root (or
+    // ending at it, as the two tests below pin), so the app keeps its framework purls.
+    [Fact]
+    public void Methods_AppUnderAPackagesShapedPath_KeepsItsOwnPurls()
+    {
+        using var fixture = new TempTree("issue160");
+        var app = Path.Combine(fixture.Root, "packages", "team", "1.0", "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "PathProbe.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net11.0</TargetFramework>
+                <ImplicitUsings>disable</ImplicitUsings>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(app, "Program.cs"), """
+            using System;
+
+            namespace PathProbe;
+
+            public static class Program
+            {
+                public static void Main(string[] args)
+                {
+                    Console.WriteLine(args.Length);
+                }
+            }
+            """);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(app);
+
+        Assert.Contains(slice.Dependencies ?? [], dependency => dependency.Purl == "pkg:nuget/System.Runtime");
+        Assert.DoesNotContain(slice.Dependencies ?? [], dependency => (dependency.Purl ?? "").Contains("team@", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.PackageReachability ?? [], reachability => (reachability.Purl ?? "").Contains("team@", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Methods_TheDotLayoutFolderItselfAsTheScanRoot_AnswersThatPackage()
     {
@@ -350,6 +392,24 @@ public sealed class Issue160PackageFolderScopeTests
         Assert.Contains(slice.CallGraph?.Nodes ?? [], node => node is { IsExternal: false } && node.FileName is "EntityFramework.dll" or "EntityFramework.PowerShell.dll");
         Assert.Contains(slice.MethodCalls ?? [], row => (row.CalledMethod ?? "").Contains("Greet", StringComparison.Ordinal));
         Assert.Contains(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("Assembly scoping used the name heuristic", StringComparison.Ordinal));
+    }
+
+    // The review's stray-project shape: a repository root holding only a project file
+    // beside the packages answered no methods and wrote no diagnostic, because the bare
+    // project file counted as application code and every package scoped out as its
+    // dependency. A project file with no source under the root is not application code:
+    // the packages are what the caller asked about.
+    [Fact]
+    public void Methods_RepositoryRootWithOnlyAProjectFileBesideThePackages_AnswersItsPackages()
+    {
+        using var fixture = new TempTree("issue160");
+        WriteTree(fixture.Root, AppSource);
+        var repository = Path.Combine(fixture.Root, "packages");
+        File.WriteAllText(Path.Combine(repository, "Stray.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(repository);
+
+        Assert.Contains(slice.Methods ?? [], method => method.FileName == "EntityFramework.dll" && method.Name == "Greet");
     }
 
     [Fact]

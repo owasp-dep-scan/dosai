@@ -930,7 +930,14 @@ internal static partial class AssemblyCallGraphAnalyzer
         var type = GetFullTypeName(reader, declaringType);
         var name = reader.GetString(method.Name);
         var signature = ReadSignatureInfo(reader, method.Signature, method.Attributes);
-        var symbol = FormatSymbol(type.FullName, name, signature);
+        // The definition's symbol spells its generic arity, as the inventory id and the
+        // source id do, so overloads differing only by type-parameter count keep apart
+        // here too (the review's half-done assembly arity); the bare name still rides
+        // along for member-name matching.
+        var symbolName = signature.GenericArity > 0
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{name}`{signature.GenericArity}")
+            : name;
+        var symbol = FormatSymbol(type.FullName, symbolName, signature);
         return new AssemblyCallSymbol(symbol, name, type.Name, type.Namespace, Path.GetFileNameWithoutExtension(assemblyPath), signature.ParameterCount, signature.ReturnType);
     }
 
@@ -1037,13 +1044,13 @@ internal static partial class AssemblyCallGraphAnalyzer
             var blob = reader.GetBlobReader(signatureHandle);
             if (blob.Length == 0) return new AssemblyCallSignature([], "void", true, false, 0);
             var header = blob.ReadByte();
-            if ((header & 0x10) != 0 && blob.RemainingBytes > 0) _ = blob.ReadCompressedInteger();
+            var genericArity = (header & 0x10) != 0 && blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var parameterCount = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
             var returnType = blob.RemainingBytes > 0 ? ReadSignatureType(reader, ref blob) : "void";
             var parameterTypes = new List<string>();
             for (var i = 0; i < parameterCount && blob.RemainingBytes > 0; i++) parameterTypes.Add(ReadSignatureType(reader, ref blob));
             var hasThis = attributes.HasValue ? (attributes.Value & System.Reflection.MethodAttributes.Static) == 0 : (header & 0x20) != 0;
-            return new AssemblyCallSignature(parameterTypes, returnType, string.Equals(returnType, "void", StringComparison.OrdinalIgnoreCase), hasThis, parameterCount);
+            return new AssemblyCallSignature(parameterTypes, returnType, string.Equals(returnType, "void", StringComparison.OrdinalIgnoreCase), hasThis, parameterCount, genericArity);
         }
         catch
         {
@@ -1277,7 +1284,7 @@ internal static partial class AssemblyCallGraphAnalyzer
     }
 
     private sealed record AssemblyCallInstruction(int Offset, OpCode OpCode, object? Operand);
-    private sealed record AssemblyCallSignature(List<string> ParameterTypes, string ReturnType, bool ReturnsVoid, bool HasThis, int ParameterCount);
+    private sealed record AssemblyCallSignature(List<string> ParameterTypes, string ReturnType, bool ReturnsVoid, bool HasThis, int ParameterCount, int GenericArity = 0);
     private sealed record AssemblyCallType(string FullName, string Name, string Namespace, string AssemblyName);
     private sealed record AssemblyCallSymbol(string Symbol, string Name, string ClassName, string Namespace, string AssemblyName, int ParameterCount, string ReturnType);
     private sealed record AssemblyCallMember(string Symbol, string Name, string ClassName, string Namespace, string AssemblyName, string FilePath, int ParameterCount, int MetadataToken, bool IsInternal, string ReturnType, int LineNumber, int ColumnNumber, bool ReturnsVoid = false, bool HasThis = false);

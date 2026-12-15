@@ -365,9 +365,9 @@ public sealed class FrameworkContext
 
             // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
             // the shared packages folder is never locked. A family takes its own projects' assets.
-            foreach (var (_, paths) in NuGetRestoreCache.GetReferenceOffersByProject(basePath).Where(project => partition.OffersProject(plan, project.ProjectDirectory)))
+            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(basePath))
             {
-                foreach (var cacheAssembly in paths)
+                foreach (var cacheAssembly in paths.Where(cacheAssembly => partition.OffersRestoreAssembly(plan, projectDirectory, cacheAssembly)))
                 {
                     references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
                 }

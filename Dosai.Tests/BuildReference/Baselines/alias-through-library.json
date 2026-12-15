@@ -1,0 +1,11 @@
+{
+  "RightCalls": [
+    "App/Program.cs 12:24 Lib.Factory.Make() SourceRoslynDirect",
+    "App/Program.cs 13:13 System.Console.WriteLine(string) SourceRoslynDirect",
+    "App/Program.cs 13:31 Core.Widget.get_Name() SourceRoslynDirect",
+    "App/Program.cs 14:23 Core.Widget..ctor() SourceRoslynDirect",
+    "App/Program.cs 15:13 System.Console.WriteLine(string) SourceRoslynDirect",
+    "App/Program.cs 15:31 Lib.Factory.Describe(Core.Widget) SourceRoslynDirect"
+  ],
+  "RowsNotInTheBuild": []
+}

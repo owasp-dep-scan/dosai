@@ -155,6 +155,25 @@ internal static class SourceFamilies
             => IsSingleFamily || !FamilyByProjectDirectory.TryGetValue(projectDirectory, out var owner) || owner.Kind == family.Kind;
 
         /// <summary>
+        ///     Per family kind, the simple names a project analyzed in that family references
+        ///     by a hint path whose file is absent (issue #181): an unrestored legacy
+        ///     project's package assembly, which a sibling project's restore output of the
+        ///     same simple name can bind against although the sibling was analyzed in
+        ///     another family. Scoped to the families that actually miss the file and to the
+        ///     names they miss: a family whose projects name the file never receives another
+        ///     family's copy of it, and a whole project's closure never crosses (issues #72
+        ///     and #82 keep their per-project answers elsewhere).
+        /// </summary>
+        internal IReadOnlyDictionary<FamilyKind, IReadOnlySet<string>> CrossFamilyAssemblyNamesByKind { get; init; } = new Dictionary<FamilyKind, IReadOnlySet<string>>();
+
+        /// <summary>Whether the family compiles against the restore assembly at <paramref name="assemblyPath" /> of <paramref name="projectDirectory" />: its own project's output, or a cross-family copy of an assembly a project of this family names by an absent hint path.</summary>
+        internal bool OffersRestoreAssembly(FamilyPlan family, string projectDirectory, string assemblyPath)
+            => OffersProject(family, projectDirectory) ||
+               (!IsSingleFamily &&
+                CrossFamilyAssemblyNamesByKind.TryGetValue(family.Kind, out var names) &&
+                names.Contains(Path.GetFileNameWithoutExtension(assemblyPath)));
+
+        /// <summary>
         ///     The projects whose references carry an extern alias, each compiled on its own
         ///     (issue #157), in the order their first file comes. Empty on a tree without aliases,
         ///     whose compilations stay exactly what they were.
@@ -546,12 +565,41 @@ internal static class SourceFamilies
         }
 
         var (aliasPlans, aliasReferencedFiles, aliasDirectoriesReferencedByFamily) = PlanAliasProjects(root, sourceFiles, appByFile, projectDirectoryByFile, projectFileByDirectory, homeByFile, diagnostics);
+
+        static IReadOnlyDictionary<FamilyKind, IReadOnlySet<string>> CrossFamilyNamesByKind(
+            string? root, bool isSingleFamily, IReadOnlyDictionary<string, FamilyPlan> familyByProjectDirectory)
+        {
+            if (isSingleFamily)
+            {
+                return new Dictionary<FamilyKind, IReadOnlySet<string>>();
+            }
+
+            var byKind = new Dictionary<FamilyKind, HashSet<string>>();
+            foreach (var missing in PackageUrlResolver.MissingHintPathReferences(root))
+            {
+                // Only a project the partition analyzed has a family to offer into; a
+                // project file with no sources in the tree misses nothing it compiles.
+                if (familyByProjectDirectory.TryGetValue(missing.ProjectDirectory, out var family))
+                {
+                    if (!byKind.TryGetValue(family.Kind, out var names))
+                    {
+                        names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        byKind[family.Kind] = names;
+                    }
+
+                    names.Add(missing.SimpleName);
+                }
+            }
+
+            return byKind.ToDictionary(entry => entry.Key, entry => (IReadOnlySet<string>)entry.Value);
+        }
         return new PartitionPlan(families, isSingleFamily, homeByFile, diagnostics, familyByProjectDirectory)
         {
             AliasPlans = aliasPlans,
             AliasReferencedFiles = aliasReferencedFiles,
             AliasDirectoriesReferencedByFamily = aliasDirectoriesReferencedByFamily,
-            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root)
+            FileReferencedPathsByProject = ExternAliases.FileReferencedPathsByProject(root),
+            CrossFamilyAssemblyNamesByKind = CrossFamilyNamesByKind(root, isSingleFamily, familyByProjectDirectory)
         };
     }
 

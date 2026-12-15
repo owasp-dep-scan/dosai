@@ -1,0 +1,11 @@
+{
+  "RightCalls": [
+    "Probe/Probe.cs 10:27 System.Text.StringBuilder..ctor() SourceRoslynDirect",
+    "Probe/Probe.cs 11:13 System.Text.StringBuilder.Append(string) SourceRoslynDirect",
+    "Probe/Probe.cs 12:13 System.Console.WriteLine(string) SourceRoslynDirect",
+    "Probe/Probe.cs 12:31 System.Text.StringBuilder.ToString() SourceRoslynDirect",
+    "Probe/Probe.cs 13:20 BindingProbe.Probe.Describe(System.Text.StringBuilder) SourceRoslynDirect",
+    "Probe/Probe.cs 18:20 System.Text.StringBuilder.ToString() SourceRoslynDirect"
+  ],
+  "RowsNotInTheBuild": []
+}

@@ -25,6 +25,7 @@ public class ConfinedReadGuardTests
         ("Dosai/Dosai.cs", "Directory.GetDirectories(frameworkRoot)", "the machine's shared-framework directories"),
         ("Dosai/Dosai.cs", "FileVersionInfo.GetVersionInfo", "no handle form; the read is skipped while a confinement scope is active, see the comment there"),
         ("Dosai/NuGetRestoreCache.cs", "XDocument.Load(configFile)", "the user-level NuGet.Config in the user profile: machine configuration"),
+        ("Dosai/PackageUrlResolver.cs", "XDocument.Load(stream)", "the stream is SafeFileRead.OpenRead's confined handle on the project file"),
     ];
 
     private const string BannedMarkers = """

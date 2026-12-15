@@ -1,0 +1,10 @@
+{
+  "RightCalls": [
+    "App/Program.cs 6:27 System.Collections.Generic.List\u003CT\u003E..ctor() SourceRoslynDirect",
+    "App/Program.cs 6:9 Lib.Util.Mix(string,System.Collections.Generic.List\u003Cint\u003E) SourceRoslynDirect",
+    "App/Program.cs 7:9 Lib.Util.Mix(string,int?) SourceRoslynDirect",
+    "App/Program.cs 8:9 Lib.Box\u003CT\u003E..ctor() SourceRoslynDirect",
+    "App/Program.cs 8:9 Lib.Box\u003CT\u003E.Put(T) SourceRoslynDirect"
+  ],
+  "RowsNotInTheBuild": []
+}
