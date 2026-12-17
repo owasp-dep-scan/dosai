@@ -160,18 +160,35 @@ internal static class SourceFamilies
         ///     project's package assembly, which a sibling project's restore output of the
         ///     same simple name can bind against although the sibling was analyzed in
         ///     another family. Scoped to the families that actually miss the file and to the
-        ///     names they miss: a family whose projects name the file never receives another
-        ///     family's copy of it, and a whole project's closure never crosses (issues #72
-        ///     and #82 keep their per-project answers elsewhere).
+        ///     names they miss: a family with a copy of its own is never lent another
+        ///     family's (<see cref="RestoreOffersFor" />), and a whole project's closure never
+        ///     crosses (issues #72 and #82 keep their per-project answers elsewhere).
         /// </summary>
         internal IReadOnlyDictionary<FamilyKind, IReadOnlySet<string>> CrossFamilyAssemblyNamesByKind { get; init; } = new Dictionary<FamilyKind, IReadOnlySet<string>>();
 
-        /// <summary>Whether the family compiles against the restore assembly at <paramref name="assemblyPath" /> of <paramref name="projectDirectory" />: its own project's output, or a cross-family copy of an assembly a project of this family names by an absent hint path.</summary>
-        internal bool OffersRestoreAssembly(FamilyPlan family, string projectDirectory, string assemblyPath)
-            => OffersProject(family, projectDirectory) ||
-               (!IsSingleFamily &&
-                CrossFamilyAssemblyNamesByKind.TryGetValue(family.Kind, out var names) &&
-                names.Contains(Path.GetFileNameWithoutExtension(assemblyPath)));
+        /// <summary>
+        ///     The restore assemblies the family compiles against: those of its own projects and,
+        ///     for a name in <see cref="CrossFamilyAssemblyNamesByKind" /> that neither they nor
+        ///     <paramref name="references" /> have, the other families' copies. Ask once the
+        ///     family's build output is in <paramref name="references" />.
+        /// </summary>
+        internal IReadOnlyList<string> RestoreOffersFor(FamilyPlan family, string root, CompilationReferenceSet references)
+        {
+            var offersByProject = NuGetRestoreCache.GetReferenceOffersByProject(root);
+            var offers = offersByProject.Where(project => OffersProject(family, project.ProjectDirectory)).SelectMany(project => project.Paths).ToList();
+            if (!CrossFamilyAssemblyNamesByKind.TryGetValue(family.Kind, out var absentNames))
+            {
+                return offers;
+            }
+
+            var lentNames = absentNames.Where(name => !references.Holds(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            lentNames.ExceptWith(offers.Select(offer => Path.GetFileNameWithoutExtension(offer)));
+            offers.AddRange(offersByProject
+                .Where(project => !OffersProject(family, project.ProjectDirectory))
+                .SelectMany(project => project.Paths)
+                .Where(offer => lentNames.Contains(Path.GetFileNameWithoutExtension(offer))));
+            return offers;
+        }
 
         /// <summary>
         ///     The projects whose references carry an extern alias, each compiled on its own

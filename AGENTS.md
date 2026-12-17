@@ -445,7 +445,10 @@ dotnet test ./Dosai.sln
   `SourceCompilations.CSharpHomeByPath`, and the pipelines' home maps decide the analysis).
   Every family's compilation has the same name, so no output carries a family moniker. A
   family compiles against its own projects' build output and restore assets only
-  (`PartitionPlan.Offers`/`OffersProject`, `NuGetRestoreCache.GetReferenceOffersByProject`).
+  (`PartitionPlan.Offers`/`OffersProject`, `NuGetRestoreCache.GetReferenceOffersByProject`),
+  except for an assembly one of its projects references by an absent hint path and the family
+  has no copy of: that one comes from another family's restore output
+  (`PartitionPlan.RestoreOffersFor`, issue #181).
   Dispatch candidates for a call in a bridged file are merged across the families it bridges
   into (`SourceIndex.LookupAcross`), so keep new dispatch inference behind the index. Each family resolves its base through
   `FrameworkReferences.ForFamily(root, moniker)` (same resolution as `ForTree`, pinned to the

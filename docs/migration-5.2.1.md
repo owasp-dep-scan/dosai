@@ -42,9 +42,9 @@ findings in the named shapes, plus the diagnostics additions.
   that folder's purl on its source rows; the package-folder rule answers only for
   assembly files at or below the scan root (issue #160's review).
 - A legacy project whose hint-path assembly file is absent binds its calls against
-  a sibling project family's restore copy of the same simple assembly, keeping its
-  own hint-path purl; the unresolved-call diagnostic names the absent hint path
-  (issue #181).
+  a sibling project family's restore copy of the same simple assembly when its own
+  family has none, keeping its own hint-path purl; the unresolved-call diagnostic
+  names the absent hint path (issue #181).
 - A scan root at a repository folder holding only a project file beside the
   packages answers the packages: a bare project file is not application code.
 

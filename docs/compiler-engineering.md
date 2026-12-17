@@ -139,8 +139,11 @@ compilation resolved them. A family compiles against the build output and the
 GetReferenceOffersByProject`, `PartitionPlan.Offers`/`OffersProject`), plus any assembly that
 sits under no project: the net8.0 build of a package that a modern project restores must not
 stand in for the netstandard2.0 build of a library, and two families on two versions of a
-package each keep theirs. The binding-union note is written per family for that family's
-projects and reported once. Every family's compilation carries the same assembly name
+package each keep theirs. The exception is an assembly that one of the family's projects
+references by a hint path whose file is absent: when the family has no copy of it, another
+family's restore copy is lent to it (`PartitionPlan.RestoreOffersFor`, issue #181). The
+binding-union note is written per family for that family's projects and reported once. Every
+family's compilation carries the same assembly name
 (`Dosai.SourceAnalysis.CSharp`, and the equivalent for data flow and crypto), so the assembly
 and module on a record do not depend on which family analyzed or bridged the file. Call sites
 in a bridged file also look for implementers in the families it is bridged into

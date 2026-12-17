@@ -125,6 +125,9 @@ internal sealed class CompilationReferenceSet
     /// <summary>Every path offered so far, kept or not.</summary>
     public IReadOnlyCollection<string> OfferedPaths => _offered;
 
+    /// <summary>Whether a reference of this assembly simple name is kept.</summary>
+    public bool Holds(string name) => _byName.ContainsKey(name);
+
     /// <summary>Offers a managed assembly found under the scanned tree (build output).</summary>
     public void AddBuildOutput(string path, Func<string, PortableExecutableReference?> create) => Offer(path, Origin.BuildOutput, create);
 

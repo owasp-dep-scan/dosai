@@ -93,6 +93,34 @@ public sealed class Issue181CrossFamilyHintPathTests
         }
         """;
 
+    private const string OlderStubSource = """
+        namespace Microsoft.VisualStudio.TestTools.UnitTesting
+        {
+            public static class Assert
+            {
+                public static void AreEqual(int expected, int actual) { }
+                public static void AreEqual(int expected, int actual, string message) { }
+            }
+        }
+        """;
+
+    private const string OwnCopyChecks = """
+        using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+        namespace OwnCopy.Tests
+        {
+            [TestClass]
+            public class OwnCopyChecks
+            {
+                [TestMethod]
+                public void Sum()
+                {
+                    Assert.AreEqual(4, 2 + 2, "sum");
+                }
+            }
+        }
+        """;
+
     private static void WriteLegacy(string root)
     {
         var legacy = Path.Combine(root, "legacy");
@@ -100,6 +128,79 @@ public sealed class Issue181CrossFamilyHintPathTests
         File.WriteAllText(Path.Combine(legacy, "Legacy.Tests.csproj"), LegacyProject);
         File.WriteAllText(Path.Combine(legacy, "LegacyChecks.cs"), LegacyChecks);
     }
+
+    private static void WriteSibling(string root)
+    {
+        var sibling = Path.Combine(root, "sibling");
+        Directory.CreateDirectory(sibling);
+        File.WriteAllText(Path.Combine(sibling, "Sibling.Tests.csproj"), SiblingProject);
+        File.WriteAllText(Path.Combine(sibling, "SiblingChecks.cs"), SiblingChecks);
+        WriteRestoreOutput(root, Path.Combine(sibling, "Sibling.Tests.csproj"), "net10.0", "3.8.3", "lib/net8.0", StubSource);
+    }
+
+    private static void WriteOwnCopyProject(string root, string reference)
+    {
+        var project = Path.Combine(root, "owncopy");
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(project, "OwnCopy.Tests.csproj"), $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net48</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                {reference}
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(project, "OwnCopyChecks.cs"), OwnCopyChecks);
+    }
+
+    private static void EmitStub(string directory, string version, string stubSource)
+    {
+        Directory.CreateDirectory(directory);
+        EmitFixture.Emit(directory, "Microsoft.VisualStudio.TestPlatform.TestFramework", $"[assembly: System.Reflection.AssemblyVersion(\"{version}\")]\n{stubSource}", Path.Combine(directory, "Stub.cs"));
+    }
+
+    // Hand-laid-out the way the package-version scope tests lay it out, in a package folder
+    // inside the tree. NuGet's marker file keeps the folder out of the build output, so a
+    // family gets the assembly through restore offers alone.
+    private static void WriteRestoreOutput(string root, string projectFile, string target, string version, string library, string stubSource)
+    {
+        var package = Path.Combine(root, "cache", "mstest.testframework", version);
+        EmitStub(Path.Combine(package, library.Replace('/', Path.DirectorySeparatorChar)), version, stubSource);
+        File.WriteAllText(Path.Combine(package, ".nupkg.metadata"), "{}");
+
+        var obj = Path.Combine(Path.GetDirectoryName(projectFile)!, "obj");
+        Directory.CreateDirectory(obj);
+        File.WriteAllText(Path.Combine(obj, "project.assets.json"), JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["version"] = 3,
+            ["targets"] = new Dictionary<string, object>
+            {
+                [target] = new Dictionary<string, object>
+                {
+                    [$"MSTest.TestFramework/{version}"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "package",
+                        ["compile"] = new Dictionary<string, object> { [$"{library}/Microsoft.VisualStudio.TestPlatform.TestFramework.dll"] = new Dictionary<string, object>() },
+                    },
+                },
+            },
+            ["libraries"] = new Dictionary<string, object>
+            {
+                [$"MSTest.TestFramework/{version}"] = new Dictionary<string, object>
+                {
+                    ["type"] = "package",
+                    ["path"] = $"mstest.testframework/{version}",
+                },
+            },
+            ["packageFolders"] = new Dictionary<string, object> { [Path.Combine(root, "cache") + Path.DirectorySeparatorChar] = new Dictionary<string, object>() },
+            ["project"] = new Dictionary<string, object> { ["restore"] = new Dictionary<string, object> { ["projectPath"] = projectFile } },
+        }));
+    }
+
+    private static MethodCalls AreEqualCall(MethodsSlice slice, string file) =>
+        Assert.Single(slice.MethodCalls!, row => row.Path.Contains(file, StringComparison.Ordinal) && (row.TargetId ?? "").Contains("AreEqual", StringComparison.Ordinal));
 
     [Fact]
     public void MissingHintPathReferences_FindsTheUnrestoredPackagesFolderReference()
@@ -128,59 +229,55 @@ public sealed class Issue181CrossFamilyHintPathTests
         Assert.Contains("hint path whose file is absent", diagnostic, StringComparison.Ordinal);
     }
 
-    // A sibling project's restore output, hand-laid-out the way the package-version scope
-    // tests lay it out, with the stub assembly in a package folder inside the tree: the
-    // legacy project's call binds against that copy and keeps its hint-path purl.
+    // A sibling project's restore output: the legacy project's call binds against that copy
+    // and keeps its hint-path purl.
     [Fact]
     public void Methods_LegacyProjectWithoutItsHintPathFile_BindsTheSiblingRestoreCopy()
     {
         using var fixture = new TempTree("issue181");
         WriteLegacy(fixture.Root);
-
-        var sibling = Path.Combine(fixture.Root, "sibling");
-        Directory.CreateDirectory(Path.Combine(sibling, "obj"));
-        File.WriteAllText(Path.Combine(sibling, "Sibling.Tests.csproj"), SiblingProject);
-        File.WriteAllText(Path.Combine(sibling, "SiblingChecks.cs"), SiblingChecks);
-
-        var cache = Path.Combine(fixture.Root, "cache", "mstest.testframework", "3.8.3", "lib", "net8.0");
-        Directory.CreateDirectory(cache);
-        EmitFixture.Emit(cache, "Microsoft.VisualStudio.TestPlatform.TestFramework", StubSource, Path.Combine(fixture.Root, "Stub.cs"));
-
-        var projectFile = Path.Combine(sibling, "Sibling.Tests.csproj");
-        File.WriteAllText(Path.Combine(sibling, "obj", "project.assets.json"), JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            ["version"] = 3,
-            ["targets"] = new Dictionary<string, object>
-            {
-                ["net10.0"] = new Dictionary<string, object>
-                {
-                    ["MSTest.TestFramework/3.8.3"] = new Dictionary<string, object>
-                    {
-                        ["type"] = "package",
-                        ["compile"] = new Dictionary<string, object> { ["lib/net8.0/Microsoft.VisualStudio.TestPlatform.TestFramework.dll"] = new Dictionary<string, object>() },
-                    },
-                },
-            },
-            ["libraries"] = new Dictionary<string, object>
-            {
-                ["MSTest.TestFramework/3.8.3"] = new Dictionary<string, object>
-                {
-                    ["type"] = "package",
-                    ["path"] = "mstest.testframework/3.8.3",
-                },
-            },
-            ["packageFolders"] = new Dictionary<string, object> { [Path.Combine(fixture.Root, "cache") + Path.DirectorySeparatorChar] = new Dictionary<string, object>() },
-            ["project"] = new Dictionary<string, object> { ["restore"] = new Dictionary<string, object> { ["projectPath"] = projectFile } },
-        }));
+        WriteSibling(fixture.Root);
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
 
-        var legacyCall = Assert.Single(slice.MethodCalls!, row => row.Path.Contains("LegacyChecks", StringComparison.Ordinal) && (row.TargetId ?? "").Contains("AreEqual", StringComparison.Ordinal));
+        var legacyCall = AreEqualCall(slice, "LegacyChecks");
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, legacyCall.EvidenceKind);
         Assert.Equal("pkg:nuget/MSTest.TestFramework@2.2.10", legacyCall.Purl);
 
-        var siblingCall = Assert.Single(slice.MethodCalls!, row => row.Path.Contains("SiblingChecks", StringComparison.Ordinal) && (row.TargetId ?? "").Contains("AreEqual", StringComparison.Ordinal));
+        var siblingCall = AreEqualCall(slice, "SiblingChecks");
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, siblingCall.EvidenceKind);
         Assert.Equal("pkg:nuget/MSTest.TestFramework@3.8.3", siblingCall.Purl);
+    }
+
+    [Fact]
+    public void Methods_FamilyThatRestoredItsOwnCopy_IsNotLentTheNewerSiblingCopy()
+    {
+        using var fixture = new TempTree("issue181");
+        WriteLegacy(fixture.Root);
+        WriteSibling(fixture.Root);
+        WriteOwnCopyProject(fixture.Root, """<PackageReference Include="MSTest.TestFramework" Version="2.2.10" />""");
+        WriteRestoreOutput(fixture.Root, Path.Combine(fixture.Root, "owncopy", "OwnCopy.Tests.csproj"), ".NETFramework,Version=v4.8", "2.2.10", "lib/net45", OlderStubSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        var ownCopyCall = AreEqualCall(slice, "OwnCopyChecks");
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, ownCopyCall.EvidenceKind);
+        Assert.Equal("pkg:nuget/MSTest.TestFramework@2.2.10", ownCopyCall.Purl);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, AreEqualCall(slice, "LegacyChecks").EvidenceKind);
+    }
+
+    [Fact]
+    public void Methods_FamilyWithItsOwnCopyInTheTree_IsNotLentTheNewerSiblingCopy()
+    {
+        using var fixture = new TempTree("issue181");
+        WriteLegacy(fixture.Root);
+        WriteSibling(fixture.Root);
+        WriteOwnCopyProject(fixture.Root, """<Reference Include="Microsoft.VisualStudio.TestPlatform.TestFramework"><HintPath>lib\Microsoft.VisualStudio.TestPlatform.TestFramework.dll</HintPath></Reference>""");
+        EmitStub(Path.Combine(fixture.Root, "owncopy", "lib"), "2.2.10", OlderStubSource);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, AreEqualCall(slice, "OwnCopyChecks").EvidenceKind);
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, AreEqualCall(slice, "LegacyChecks").EvidenceKind);
     }
 }

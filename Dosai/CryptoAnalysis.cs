@@ -2067,7 +2067,7 @@ public static partial class CryptoAnalyzer
 
             var restoreOffers = family is null
                 ? NuGetRestoreCache.GetReferencePaths(path)
-                : NuGetRestoreCache.GetReferenceOffersByProject(path).SelectMany(project => project.Paths.Where(assemblyPath => partition.OffersRestoreAssembly(family, project.ProjectDirectory, assemblyPath)));
+                : partition.RestoreOffersFor(family, path, set);
             foreach (var offer in restoreOffers.Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
             {
                 set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
@@ -2118,18 +2118,15 @@ public static partial class CryptoAnalyzer
             DebugLog.Count($"framework metadata references ({familyBase.Source}, family {plan.Moniker})", familyBase.References.Count);
             AddDiagnostic(familyBase.Diagnostic);
             var references = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
-            // A family compiles against the output and restore assets of its own projects only.
+            // A family compiles against the output of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
                 references.AddBuildOutput(offer, CreateReference);
             }
 
-            foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
+            foreach (var offer in partition.RestoreOffersFor(plan, path, references).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
             {
-                foreach (var offer in paths.Where(cacheAssembly => partition.OffersRestoreAssembly(plan, projectDirectory, cacheAssembly) && !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
-                {
-                    references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
-                }
+                references.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
             }
 
             foreach (var diagnostic in references.Diagnostics())

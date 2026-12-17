@@ -3580,15 +3580,9 @@ public static partial class Dosai
             }
             else
             {
-                foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
+                foreach (var offer in familyPartition.RestoreOffersFor(family, path, set).Where(offer => !TreeFrameworks.IsBuiltFromSource(path, offer)))
                 {
-                    foreach (var offer in paths.Where(offer => familyPartition.OffersRestoreAssembly(family, projectDirectory, offer)))
-                    {
-                        if (!TreeFrameworks.IsBuiltFromSource(path, offer))
-                        {
-                            set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
-                        }
-                    }
+                    set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
                 }
             }
 
