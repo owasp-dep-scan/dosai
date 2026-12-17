@@ -2588,9 +2588,13 @@ public static partial class DataFlowAnalyzer
             var sinkTaint = dangerous is null ? entering : CombineAssemblyTaints(dangerous.Select(TaintAt).OfType<AssemblyTaint>().Where(taint => !taint.IsAddress));
             var livePatterns = sinkTaint is null ? [] : sinkPatterns.Where(pattern => !sinkTaint.IsSanitizedFor(pattern.Category)).ToList();
             if (livePatterns.Any(pattern => pattern.SkipInMemoryDestination) &&
-                DestinationIsMemoryStream(reader, instructions, instructionIndex, member, token, context))
+                MemoryDestinationIndex(reader, instructions, instructionIndex, member, token, context) is >= 0 and var destinationIndex)
             {
                 livePatterns = livePatterns.Where(pattern => !pattern.SkipInMemoryDestination).ToList();
+                if (resolvedReceiver is { IsAddress: false } copied)
+                {
+                    TaintCopyDestination(reader, instructions, instructionIndex, member, destinationIndex, context, state, summaries, copied);
+                }
             }
             if (sinkTaint is not null && livePatterns.Count > 0)
             {
@@ -2853,46 +2857,91 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>
     ///     Taints where a call's receiver came from: the local or argument it was loaded from, or,
-    ///     for an object initializer's <c>dup</c>, the original reference left on the stack. Found
-    ///     by walking back over the instructions that fed the call (bounded; any branch or
-    ///     unmodelled stack effect gives up rather than guessing).
+    ///     for an object initializer's <c>dup</c>, the original reference left on the stack.
     /// </summary>
     private static void TaintReceiverStorage(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, AssemblyMethodState state, AssemblyTaint taint)
     {
-        var depth = member.ParameterCount;
+        if (FindPusher(reader, instructions, callIndex, member.ParameterCount) is not var (pusher, depth))
+        {
+            return;
+        }
+
+        if (!TaintSlot(pusher, state.Locals, state.Arguments, held => CombineAssemblyTaints(new[] { held, taint }.OfType<AssemblyTaint>())) &&
+            pusher.OpCode == OpCodes.Dup && depth == 0 && state.Stack.Count > 0)
+        {
+            state.Stack[^1] = CombineAssemblyTaints(new[] { state.Stack[^1], taint }.OfType<AssemblyTaint>().Where(value => !value.IsAddress));
+        }
+    }
+
+    /// <summary>
+    ///     Taints the stream a copy into memory fills, in the local, argument or field it was
+    ///     loaded from: the copy is no file sink, but the stream holds the value from then on,
+    ///     as the source pass has it, so the flow is reported where the stream is written out.
+    /// </summary>
+    private static void TaintCopyDestination(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, int destinationIndex, AssemblyDataFlowContext context, AssemblyMethodState state, AssemblySummaryLookup summaries, AssemblyTaint copied)
+    {
+        if (FindPusher(reader, instructions, callIndex, member.ParameterCount - 1 - destinationIndex) is not var (pusher, _) ||
+            TaintSlot(pusher, state.Locals, state.Arguments, held => CombineAssemblyTaints(new[] { held, copied }.OfType<AssemblyTaint>())))
+        {
+            return;
+        }
+
+        if ((pusher.OpCode == OpCodes.Ldfld || pusher.OpCode == OpCodes.Ldsfld) && pusher.Operand is int fieldToken && ResolveMember(reader, fieldToken) is { } field)
+        {
+            state.Fields[field.Symbol] = CombineAssemblyTaints(new[] { state.Fields.GetValueOrDefault(field.Symbol), copied }.OfType<AssemblyTaint>());
+            context.RecordFieldTaint(FieldTaintKey(reader, fieldToken, field.Symbol, summaries), copied);
+        }
+    }
+
+    /// <summary>
+    ///     The instruction that pushed the operand of a call that <paramref name="depth" /> others
+    ///     lie above, and how many of those it pushed itself (a <c>dup</c> pushes two). Found by
+    ///     walking back over the instructions that fed the call (bounded; any branch or
+    ///     unmodelled stack effect gives up rather than guessing).
+    /// </summary>
+    private static (AssemblyInstruction Pusher, int Depth)? FindPusher(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, int depth)
+    {
         for (var index = callIndex - 1; index >= Math.Max(0, callIndex - 32); index--)
         {
             var pusher = instructions[index];
             if (pusher.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw)
             {
-                return;
+                return null;
             }
 
             if (ScanStackEffect(reader, pusher) is not var (pop, push))
             {
-                return;
+                return null;
             }
 
             if (push > depth)
             {
-                if (TryGetLdlocIndex(pusher.OpCode, pusher.Operand, out var local) || TryGetLdlocaIndex(pusher.OpCode, pusher.Operand, out local))
-                {
-                    state.Locals[local] = CombineAssemblyTaints(new[] { state.Locals.GetValueOrDefault(local), taint }.OfType<AssemblyTaint>());
-                }
-                else if (TryGetLdargIndex(pusher.OpCode, pusher.Operand, out var argument) || TryGetLdargaIndex(pusher.OpCode, pusher.Operand, out argument))
-                {
-                    state.Arguments[argument] = CombineAssemblyTaints(new[] { state.Arguments.GetValueOrDefault(argument), taint }.OfType<AssemblyTaint>());
-                }
-                else if (pusher.OpCode == OpCodes.Dup && depth == 0 && state.Stack.Count > 0)
-                {
-                    state.Stack[^1] = CombineAssemblyTaints(new[] { state.Stack[^1], taint }.OfType<AssemblyTaint>().Where(value => !value.IsAddress));
-                }
-
-                return;
+                return (pusher, depth);
             }
 
             depth = depth - push + pop;
         }
+
+        return null;
+    }
+
+    /// <summary>Updates the local or argument that <paramref name="load" /> reads; false when it reads neither.</summary>
+    private static bool TaintSlot<T>(AssemblyInstruction load, Dictionary<int, T?> locals, Dictionary<int, T?> arguments, Func<T?, T?> update)
+        where T : class
+    {
+        if (TryGetLdlocIndex(load.OpCode, load.Operand, out var local) || TryGetLdlocaIndex(load.OpCode, load.Operand, out local))
+        {
+            locals[local] = update(locals.GetValueOrDefault(local));
+            return true;
+        }
+
+        if (TryGetLdargIndex(load.OpCode, load.Operand, out var argument) || TryGetLdargaIndex(load.OpCode, load.Operand, out argument))
+        {
+            arguments[argument] = update(arguments.GetValueOrDefault(argument));
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>An instruction's (pop, push), calls included; null for one the receiver scan does not model.</summary>
@@ -3346,6 +3395,10 @@ public static partial class DataFlowAnalyzer
                     DestinationProvenance(reader, instructions, instructionIndex, member.ParameterCount, destinationIndex))
                 {
                     sinkPatterns = sinkPatterns.Where(pattern => !pattern.SkipInMemoryDestination).ToList();
+                    if (receiverTaint is { } copied && FindPusher(reader, instructions, instructionIndex, member.ParameterCount - 1 - destinationIndex) is var (pusher, _))
+                    {
+                        TaintSlot(pusher, state.Locals, state.Arguments, held => CombineSummaryTaints(new[] { held, copied }.OfType<AssemblySummaryTaint>()));
+                    }
                 }
                 else if (TaintAt(destinationIndex) is { } destinationTaint)
                 {
@@ -3495,80 +3548,40 @@ public static partial class DataFlowAnalyzer
                reader.GetMemberReference((MemberReferenceHandle)handle).Parent.Kind == HandleKind.TypeSpecification;
     }
 
+    /// <summary>The index of a copy call's destination parameter (<see cref="IsCopyDestination" />) in <paramref name="parameterNames" />, or -1.</summary>
+    private static int DestinationParameterIndex(string[]? parameterNames) =>
+        parameterNames is null ? -1 : Array.FindIndex(parameterNames, IsCopyDestination);
+
     /// <summary>
-    ///     The argument positions (<see cref="ReceiverIndex" /> for the receiver) a sink call is
-    ///     dangerous in, from the matched patterns' <see cref="DataFlowPattern.SinkParameters" />;
-    ///     null when every argument is (a pattern names none, or the callee's parameter names
-    ///     cannot be resolved, which keeps the flow rather than hiding it).
-    /// </summary>
-    /// <summary>
-    ///     Whether the destination argument of a copy call was constructed as a
-    ///     <c>System.IO.MemoryStream</c> earlier in the same method: a straight-line
+    ///     The index of a copy call's destination argument when it was constructed as a
+    ///     <c>System.IO.MemoryStream</c> earlier in the same method, or -1: a straight-line
     ///     provenance walk over the instructions before the call, tracking each stack
     ///     slot's constructed type through locals. The taint origins the interpreters carry
     ///     are null for untainted values (a fresh buffer carries no taint), so the type has
     ///     to come from the instructions themselves. A branch forgets the stack (an async
     ///     state machine's dispatch included) but not locals and fields, whose stores the
     ///     fallthrough path still reads; a destination that arrives from a parameter or a
-    ///     call answers false: the copy keeps its sink. The IL half of the
+    ///     call answers -1: the copy keeps its sink. The IL half of the
     ///     copy sinks' destination rule — the source
     ///     pass suppresses the same call and writes no claim for it, so without this check
     ///     the assembly pass re-adds the flow on a built tree.
     /// </summary>
-    /// <summary>The index of a copy call's destination parameter (<c>destination</c>/<c>target</c>) in <paramref name="parameterNames" />, or -1.</summary>
-    private static int DestinationParameterIndex(string[]? parameterNames)
-    {
-        if (parameterNames is null)
-        {
-            return -1;
-        }
-
-        for (var index = 0; index < parameterNames.Length; index++)
-        {
-            if (parameterNames[index] is "destination" or "target")
-            {
-                return index;
-            }
-        }
-
-        return -1;
-    }
-
-    private static bool DestinationIsMemoryStream(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, int token, AssemblyDataFlowContext context)
+    private static int MemoryDestinationIndex(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, int token, AssemblyDataFlowContext context)
     {
         try
         {
             var names = context.ParameterNames(reader, token, member);
-            if (names is null || names.Length != member.ParameterCount)
-            {
-                return false;
-            }
-
-            var destinationIndex = -1;
-            for (var index = 0; index < names.Length; index++)
-            {
-                if (names[index] is "destination" or "target")
-                {
-                    destinationIndex = index;
-                    break;
-                }
-            }
-
-            if (destinationIndex < 0 || callIndex <= 0 || member.ParameterCount == 0)
-            {
-                return false;
-            }
-
-            return DestinationProvenance(reader, instructions, callIndex, member.ParameterCount, destinationIndex);
+            var destinationIndex = names?.Length == member.ParameterCount ? DestinationParameterIndex(names) : -1;
+            return destinationIndex >= 0 && DestinationProvenance(reader, instructions, callIndex, member.ParameterCount, destinationIndex) ? destinationIndex : -1;
         }
         catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or InvalidCastException)
         {
-            return false;
+            return -1;
         }
     }
 
     /// <summary>
-    ///     The provenance walk behind <see cref="DestinationIsMemoryStream" />: stack slots,
+    ///     The provenance walk behind <see cref="MemoryDestinationIndex" />: stack slots,
     ///     locals and fields carry the set of types they may hold (a store unions into the
     ///     slot's set, so a conditional assignment reads as every arm's type and only an
     ///     unconditional MemoryStream construction suppresses). Branches forget the stack
@@ -3723,6 +3736,12 @@ public static partial class DataFlowAnalyzer
         };
     }
 
+    /// <summary>
+    ///     The argument positions (<see cref="ReceiverIndex" /> for the receiver) a sink call is
+    ///     dangerous in, from the matched patterns' <see cref="DataFlowPattern.SinkParameters" />;
+    ///     null when every argument is (a pattern names none, or the callee's parameter names
+    ///     cannot be resolved, which keeps the flow rather than hiding it).
+    /// </summary>
     private static List<int>? DangerousArgumentIndexes(IReadOnlyList<DataFlowPattern> sinkPatterns, string[]? parameterNames, AssemblyMemberInfo member, bool isConstruction)
     {
         if (sinkPatterns.Any(pattern => pattern.SinkParameters.Count == 0) || parameterNames is null || parameterNames.Length != member.ParameterCount)

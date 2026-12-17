@@ -26,7 +26,10 @@ findings in the named shapes, plus the diagnostics additions.
   a plain field (issue #165's review).
 - An upload or stream copy whose destination argument is statically a
   `System.IO.MemoryStream` is not a file sink: copying into memory writes no file.
-  The disk copy beside it keeps its `http->file` slice (issue #163's review).
+  The disk copy beside it keeps its `http->file` slice (issue #163's review). The
+  stream holds the upload from then on, so the flow is reported where the stream is
+  written out: `File.WriteAllBytes(path, buffer.ToArray())`, a further copy to a file,
+  or `MemoryStream.WriteTo`, which is a file sink like `Stream.CopyTo`.
 - `Slices[].Confidence` prints the canonical spelling (`Low`/`Medium`/`High`) of the
   lower endpoint rank, not a pattern file's own casing (issue #167's review).
 

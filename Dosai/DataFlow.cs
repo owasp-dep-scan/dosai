@@ -1228,17 +1228,23 @@ public static partial class DataFlowAnalyzer
     ///     <c>Stream</c>-typed variable holding a <c>MemoryStream</c> still judges as a copy.
     /// </summary>
     private static List<DataFlowPattern> ExcludeInMemoryCopySinks(List<DataFlowPattern> matched, ITypeSymbol? destinationType) =>
-        destinationType is not null &&
-        string.Equals(Normalize(destinationType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), "System.IO.MemoryStream", StringComparison.Ordinal)
+        IsMemoryStream(destinationType)
             ? matched.Where(pattern => !pattern.SkipInMemoryDestination).ToList()
             : matched;
 
+    private static bool IsMemoryStream(ITypeSymbol? type) =>
+        type is not null &&
+        string.Equals(Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), "System.IO.MemoryStream", StringComparison.Ordinal);
+
+    /// <summary>Whether a copy sink's parameter names the stream it writes to: <c>Stream.CopyTo</c>'s, <c>IFormFile.CopyTo</c>'s and <c>MemoryStream.WriteTo</c>'s.</summary>
+    private static bool IsCopyDestination(string? parameterName) => parameterName is "destination" or "target" or "stream";
+
     /// <summary>
-    ///     The destination argument's static type of a stream/upload copy call, if the call
-    ///     passes one: the type of the argument as written, unwrapped from the conversion to
-    ///     the parameter's <c>Stream</c> type that the operation carries around it.
+    ///     An argument's static type as written, unwrapped from the conversion to the
+    ///     parameter's type that the operation carries around it. Only implicit conversions
+    ///     unwrap: an explicit <c>(Stream)ms</c> cast names Stream as the destination's static
+    ///     type on purpose, and judges as a copy like any Stream-typed destination.
     /// </summary>
-    /// <summary>An argument's static type as written, unwrapped from implicit conversions (see <see cref="CopyDestinationType" />).</summary>
     private static ITypeSymbol? UnwrappedArgumentType(IOperation? value)
     {
         while (value is IConversionOperation { IsImplicit: true } conversion)
@@ -1249,19 +1255,9 @@ public static partial class DataFlowAnalyzer
         return value?.Type;
     }
 
-    private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments)
-    {
-        // Only implicit conversions unwrap: an explicit `(Stream)ms` cast names Stream as
-        // the destination's static type on purpose, and judges as a copy like any
-        // Stream-typed destination.
-        var value = arguments.FirstOrDefault(argument => argument.Parameter?.Name is "destination" or "target").Value;
-        while (value is IConversionOperation { IsImplicit: true } conversion)
-        {
-            value = conversion.Operand;
-        }
-
-        return value?.Type;
-    }
+    /// <summary>The destination argument's static type of a stream/upload copy call, if the call passes one.</summary>
+    private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments) =>
+        UnwrappedArgumentType(arguments.FirstOrDefault(argument => IsCopyDestination(argument.Parameter?.Name)).Value);
 
     /// <summary>
     ///     The text a <c>Method</c>/<c>Symbol</c> pattern compares against. A property, field or
@@ -2001,11 +1997,13 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Name, Pattern = "SaveAs", Match = DataFlowMatchKind.Exact, Category = "file", Description = "File upload save" },
             // The real file-writing copy surface, resolved on the method's declaring type (a
             // MemoryStream's copy declares on Stream): Stream's CopyTo and CopyToAsync, whose
-            // pattern text prefixes both names and every overload's rendered symbol, and
-            // IFormFile's upload copies. `this` names the receiver because an upload's taint is
-            // the file being copied, not the destination stream; `destination`/`target` are the
-            // destination parameters the metadata names.
+            // pattern text prefixes both names and every overload's rendered symbol,
+            // MemoryStream's own WriteTo, and IFormFile's upload copies. `this` names the
+            // receiver because an upload's taint is the file being copied, not the destination
+            // stream; `destination`/`stream`/`target` are the destination parameters the
+            // metadata names (IsCopyDestination).
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.Stream.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Stream copy", SinkParameters = ["this", "destination"], SkipInMemoryDestination = true },
+            new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.MemoryStream.WriteTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Memory stream written to a stream", SinkParameters = ["this", "stream"], SkipInMemoryDestination = true },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "System.IO.FileInfo.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "File copy to a caller-chosen path", SinkParameters = ["destFileName"] },
             new() { Target = DataFlowPatternTarget.Sink, Kind = DataFlowPatternKind.Method, Pattern = "Microsoft.AspNetCore.Http.IFormFile.CopyTo", Match = DataFlowMatchKind.Contains, Category = "file", Description = "Uploaded file copy", SinkParameters = ["this", "target"], SkipInMemoryDestination = true },
             // An unresolved call has no declaring type to match, so its bare name and its text
@@ -3420,7 +3418,7 @@ public static partial class DataFlowAnalyzer
                 // site can judge — record the destination indexes beside the sink indexes.
                 foreach (var (value, parameter) in arguments)
                 {
-                    if (parameter?.Name is "destination" or "target")
+                    if (IsCopyDestination(parameter?.Name))
                     {
                         foreach (var destinationIndex in Derive(value).Parameters)
                         {
@@ -4110,6 +4108,7 @@ public static partial class DataFlowAnalyzer
             RecordMethodEdge(operation.TargetMethod);
             SeedLambdaArguments(operation);
             PropagateCollectionMutation(operation);
+            PropagateCopyIntoMemory(operation);
             PropagateOutArgumentTaint(operation);
             ProcessSink(operation, operation.TargetMethod, operation.Arguments);
             ProcessReceiverMemberSink(operation);
@@ -5297,6 +5296,26 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>
+        ///     A copy into a <c>MemoryStream</c> is no file sink, but the stream holds the value
+        ///     from then on, as a collection does, so the flow is reported where the stream is
+        ///     written out (file.CopyTo(buffer); File.WriteAllBytes(path, buffer.ToArray())).
+        /// </summary>
+        private void PropagateCopyIntoMemory(IInvocationOperation operation)
+        {
+            var destination = operation.Arguments.FirstOrDefault(argument => IsCopyDestination(argument.Parameter?.Name))?.Value;
+            if (!IsMemoryStream(UnwrappedArgumentType(destination)) ||
+                !MatchSymbol(operation.TargetMethod, operation.Syntax, _patternIndex.Sinks).Any(pattern => pattern.SkipInMemoryDestination))
+            {
+                return;
+            }
+
+            if (GetTaint(operation.Instance) is { } copied && TaintKey(destination!) is { } destinationKey)
+            {
+                _taintedSymbols[destinationKey] = Combine([_taintedSymbols.GetValueOrDefault(destinationKey), copied])!;
+            }
+        }
+
+        /// <summary>
         ///     `doc.XmlResolver = null;` / `settings.DtdProcessing = DtdProcessing.Prohibit;`
         ///     mark the hardened instance so it is remembered so sinks receiving it later are suppressed.
         /// </summary>
@@ -5430,8 +5449,7 @@ public static partial class DataFlowAnalyzer
                 if (summary.MemoryDestinationParameterIndexes.Count > 0 &&
                     summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
                         destinationIndex >= 0 && destinationIndex < argumentList.Count &&
-                        UnwrappedArgumentType(argumentList[destinationIndex].Value) is { } destinationType &&
-                        string.Equals(Normalize(destinationType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), "System.IO.MemoryStream", StringComparison.Ordinal)))
+                        IsMemoryStream(UnwrappedArgumentType(argumentList[destinationIndex].Value))))
                 {
                     // The callee copies into the destination this call site supplies: a
                     // MemoryStream there writes no file, so the summarized sink does not fire.

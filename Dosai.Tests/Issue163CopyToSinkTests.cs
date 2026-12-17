@@ -365,6 +365,150 @@ public sealed class Issue163CopyToSinkTests
         Assert.Single(copySlices);
     }
 
+    private const string MemoryThenDiskController = """
+        using Microsoft.AspNetCore.Mvc;
+
+        namespace UploadApp;
+
+        [ApiController]
+        [Route("upload")]
+        public class UploadController : ControllerBase
+        {
+            private readonly System.IO.MemoryStream _held = new();
+
+            [HttpPost("bytes")]
+            public async Task<IActionResult> Bytes(IFormFile file)
+            {
+                using var buffer = new System.IO.MemoryStream();
+                await file.CopyToAsync(buffer);
+                await System.IO.File.WriteAllBytesAsync("upload.bin", buffer.ToArray());
+                return Ok();
+            }
+
+            [HttpPost("field")]
+            public IActionResult Field(IFormFile file)
+            {
+                file.CopyTo(_held);
+                System.IO.File.WriteAllBytes("upload.bin", _held.ToArray());
+                return Ok();
+            }
+
+            [HttpPost("write-to")]
+            public IActionResult WriteTo(IFormFile file)
+            {
+                using var buffer = new System.IO.MemoryStream();
+                file.CopyTo(buffer);
+                using var disk = System.IO.File.Create("upload.bin");
+                buffer.WriteTo(disk);
+                return Ok();
+            }
+
+            [HttpPost("both")]
+            public IActionResult Both(IFormFile first, IFormFile second)
+            {
+                using var buffer = new System.IO.MemoryStream();
+                first.CopyTo(buffer);
+                second.CopyTo(buffer);
+                System.IO.File.WriteAllBytes("upload.bin", buffer.ToArray());
+                return Ok();
+            }
+
+            [HttpPost("memory")]
+            public IActionResult Memory(IFormFile file)
+            {
+                using var buffer = new System.IO.MemoryStream();
+                file.CopyTo(buffer);
+                using var second = new System.IO.MemoryStream();
+                buffer.WriteTo(second);
+                return Ok(second.Length);
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_UploadSavedThroughAMemoryStream_IsReportedWhereItIsWrittenToDisk()
+    {
+        using var fixture = new TempTree("issue163");
+        File.WriteAllText(Path.Combine(fixture.Root, "Upload.csproj"), UploadProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "UploadController.cs"), MemoryThenDiskController);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+
+        Assert.Equal(["Both WriteAllBytes", "Bytes WriteAllBytesAsync", "Field WriteAllBytes", "WriteTo WriteTo"], FileSinks(result, "http"));
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        var both = Assert.Single(result.Slices, slice => nodes[slice.SinkId].MethodName == "Both");
+        Assert.Equal(["first", "second"], both.NodeIds.Select(id => nodes[id]).Where(node => node.IsSource).Select(node => node.Name));
+    }
+
+    private const string StreamThenDiskProgram = """
+        using System;
+        using System.IO;
+        using System.Threading.Tasks;
+
+        namespace CopyApp;
+
+        public static class Program
+        {
+            public static void Main()
+            {
+                Bytes();
+                BytesAsync().Wait();
+                WriteTo();
+                Save(Console.OpenStandardInput());
+            }
+
+            private static void Bytes()
+            {
+                using var buffer = new MemoryStream();
+                Console.OpenStandardInput().CopyTo(buffer);
+                File.WriteAllBytes("input.bin", buffer.ToArray());
+            }
+
+            private static async Task BytesAsync()
+            {
+                using var buffer = new MemoryStream();
+                await Console.OpenStandardInput().CopyToAsync(buffer);
+                await File.WriteAllBytesAsync("input.bin", buffer.ToArray());
+            }
+
+            private static void WriteTo()
+            {
+                using var buffer = new MemoryStream();
+                Console.OpenStandardInput().CopyTo(buffer);
+                using var disk = File.Create("input.bin");
+                buffer.WriteTo(disk);
+            }
+
+            private static void Save(Stream source)
+            {
+                using var buffer = new MemoryStream();
+                source.CopyTo(buffer);
+                File.WriteAllBytes("input.bin", buffer.ToArray());
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_BuildOutputAlone_InputSavedThroughAMemoryStreamIsReported()
+    {
+        using var fixture = new TempTree("issue163");
+        EmitFixture.EmitApplication(Path.Combine(fixture.Root, "App.dll"), "App", (Path.Combine(fixture.Root, "Program.cs"), StreamThenDiskProgram));
+
+        var result = DataFlowAnalyzer.Analyze(Path.Combine(fixture.Root, "App.dll"));
+
+        Assert.Equal(["Bytes WriteAllBytes", "Main Save", "MoveNext WriteAllBytesAsync", "WriteTo WriteTo"], FileSinks(result, "cli"));
+    }
+
+    private static List<string> FileSinks(DataFlowResult result, string sourceCategory)
+    {
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        return result.Slices
+            .Where(slice => slice.SinkCategory == "file" && slice.SourceCategory == sourceCategory)
+            .Select(slice => $"{nodes[slice.SinkId].MethodName} {nodes[slice.SinkId].Name}")
+            .Order(StringComparer.Ordinal)
+            .ToList();
+    }
+
     // The interprocedural shape: the wrapper forwards its destination parameter, so the
     // summary records the sink parameter without the destination type — the call site that
     // passes a MemoryStream must not fire, the one passing a file stream must.
