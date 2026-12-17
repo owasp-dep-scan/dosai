@@ -77,8 +77,10 @@ public sealed class Issue182CryptoBoundSymbolTests
     {
         var result = Analyze(Program);
 
+        var declaration = LineOf("enum Order");
+        var read = LineOf("= Order.Random");
         Assert.DoesNotContain(result.Findings, finding => finding.RuleId == "DOSAI-CRYPTO-INSECURE-RNG" &&
-            finding.Location.LineNumber is 5 or 16);
+            (finding.Location.LineNumber == declaration || finding.Location.LineNumber == read));
         Assert.DoesNotContain(result.Findings, finding => finding.RuleId == "DOSAI-CRYPTO-WEAK-HASH-MD5");
         Assert.DoesNotContain(result.Findings, finding => finding.RuleId == "DOSAI-CRYPTO-WEAK-HASH-SHA1");
         Assert.DoesNotContain(result.Operations, operation => (operation.Symbol ?? "").Contains("Order.Random", StringComparison.Ordinal));
