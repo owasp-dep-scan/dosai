@@ -1624,14 +1624,6 @@ public static partial class CryptoAnalyzer
     private static CryptoClassification? ClassifyCryptoSymbol(string symbol, string code, string source) =>
         ClassifyCryptoSymbol(null, symbol, code, source);
 
-    /// <summary>
-    ///     Classifies a symbol the walk bound. A bound symbol is judged by what it is, not by
-    ///     its text: an enum member named <c>Random</c>, a source class named <c>Random</c>,
-    ///     a call into a namespace <c>Rand.Core</c> and a method whose parameter type merely
-    ///     mentions <c>System.Security.Cryptography</c> carry crypto words in their rendered
-    ///     text, and none of them is a crypto API (issue #182). A symbol that binds to nothing
-    ///     (an error type) keeps the text classification the line fallback relies on.
-    /// </summary>
     /// <summary>Whether <paramref name="type" /> is one of the framework crypto surfaces the text classifier was written for, <c>System.Random</c> included: the types whose members a bound walk may classify by their text. Judged on the namespace chain's names, without rendering the type.</summary>
     private static bool IsCryptoFrameworkType(ITypeSymbol type)
     {
@@ -1684,6 +1676,14 @@ public static partial class CryptoAnalyzer
         symbolText.StartsWith(prefix + ".", StringComparison.Ordinal) ||
         symbolText.StartsWith(prefix + "(", StringComparison.Ordinal);
 
+    /// <summary>
+    ///     Classifies a symbol the walk bound. A bound symbol is judged by what it is, not by
+    ///     its text: an enum member named <c>Random</c>, a source class named <c>Random</c>,
+    ///     a call into a namespace <c>Rand.Core</c> and a method whose parameter type merely
+    ///     mentions <c>System.Security.Cryptography</c> carry crypto words in their rendered
+    ///     text, and none of them is a crypto API (issue #182). A symbol that binds to nothing
+    ///     (an error type) keeps the text classification the line fallback relies on.
+    /// </summary>
     private static CryptoClassification? ClassifyCryptoSymbol(ISymbol? boundSymbol, string symbol, string code, string source)
     {
         if (boundSymbol?.ContainingType is { } containingType &&

@@ -804,12 +804,6 @@ public sealed partial class PackageUrlResolver
             ? null
             : _packageFolderPurlsByPath.GetOrAdd(assemblyPath, static (path, self) => self.PhysicalPackageFolderOf(path) is { } folder ? BuildNuGetPurl(folder.Name, folder.Version) : null, this);
 
-    /// <summary>
-    ///     Whether <paramref name="path" /> names an assembly file. The folder rule answers for
-    ///     assemblies only: a source file that happens to sit under a <c>packages/&lt;name&gt;/&lt;version&gt;/</c>
-    ///     shaped path (an application checked out under such a folder) is the application's
-    ///     code, and its <c>using</c> rows must not take the folder's purl.
-    /// </summary>
     /// <summary>Whether a path segment names a package's own content folder (<c>lib</c>, <c>tools</c>, …): a scan root inside one asks about that package.</summary>
     private static bool IsPackageContentSegment(string segment) =>
         segment.Equals("lib", StringComparison.OrdinalIgnoreCase) ||
@@ -820,6 +814,12 @@ public sealed partial class PackageUrlResolver
         segment.Equals("analyzers", StringComparison.OrdinalIgnoreCase) ||
         segment.Equals("build", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    ///     Whether <paramref name="path" /> names an assembly file. The folder rule answers for
+    ///     assemblies only: a source file that happens to sit under a <c>packages/&lt;name&gt;/&lt;version&gt;/</c>
+    ///     shaped path (an application checked out under such a folder) is the application's
+    ///     code, and its <c>using</c> rows must not take the folder's purl.
+    /// </summary>
     private static bool IsAssemblyPath(string path) =>
         path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
@@ -1685,6 +1685,11 @@ public sealed partial class PackageUrlResolver
         }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>> MissingHintPathCache = new(SafeFileRead.PathComparer);
+
+    /// <summary>Forgets every per-root missing-hint-path decision (see <see cref="TargetFrameworkDetection.ResetCaches" />).</summary>
+    internal static void ResetMissingHintPathCache() => MissingHintPathCache.Clear();
+
     /// <summary>
     ///     The file references whose hint-path file is absent from the tree: a legacy project
     ///     naming a package assembly under an unrestored <c>packages/</c> folder, by simple
@@ -1695,11 +1700,6 @@ public sealed partial class PackageUrlResolver
     ///     sibling project's restore output of the same simple name is that assembly
     ///     (issue #181), which is what the partition's cross-family offers lend it.
     /// </summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>> MissingHintPathCache = new(SafeFileRead.PathComparer);
-
-    /// <summary>Forgets every per-root missing-hint-path decision (see <see cref="TargetFrameworkDetection.ResetCaches" />).</summary>
-    internal static void ResetMissingHintPathCache() => MissingHintPathCache.Clear();
-
     internal static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> MissingHintPathReferences(string? root)
     {
         if (string.IsNullOrWhiteSpace(root))
