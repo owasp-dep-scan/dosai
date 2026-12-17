@@ -173,7 +173,7 @@ public sealed class Issue165ControlSourceTests
         // The fixture must bind the controls, or the name fallback matches txtViewer.Text for
         // the wrong reason and the test proves nothing about binding.
         AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown|ToolStripControlHost)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, DeskControlReads);
         Assert.True(missing.Count == 0,
@@ -211,7 +211,7 @@ public sealed class Issue165ControlSourceTests
         var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(VbCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtViewer.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown|ToolStripControlHost)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, VbControlReads);
         Assert.True(missing.Count == 0,
@@ -353,11 +353,28 @@ public sealed class Issue165ControlSourceTests
             public class Form : Control { }
             public class ProgressBar : Control { public int Value { get; set; } }
             public class NumericUpDown : Control { public decimal Value { get; set; } }
+            public class ToolStripItem { public virtual string Text { get; set; } = ""; }
+            public class ToolStripLabel : ToolStripItem { }
+            public class ToolStripControlHost : ToolStripItem { public override string Text { get; set; } = ""; }
+            public class ToolStripTextBox : ToolStripControlHost { }
+        }
+
+        namespace System.Web.UI.WebControls
+        {
+            public class HiddenField { public virtual string Value { get; set; } = ""; }
+            public class ListItem { public string Text { get; set; } = ""; public string Value { get; set; } = ""; }
+            public class ServerValidateEventArgs { public string Value { get; } = ""; }
         }
 
         namespace System.Web.UI.HtmlControls
         {
-            public class HtmlInputHidden { public string Value { get; set; } = ""; }
+            public class HtmlInputControl { public virtual string Value { get; set; } = ""; }
+            public class HtmlInputHidden : HtmlInputControl { }
+            public class HtmlInputFile : HtmlInputControl { public override string Value { get; set; } = ""; }
+            public class HtmlInputButton : HtmlInputControl { }
+            public class HtmlInputSubmit : HtmlInputButton { }
+            public class HtmlInputImage : HtmlInputControl { }
+            public class HtmlInputCheckBox : HtmlInputControl { }
         }
 
         namespace System.Windows.Controls.Primitives
@@ -403,7 +420,16 @@ public sealed class Issue165ControlSourceTests
                     Process.Start(new System.Windows.Controls.ProgressBar().Value.ToString());
                     Process.Start(new System.Windows.Controls.Primitives.ScrollBar().Value.ToString());
                     Process.Start(ShownProgress(new System.Windows.Controls.ProgressBar()).ToString());
+                    Process.Start(new ToolStripTextBox().Text);
+                    Process.Start(new ToolStripLabel().Text);
+                    Process.Start(new System.Web.UI.WebControls.HiddenField().Value);
+                    Process.Start(new System.Web.UI.WebControls.ListItem().Text);
+                    Process.Start(new System.Web.UI.WebControls.ServerValidateEventArgs().Value);
                     Process.Start(new System.Web.UI.HtmlControls.HtmlInputHidden().Value);
+                    Process.Start(new System.Web.UI.HtmlControls.HtmlInputFile().Value);
+                    Process.Start(new System.Web.UI.HtmlControls.HtmlInputSubmit().Value);
+                    Process.Start(new System.Web.UI.HtmlControls.HtmlInputImage().Value);
+                    Process.Start(new System.Web.UI.HtmlControls.HtmlInputCheckBox().Value);
                 }
 
                 private static double ShownProgress(System.Windows.Controls.ProgressBar bar) => bar.Value;
@@ -423,14 +449,14 @@ public sealed class Issue165ControlSourceTests
         Assert.True(present.Count == 0,
             "input-taking control reads did not become sources:\n" + string.Join("\n", present));
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
-        var inputReads = new[] { "SelectedValue", "Slider().Value", "DatePicker().Text", "HtmlInputHidden().Value" };
+        var inputReads = new[] { "SelectedValue", "Slider().Value", "DatePicker().Text", "ToolStripTextBox().Text", "HiddenField().Value", "ListItem().Text", "ServerValidateEventArgs().Value", "HtmlInputHidden().Value", "HtmlInputFile().Value" };
         var missing = inputReads
             .Where(read => !result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
             .ToList();
         Assert.True(missing.Count == 0,
             "input-taking control reads did not become sources:\n" + string.Join("\n", missing));
 
-        var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text", "Controls.ProgressBar().Value", "ScrollBar().Value", "ShownProgress(" };
+        var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text", "Controls.ProgressBar().Value", "ScrollBar().Value", "ShownProgress(", "ToolStripLabel().Text", "HtmlInputSubmit().Value", "HtmlInputImage().Value", "HtmlInputCheckBox().Value" };
         var unexpected = displayReads
             .Where(read => result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
             .ToList();
