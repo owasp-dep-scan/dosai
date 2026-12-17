@@ -52,7 +52,8 @@ findings in the named shapes, plus the diagnostics additions.
 - A legacy project whose hint-path assembly file is absent binds its calls against
   a sibling project family's restore copy of the same simple assembly when its own
   family has none, keeping its own hint-path purl; the unresolved-call diagnostic
-  names the absent hint path (issue #181).
+  names the absent hint path (issue #181). A hint path in a file that the project
+  imports counts like its own.
 - A scan root at a repository folder holding only a project file beside the
   packages answers the packages: a bare project file is not application code.
 

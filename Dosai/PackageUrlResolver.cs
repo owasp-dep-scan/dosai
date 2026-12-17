@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -1609,7 +1610,7 @@ public sealed partial class PackageUrlResolver
                 count++;
             }
 
-            count += ReadFileReferences(document, tables);
+            count += ReadFileReferences(filePath, tables);
             if (count > 0)
             {
                 Diagnostics.Add($"Resolved {count} package purl(s) from project references in {Path.GetFileName(filePath)}.");
@@ -1632,29 +1633,11 @@ public sealed partial class PackageUrlResolver
     ///     framework's reference assemblies are not a package either.
     /// </summary>
     /// <returns>How many package purls the hint paths named.</returns>
-    private int ReadFileReferences(XDocument document, PackageTables tables)
+    private int ReadFileReferences(string projectFile, PackageTables tables)
     {
         var count = 0;
-        // By local name: a legacy project file puts every element in the MSBuild namespace.
-        foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
+        foreach (var (name, file) in FileReferencesOf(_root, projectFile))
         {
-            var include = reference.Attribute("Include")?.Value.Trim();
-            var hintPath = (reference.Attribute("HintPath")?.Value ?? reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value)?.Trim();
-            var includeIsFile = include is not null && IsAssemblyFile(include);
-            var file = !string.IsNullOrEmpty(hintPath) ? hintPath : includeIsFile ? include : null;
-            if (string.IsNullOrEmpty(file) || IsFrameworkReferenceAssemblyPath(file))
-            {
-                continue;
-            }
-
-            // The assembly's simple name: the item's identity (`Serilog, Version=2.0.0.0, ...`),
-            // else the file's name.
-            var name = !string.IsNullOrEmpty(include) && !includeIsFile ? include.Split(',', 2)[0].Trim() : WithoutAssemblyExtension(Path.GetFileName(file.Replace('\\', '/').AsSpan())).ToString();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                continue;
-            }
-
             if (PackageFolderOf(file) is var (packageName, version))
             {
                 var purl = BuildNuGetPurl(packageName, version);
@@ -1670,6 +1653,36 @@ public sealed partial class PackageUrlResolver
         }
 
         return count;
+    }
+
+    /// <summary>
+    ///     The assembly files a project's <c>&lt;Reference&gt;</c> items name, by the assembly's
+    ///     simple name: the project's own items and those of every file it imports
+    ///     (<see cref="MsBuildImports" />), whose relative paths are the project's as well.
+    /// </summary>
+    private static IEnumerable<(string Name, string File)> FileReferencesOf(string root, string projectFile)
+    {
+        var segments = MsBuildImports.ExpandProject(root, Path.GetDirectoryName(projectFile) ?? root, projectFile, string.Empty);
+        foreach (var (_, item, _) in MsBuildImports.Items(segments, "Reference"))
+        {
+            var attributes = MsBuildImports.Attributes(item);
+            var include = WebUtility.HtmlDecode(attributes.GetValueOrDefault("Include"))?.Trim();
+            var hintPath = WebUtility.HtmlDecode(attributes.GetValueOrDefault("HintPath") ?? ExternAliases.ChildValue(item, "HintPath"))?.Trim();
+            var includeIsFile = include is not null && IsAssemblyFile(include);
+            var file = !string.IsNullOrEmpty(hintPath) ? hintPath : includeIsFile ? include : null;
+            if (string.IsNullOrEmpty(file) || IsFrameworkReferenceAssemblyPath(file))
+            {
+                continue;
+            }
+
+            // The assembly's simple name: the item's identity (`Serilog, Version=2.0.0.0, ...`),
+            // else the file's name.
+            var name = !string.IsNullOrEmpty(include) && !includeIsFile ? include.Split(',', 2)[0].Trim() : WithoutAssemblyExtension(Path.GetFileName(file.Replace('\\', '/').AsSpan())).ToString();
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                yield return (name, file);
+            }
+        }
     }
 
     /// <summary>
@@ -1729,51 +1742,28 @@ public sealed partial class PackageUrlResolver
                      .SelectMany(extension => SafeFileRead.EnumerateTreeFiles(rootFull, "*" + extension)
                          .Where(file => !MsBuildImports.IsUnderBuildDirectory(rootFull, file))))
         {
-                XDocument document;
-                try
-                {
-                    using var stream = SafeFileRead.OpenRead(projectFile);
-                    document = XDocument.Load(stream);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException)
+            var projectDirectory = Path.GetDirectoryName(projectFile) ?? root;
+            foreach (var (name, file) in FileReferencesOf(rootFull, projectFile))
+            {
+                // An unevaluated MSBuild property ($(PackagesDir)) cannot be judged
+                // missing: the file may well be there once the build evaluates it.
+                if (file.Contains('$'))
                 {
                     continue;
                 }
 
-                var projectDirectory = Path.GetDirectoryName(projectFile) ?? root;
-                foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
+                var resolved = Path.GetFullPath(Path.Combine(projectDirectory, file.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar)));
+                if (!resolved.StartsWith(rootFull + Path.DirectorySeparatorChar, SafeFileRead.PathComparison) &&
+                    !string.Equals(resolved, rootFull, SafeFileRead.PathComparison))
                 {
-                    var include = reference.Attribute("Include")?.Value.Trim();
-                    var hintPath = (reference.Attribute("HintPath")?.Value ?? reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value)?.Trim();
-                    var includeIsFile = include is not null && IsAssemblyFile(include);
-                    var file = !string.IsNullOrEmpty(hintPath) ? hintPath : includeIsFile ? include : null;
-                    // An unevaluated MSBuild property ($(PackagesDir)) cannot be judged
-                    // missing: the file may well be there once the build evaluates it.
-                    if (string.IsNullOrEmpty(file) || file.Contains('$') || IsFrameworkReferenceAssemblyPath(file))
-                    {
-                        continue;
-                    }
-
-                    var resolved = Path.GetFullPath(Path.Combine(projectDirectory, file.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar)));
-                    if (!resolved.StartsWith(rootFull + Path.DirectorySeparatorChar, SafeFileRead.PathComparison) &&
-                        !string.Equals(resolved, rootFull, SafeFileRead.PathComparison))
-                    {
-                        continue;
-                    }
-
-                    if (File.Exists(resolved))
-                    {
-                        continue;
-                    }
-
-                    var name = !string.IsNullOrEmpty(include) && !includeIsFile
-                        ? include.Split(',', 2)[0].Trim()
-                        : WithoutAssemblyExtension(Path.GetFileName(file.Replace('\\', '/').AsSpan())).ToString();
-                    if (!string.IsNullOrWhiteSpace(name) && seen.Add((name, file)))
-                    {
-                        missing.Add((name, file, projectDirectory));
-                    }
+                    continue;
                 }
+
+                if (!File.Exists(resolved) && seen.Add((name, file)))
+                {
+                    missing.Add((name, file, projectDirectory));
+                }
+            }
         }
 
         return missing;

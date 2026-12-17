@@ -38,6 +38,34 @@ public sealed class Issue181CrossFamilyHintPathTests
         </Project>
         """;
 
+    // A hint path in an imported file is relative to the project, not to that file.
+    private const string ImportingProject = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+          <Import Project="..\References.props" />
+          <PropertyGroup>
+            <OutputType>Library</OutputType>
+            <RootNamespace>Legacy.Tests</RootNamespace>
+            <AssemblyName>Legacy.Tests</AssemblyName>
+            <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+          </PropertyGroup>
+          <ItemGroup>
+            <Compile Include="LegacyChecks.cs" />
+          </ItemGroup>
+          <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+        </Project>
+        """;
+
+    private const string ImportedReferences = """
+        <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+          <ItemGroup>
+            <Reference Include="Microsoft.VisualStudio.TestPlatform.TestFramework">
+              <HintPath>..\packages\MSTest.TestFramework.2.2.10\lib\net45\Microsoft.VisualStudio.TestPlatform.TestFramework.dll</HintPath>
+            </Reference>
+          </ItemGroup>
+        </Project>
+        """;
+
     private const string LegacyChecks = """
         using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -121,11 +149,11 @@ public sealed class Issue181CrossFamilyHintPathTests
         }
         """;
 
-    private static void WriteLegacy(string root)
+    private static void WriteLegacy(string root, string project = LegacyProject)
     {
         var legacy = Path.Combine(root, "legacy");
         Directory.CreateDirectory(legacy);
-        File.WriteAllText(Path.Combine(legacy, "Legacy.Tests.csproj"), LegacyProject);
+        File.WriteAllText(Path.Combine(legacy, "Legacy.Tests.csproj"), project);
         File.WriteAllText(Path.Combine(legacy, "LegacyChecks.cs"), LegacyChecks);
     }
 
@@ -247,6 +275,21 @@ public sealed class Issue181CrossFamilyHintPathTests
         var siblingCall = AreEqualCall(slice, "SiblingChecks");
         Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, siblingCall.EvidenceKind);
         Assert.Equal("pkg:nuget/MSTest.TestFramework@3.8.3", siblingCall.Purl);
+    }
+
+    [Fact]
+    public void Methods_HintPathInAnImportedFile_BindsTheSiblingRestoreCopyAndKeepsItsOwnPurl()
+    {
+        using var fixture = new TempTree("issue181");
+        WriteLegacy(fixture.Root, ImportingProject);
+        File.WriteAllText(Path.Combine(fixture.Root, "References.props"), ImportedReferences);
+        WriteSibling(fixture.Root);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        var legacyCall = AreEqualCall(slice, "LegacyChecks");
+        Assert.Equal(AnalysisEvidenceKind.SourceRoslynDirect, legacyCall.EvidenceKind);
+        Assert.Equal("pkg:nuget/MSTest.TestFramework@2.2.10", legacyCall.Purl);
     }
 
     [Fact]
