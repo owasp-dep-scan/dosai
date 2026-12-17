@@ -64,8 +64,11 @@ findings in the named shapes, plus the diagnostics additions.
 
 ## Dependency flows
 
-- `--dependency-flows reachable` starts its walk from the dependency types the
-  source pass named in addition to application assemblies, so an unbuilt program's
-  package calls keep their bodies. When neither seed exists the walk keeps every
-  dependency body and the report's `Diagnostics` says reachable fell back to
+- `--dependency-flows reachable` starts its walk from what the source pass saw in
+  addition to application assemblies: the members the C# and Visual Basic sources call
+  or read, with the implementations those calls dispatch to, the base constructors of
+  the program's own types, and the dependency types its nodes name. What a call reaches
+  stays in whether or not a tainted value passes through the call. F# sources give the
+  walk no starting point. When nothing in the source reaches a package the walk keeps
+  every dependency body and the report's `Diagnostics` says reachable fell back to
   analyzing all of them (issue #183).

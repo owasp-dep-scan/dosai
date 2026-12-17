@@ -415,6 +415,9 @@ public sealed class DataFlowResult
     ///     framework) holds the same flow. Not serialized.
     /// </summary>
     internal HashSet<(string AssemblyPath, string Fingerprint, int Claim)> ConsumedSinkClaims { get; } = [];
+
+    /// <summary>What the source pass saw the program call, filled for <c>--dependency-flows reachable</c> alone. Not serialized.</summary>
+    internal SourceReachSeeds? ReachSeeds { get; set; }
 }
 
 public static partial class DataFlowAnalyzer
@@ -788,6 +791,15 @@ public static partial class DataFlowAnalyzer
         // the assembly pass drops the duplicates (issue #131).
         result.SliceFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
         result.SliceNameFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
+        if (DependencyFlowScope.For(assemblyOnlyInput: sourcesToInspect.Count == 0) == DependencyFlowMode.Reachable)
+        {
+            result.ReachSeeds = new SourceReachSeeds();
+            foreach (var compilation in csharpCompilations.Concat<Compilation>(vbCompilations))
+            {
+                result.ReachSeeds.AddBaseConstructors(compilation);
+            }
+        }
+
         var graph = new DataFlowGraphBuilder(result, purlResolver, path);
 
         var frameworkSeeds = new FrameworkTaintSeedIndex(frameworkResult.TaintSeeds);
@@ -3651,6 +3663,11 @@ public static partial class DataFlowAnalyzer
                 graph.RecordDiagnostic($"Data-flow walker hit the {MaxAnalysisDepth}-level nesting budget near {DescribeMethodContext(_currentMethod)}; deeper operations in that member were skipped.");
             }
 
+            if (operation is not null)
+            {
+                graph.ReachSeeds?.Add(operation);
+            }
+
             base.Visit(operation);
         }
 
@@ -4412,6 +4429,11 @@ public static partial class DataFlowAnalyzer
             if (call.Kind != UnboundCallKind.Candidates)
             {
                 return true;
+            }
+
+            foreach (var candidate in call.Narrowed)
+            {
+                graph.ReachSeeds?.AddCall(candidate);
             }
 
             if (call.IsLateBound)
@@ -6574,6 +6596,8 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>"file|methodName" → method id, for resolving entry points without a MethodId.</summary>
         public IReadOnlyDictionary<string, string> MethodIdsByFileMethod => _methodIdsByFileMethod;
+
+        public SourceReachSeeds? ReachSeeds => result.ReachSeeds;
 
         /// <summary>
         ///     The innermost anonymous or local function whose body the current walk is inside,

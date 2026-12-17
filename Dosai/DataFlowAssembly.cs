@@ -314,13 +314,14 @@ public static partial class DataFlowAnalyzer
             return;
         }
 
-        // The walk starts from two seed sets (issue #183): every method of an application
-        // assembly among the files, and the methods of the dependency types the source pass
-        // named (a `new DbString` in an unbuilt program is application code reaching the
-        // package, although no application assembly exists to start from). With neither —
-        // every file a package, and the source naming no dependency type — there is nothing
-        // to measure reachability from: every dependency method stays in, and the report
-        // says so instead of silently matching `--dependency-flows all`.
+        // The walk starts from the application's code (issue #183): every method of an
+        // application assembly among the files, the members the source calls or reads, and the
+        // methods of the dependency types the source pass's nodes name (a `new DbString` in an
+        // unbuilt program is application code reaching the package, although no application
+        // assembly exists to start from). With none of them — every file a package, and nothing
+        // in the source reaching one — there is nothing to measure reachability from: every
+        // dependency method stays in, and the report says so instead of silently matching
+        // `--dependency-flows all`.
         var hasApplicationAssembly = isDependency.Contains(false);
 
         var reach = new DependencyReachIndex();
@@ -394,7 +395,6 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        var sourceSeeded = 0;
         var seedTypes = SourceDependencyTypeNames(result);
         if (seedTypes.Count > 0)
         {
@@ -410,16 +410,34 @@ public static partial class DataFlowAnalyzer
                 {
                     if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(CanonicalSeedName(typeName)))
                     {
-                        sourceSeeded++;
                         Reach([(index, handle)]);
                     }
                 }
             }
         }
 
-        if (!hasApplicationAssembly && sourceSeeded == 0)
+        if (result.ReachSeeds is { } seeds)
         {
-            result.Diagnostics.Add("--dependency-flows reachable found no application code to start from (no application assembly among the analyzed files and no source-analysis node names a dependency type), so every method body in dependency assemblies was analyzed; for dependency code this report matches --dependency-flows all.");
+            foreach (var typeName in seeds.InstantiatedTypes)
+            {
+                Reach(reach.Admit(typeName));
+            }
+
+            foreach (var (type, field) in seeds.ReadFields)
+            {
+                Reach(reach.StoresOf(type, field));
+            }
+
+            foreach (var (type, member, parameterCount, isVirtual) in seeds.Calls)
+            {
+                Reach(reach.DefinitionsOf(type, member, parameterCount));
+                Reach(reach.RecordDispatchKey(type, type, member, parameterCount, isVirtual));
+            }
+        }
+
+        if (!hasApplicationAssembly && queue.Count == 0)
+        {
+            result.Diagnostics.Add("--dependency-flows reachable found no application code to start from (no application assembly among the analyzed files, and nothing in the source reaches a dependency method), so every method body in dependency assemblies was analyzed; for dependency code this report matches --dependency-flows all.");
             return;
         }
 
@@ -1014,6 +1032,14 @@ public static partial class DataFlowAnalyzer
 
             return legacyIndex.TryGetValue(legacy, out var legacyMembers) ? legacyMembers : [];
         }
+
+        /// <summary>The definitions of a member named by its declaring type's full nesting chain, as <see cref="Targets" /> finds an instruction's.</summary>
+        public IEnumerable<(int, MethodDefinitionHandle)> DefinitionsOf(string qualifiedType, string member, int parameters) =>
+            _methods.TryGetValue(MethodKeyText(OpenName(qualifiedType), member, parameters), out var members) ? members : [];
+
+        /// <summary>The methods that store a field, named as <see cref="DefinitionsOf" /> names a member.</summary>
+        public IEnumerable<(int, MethodDefinitionHandle)> StoresOf(string qualifiedType, string field) =>
+            _storesByField.TryGetValue($"{OpenName(qualifiedType)}\u001f{field}", out var methods) ? methods : [];
 
         /// <summary>
         ///     Collects one assembly's types into the inheritance table: every analyzed
