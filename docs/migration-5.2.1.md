@@ -18,7 +18,8 @@ findings in the named shapes, plus the diagnostics additions.
   among the input-bearing controls only. A `Label`, `Button`, `TextBlock`, a form's
   own title and a `ProgressBar` are display, not input, and stop being `webforms`
   sources; WPF `ComboBox.SelectedValue` and `Slider.Value`, declared on `Selector`
-  and `RangeBase` under `System.Windows.Controls.Primitives`, become sources. A
+  and `RangeBase` under `System.Windows.Controls.Primitives`, become sources, and a
+  WPF `ProgressBar` or `ScrollBar`, which inherits that `Value`, does not. A
   field whose bound type is a framework container (`Lazy<string>`,
   `KeyValuePair<,>`) named like a control is no longer a source by its name. A
   Visual Basic `WithEvents` control read is a source again, like the same control as

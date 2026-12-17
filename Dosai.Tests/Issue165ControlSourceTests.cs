@@ -192,7 +192,7 @@ public sealed class Issue165ControlSourceTests
         var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(WpfCorpusPath));
 
         AssertFixtureBoundTheControlRead(result, "txtName.Text");
-        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider)\.(Text|Value|SelectedValue)$" });
+        Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider|DatePicker)\.(Text|Value|SelectedValue)$" });
         Assert.Contains(result.Patterns.Sources, pattern => pattern is { Match: DataFlowMatchKind.Regex, Pattern: @"^System\.Windows\.Controls\.Primitives\.(TextBoxBase|Selector|RangeBase)\.(Text|Value|SelectedValue)$" });
 
         var missing = MissingControlReadSlices(result, WpfControlReads);
@@ -364,6 +364,7 @@ public sealed class Issue165ControlSourceTests
         {
             public class Selector { public object SelectedValue { get; set; } }
             public class RangeBase { public double Value { get; set; } }
+            public class ScrollBar : RangeBase { }
         }
 
         namespace System.Windows.Controls
@@ -371,6 +372,8 @@ public sealed class Issue165ControlSourceTests
             public class TextBlock { public string Text { get; set; } = ""; }
             public class ComboBox : Primitives.Selector { }
             public class Slider : Primitives.RangeBase { }
+            public class ProgressBar : Primitives.RangeBase { }
+            public class DatePicker { public string Text { get; set; } = ""; }
         }
 
         namespace App
@@ -396,8 +399,14 @@ public sealed class Issue165ControlSourceTests
                     Process.Start((string)new System.Windows.Controls.ComboBox().SelectedValue);
                     Process.Start(new System.Windows.Controls.Slider().Value.ToString());
                     Process.Start(new System.Windows.Controls.TextBlock().Text);
+                    Process.Start(new System.Windows.Controls.DatePicker().Text);
+                    Process.Start(new System.Windows.Controls.ProgressBar().Value.ToString());
+                    Process.Start(new System.Windows.Controls.Primitives.ScrollBar().Value.ToString());
+                    Process.Start(ShownProgress(new System.Windows.Controls.ProgressBar()).ToString());
                     Process.Start(new System.Web.UI.HtmlControls.HtmlInputHidden().Value);
                 }
+
+                private static double ShownProgress(System.Windows.Controls.ProgressBar bar) => bar.Value;
             }
         }
         """;
@@ -414,16 +423,55 @@ public sealed class Issue165ControlSourceTests
         Assert.True(present.Count == 0,
             "input-taking control reads did not become sources:\n" + string.Join("\n", present));
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
-        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("SelectedValue", StringComparison.Ordinal));
-        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("Slider().Value", StringComparison.Ordinal));
-        Assert.Contains(result.Slices, slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains("HtmlInputHidden().Value", StringComparison.Ordinal));
+        var inputReads = new[] { "SelectedValue", "Slider().Value", "DatePicker().Text", "HtmlInputHidden().Value" };
+        var missing = inputReads
+            .Where(read => !result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
+            .ToList();
+        Assert.True(missing.Count == 0,
+            "input-taking control reads did not become sources:\n" + string.Join("\n", missing));
 
-        var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text" };
+        var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text", "Controls.ProgressBar().Value", "ScrollBar().Value", "ShownProgress(" };
         var unexpected = displayReads
             .Where(read => result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
             .ToList();
         Assert.True(unexpected.Count == 0,
             "display-only control reads became webforms sources:\n" + string.Join("\n", unexpected));
+    }
+
+    private const string WpfCaptionProgram = """
+        using System.Diagnostics;
+        using System.Windows.Controls;
+
+        namespace App;
+
+        public class SearchBox { public string Text { get; set; } = ""; }
+
+        public static class Program
+        {
+            private static readonly TextBlock txtCaption = new();
+            private static readonly SearchBox txtSearch = new();
+
+            public static void Main()
+            {
+                Process.Start(txtCaption.Text);
+                Process.Start(txtSearch.Text);
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_WpfTextBlockFieldNamedLikeAControl_IsNotAWebFormsSource()
+    {
+        using var fixture = new TempTree("issue165");
+        var lib = Path.Combine(fixture.Root, "lib");
+        Directory.CreateDirectory(lib);
+        EmitFixture.Emit(lib, "PresentationFramework", """namespace System.Windows.Controls { public class TextBlock { public string Text { get; set; } = ""; } }""", "TextBlock.cs");
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), WpfCaptionProgram);
+
+        var result = DataFlowAnalyzer.Analyze(fixture.Root);
+
+        var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
+        Assert.Equal(["txtSearch.Text"], result.Slices.Where(slice => slice.SourceCategory == "webforms").Select(slice => nodes[slice.SourceId].Code));
     }
 
     // The review's Visual Basic shape: a WithEvents member arrives as a property (the

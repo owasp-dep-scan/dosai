@@ -89,6 +89,14 @@ public sealed class DataFlowPattern
     [System.Text.Json.Serialization.JsonIgnore]
     public bool ReceiverNameOnly { get; set; }
     /// <summary>
+    ///     Sources only: the controls, with the types derived from them, whose reads the pattern
+    ///     does not judge. They inherit the member it names but show a value no user enters: a
+    ///     WPF <c>ProgressBar</c> has the same <c>RangeBase.Value</c> as a <c>Slider</c>. Kept
+    ///     out of the report, as <see cref="UnboundOnly" />.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string> ExcludedReceiverTypes { get; set; } = [];
+    /// <summary>
     ///     Sinks only: the pattern judges a copy into a caller-chosen destination, so it does
     ///     not judge a copy whose destination argument's static type is
     ///     <c>System.IO.MemoryStream</c> — an upload buffered in memory writes no file, however
@@ -1081,11 +1089,35 @@ public static partial class DataFlowAnalyzer
         _ => instance.Type is IErrorTypeSymbol,
     };
 
-    /// <summary>Whether <paramref name="type" /> comes from a framework assembly (<c>System.*</c>, <c>mscorlib</c>, <c>netstandard</c>), whose bound control patterns are exhaustive for the controls it ships.</summary>
+    /// <summary>Whether <paramref name="type" /> comes from a framework assembly (<c>System.*</c>, <c>mscorlib</c>, <c>netstandard</c>, WPF's <c>PresentationFramework</c>), whose bound control patterns are exhaustive for the controls it ships.</summary>
     private static bool IsFrameworkType(ITypeSymbol? type) =>
         type is INamedTypeSymbol named && named.ContainingAssembly is { } assembly &&
         (assembly.Identity.Name.StartsWith("System.", StringComparison.Ordinal) ||
-         assembly.Identity.Name is "mscorlib" or "netstandard");
+         assembly.Identity.Name is "mscorlib" or "netstandard" or "PresentationFramework");
+
+    /// <summary>
+    ///     Whether <paramref name="read" /> takes its member from a control that
+    ///     <paramref name="pattern" /> leaves out (<see cref="DataFlowPattern.ExcludedReceiverTypes" />).
+    ///     One decision for the summary collector's matcher and the graph walk's, as
+    ///     <see cref="ReceiverIsFieldOrUnbound" />.
+    /// </summary>
+    private static bool ExcludesReceiver(DataFlowPattern pattern, IOperation read)
+    {
+        if (pattern.ExcludedReceiverTypes.Count == 0)
+        {
+            return false;
+        }
+
+        for (var type = (read as IMemberReferenceOperation)?.Instance?.Type; type is not null; type = type.BaseType)
+        {
+            if (pattern.ExcludedReceiverTypes.Contains(Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), StringComparer.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
@@ -1946,8 +1978,8 @@ public static partial class DataFlowAnalyzer
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.WebControls\.(TextBox|ListControl|DropDownList|ListBox|CheckBoxList|RadioButtonList)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Web\.UI\.HtmlControls\.(HtmlInputText|HtmlInputHidden|HtmlTextArea|HtmlSelect)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Forms\.(TextBox|TextBoxBase|MaskedTextBox|RichTextBox|ComboBox|ListBox|CheckedListBox|ListControl|DateTimePicker|NumericUpDown|TrackBar|UpDownBase|DomainUpDown)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "Windows Forms control value" },
-            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
-            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.Primitives\.(TextBoxBase|Selector|RangeBase)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.(TextBox|ComboBox|Slider|DatePicker)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value" },
+            new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Method, Pattern = @"^System\.Windows\.Controls\.Primitives\.(TextBoxBase|Selector|RangeBase)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "WPF control value", ExcludedReceiverTypes = ["System.Windows.Controls.ProgressBar", "System.Windows.Controls.Primitives.ScrollBar"] },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = @"^(?:(?i:this|me)\.)?(?i:(txt|tbx?|textbox|ddl|dropdown|hdn|hidden|input)[A-Za-z0-9_]*)\.(Text|Value|SelectedValue)$", Match = DataFlowMatchKind.Regex, Category = "webforms", Description = "ASP.NET WebForms control value (by control name)", Confidence = "Low", ReceiverNameOnly = true },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Code, Pattern = ".SelectedItem.Value", Match = DataFlowMatchKind.Contains, Category = "webforms", Description = "ASP.NET WebForms selected value" },
             new() { Target = DataFlowPatternTarget.Source, Kind = DataFlowPatternKind.Type, Pattern = "Grpc.Core.ServerCallContext", Match = DataFlowMatchKind.Contains, Category = "rpc", Description = "gRPC server call context" }
@@ -3229,6 +3261,11 @@ public static partial class DataFlowAnalyzer
             {
                 foreach (var pattern in MatchSymbol(symbol, value.Syntax, _sourceSymbols))
                 {
+                    if (ExcludesReceiver(pattern, value))
+                    {
+                        continue;
+                    }
+
                     nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
@@ -6089,6 +6126,11 @@ public static partial class DataFlowAnalyzer
             {
                 foreach (var pattern in MatchSymbol(symbol, operation.Syntax, SourceSymbolsFor()))
                 {
+                    if (ExcludesReceiver(pattern, operation))
+                    {
+                        continue;
+                    }
+
                     nameFallbacks?.RemoveAll(fallback => fallback.Category == pattern.Category);
                     yield return pattern;
                 }
