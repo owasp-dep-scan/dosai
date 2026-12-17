@@ -499,6 +499,190 @@ public sealed class Issue163CopyToSinkTests
         Assert.Equal(["Bytes WriteAllBytes", "Main Save", "MoveNext WriteAllBytesAsync", "WriteTo WriteTo"], FileSinks(result, "cli"));
     }
 
+    private const string KeptInMemoryProgram = """
+        using System;
+        using System.IO;
+
+        namespace CopyApp;
+
+        public class Program
+        {
+            private static readonly MemoryStream Shared = new MemoryStream();
+            private readonly MemoryStream _held = new MemoryStream();
+
+            private MemoryStream Held => _held;
+
+            public static void Main()
+            {
+                Disk();
+                Chosen(true);
+                ChosenInTheCall(true);
+                FileOrMemoryInTheCall(true);
+                GivenOrMemory(null);
+                GivenMemoryOrMemory(null);
+                EitherBuffer(true);
+                StaticField();
+                Returned();
+                Constructed();
+                Parameter(new MemoryStream());
+                Cast(new MemoryStream());
+                Own(Console.OpenStandardInput());
+                new Program().Members();
+                new Program().InstanceDisk(null, null);
+                new Program().InstanceMemory(null);
+            }
+
+            private static void Disk()
+            {
+                using var target = File.Create("input.bin");
+                Console.OpenStandardInput().CopyTo(target);
+            }
+
+            private static void Chosen(bool keep)
+            {
+                using Stream target = keep ? new MemoryStream() : File.Create("input.bin");
+                Console.OpenStandardInput().CopyTo(target);
+            }
+
+            private static void ChosenInTheCall(bool keep)
+            {
+                Console.OpenStandardInput().CopyTo(keep ? new MemoryStream() : File.Create("input.bin"));
+            }
+
+            private static void FileOrMemoryInTheCall(bool keep)
+            {
+                Console.OpenStandardInput().CopyTo(keep ? File.Create("input.bin") : new MemoryStream());
+            }
+
+            private static void GivenOrMemory(Stream given)
+            {
+                Console.OpenStandardInput().CopyTo(given ?? new MemoryStream());
+            }
+
+            private static void GivenMemoryOrMemory(MemoryStream given)
+            {
+                Console.OpenStandardInput().CopyTo(given ?? new MemoryStream());
+            }
+
+            private static void EitherBuffer(bool first)
+            {
+                Console.OpenStandardInput().CopyTo(first ? Shared : Make());
+            }
+
+            private static void StaticField()
+            {
+                Console.OpenStandardInput().CopyTo(Shared);
+            }
+
+            private static MemoryStream Make() => new MemoryStream();
+
+            private static void Returned()
+            {
+                Console.OpenStandardInput().CopyTo(Make());
+            }
+
+            private static void Constructed()
+            {
+                Console.OpenStandardInput().CopyTo(new MemoryStream());
+            }
+
+            private static void Parameter(MemoryStream target)
+            {
+                Console.OpenStandardInput().CopyTo(target);
+            }
+
+            private static void Cast(Stream target)
+            {
+                Console.OpenStandardInput().CopyTo((MemoryStream)target);
+            }
+
+            private static void Own(Stream source)
+            {
+                using var buffer = new MemoryStream();
+                source.CopyTo(buffer);
+            }
+
+            private void Members()
+            {
+                Console.OpenStandardInput().CopyTo(_held);
+                Console.OpenStandardInput().CopyTo(Held);
+            }
+
+            private void InstanceDisk(Stream disk, MemoryStream memory)
+            {
+                Console.OpenStandardInput().CopyTo(disk);
+            }
+
+            private void InstanceMemory(MemoryStream memory)
+            {
+                Console.OpenStandardInput().CopyTo(memory);
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_BuiltTree_CopyIntoADeclaredMemoryStream_IsNotAFileSinkInEitherPass()
+    {
+        using var fixture = new TempTree("issue163");
+        var bin = Path.Combine(fixture.Root, "bin", "Release", "net11.0");
+        Directory.CreateDirectory(bin);
+        var program = Path.Combine(fixture.Root, "Program.cs");
+        File.WriteAllText(program, KeptInMemoryProgram);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ConsoleProject);
+        var build = EmitFixture.EmitApplication(Path.Combine(bin, "App.dll"), "App", (program, KeptInMemoryProgram));
+
+        foreach (var root in new[] { fixture.Root, build })
+        {
+            var result = DataFlowAnalyzer.Analyze(root);
+
+            Assert.Equal(
+                ["Chosen CopyTo", "ChosenInTheCall CopyTo", "Disk CopyTo", "FileOrMemoryInTheCall CopyTo", "GivenOrMemory CopyTo", "InstanceDisk CopyTo"],
+                FileSinks(result, "cli"));
+            Assert.Equal(6, result.Slices.Count);
+        }
+    }
+
+    private const string StoredThenSavedProgram = """
+        using System;
+        using System.IO;
+
+        namespace CopyApp;
+
+        public class Store
+        {
+            private readonly MemoryStream _held = new MemoryStream();
+
+            public void Keep(Stream source) => source.CopyTo(_held);
+
+            public void Save() => File.WriteAllBytes("input.bin", _held.ToArray());
+        }
+
+        public static class Program
+        {
+            private static readonly MemoryStream Shared = new MemoryStream();
+
+            public static void Main()
+            {
+                var store = new Store();
+                store.Keep(Console.OpenStandardInput());
+                store.Save();
+                Console.OpenStandardInput().CopyTo(Shared);
+                File.WriteAllBytes("input.bin", Shared.ToArray());
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_BuildOutputAlone_InputKeptInAFieldIsReportedWhereItIsSaved()
+    {
+        using var fixture = new TempTree("issue163");
+        var build = EmitFixture.EmitApplication(Path.Combine(fixture.Root, "App.dll"), "App", (Path.Combine(fixture.Root, "Program.cs"), StoredThenSavedProgram));
+
+        var result = DataFlowAnalyzer.Analyze(build);
+
+        Assert.Equal(["Main Save", "Main WriteAllBytes"], FileSinks(result, "cli"));
+    }
+
     private static List<string> FileSinks(DataFlowResult result, string sourceCategory)
     {
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
