@@ -2599,7 +2599,7 @@ public static partial class DataFlowAnalyzer
                 var sinkArgumentIndex = dangerous is null
                     ? resolvedArguments.FindIndex(taint => taint is not null)
                     : dangerous.Where(index => index >= 0 && resolvedArguments[index] is not null).DefaultIfEmpty(-1).First();
-                context.AddSlice(sinkTaint, sinkNode, livePatterns.FirstOrDefault(), GetSinkArgumentLabel(resolvedArguments, resolvedReceiver, sinkArgumentIndex), sinkArgumentIndex >= 0 ? sinkArgumentIndex : -1);
+                context.AddSlice(sinkTaint, sinkNode, assemblyPath, livePatterns.FirstOrDefault(), GetSinkArgumentLabel(resolvedArguments, resolvedReceiver, sinkArgumentIndex), sinkArgumentIndex >= 0 ? sinkArgumentIndex : -1);
             }
         }
 
@@ -2675,7 +2675,7 @@ public static partial class DataFlowAnalyzer
                 sinkNode.Properties["summaryMethod"] = summary.Method;
                 context.AddEdges(taint.NodeIds, sinkNode.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var label = sinkParameterIndex == ReceiverIndex ? "receiver" : $"arg{sinkParameterIndex}";
-                context.AddSlice(taint, sinkNode, summaryPattern, label, sinkParameterIndex);
+                context.AddSlice(taint, sinkNode, assemblyPath, summaryPattern, label, sinkParameterIndex);
             }
 
             // Members of an object this method created that the callee sinks (`r.Set(q); r.Go()`):
@@ -2694,7 +2694,7 @@ public static partial class DataFlowAnalyzer
                     memberSink.Properties["summaryMethod"] = summary.Method;
                     memberSink.Properties["receiverMember"] = field.Symbol;
                     context.AddEdges(fieldTaint.NodeIds, memberSink.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
-                    context.AddSlice(fieldTaint, memberSink, memberPattern, "receiver", ReceiverIndex);
+                    context.AddSlice(fieldTaint, memberSink, assemblyPath, memberPattern, "receiver", ReceiverIndex);
                 }
             }
 
@@ -5076,11 +5076,6 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, DataFlowNode> _nodesByKey = new(StringComparer.Ordinal);
         private readonly HashSet<string> _edgeKeys = result.Edges.Select(edge => $"{edge.SourceId}\u001f{edge.TargetId}\u001f{edge.Kind}\u001f{edge.Label}").ToHashSet(StringComparer.Ordinal);
         private readonly HashSet<string> _sliceKeys = result.Slices.Select(slice => $"{slice.SourceId}\u001f{slice.SinkId}\u001f{slice.SinkArgumentIndex}\u001f{slice.SinkArgument}").ToHashSet(StringComparer.Ordinal);
-        // Per fingerprint, how many of the source pass's claims this pass has already
-        // consumed, on the result (see DataFlowResult.ConsumedSinkClaims): one claim covers
-        // one assembly flow, so two calls of one sink inside a claimed statement (the two
-        // arms of a conditional, both anchored on its first line) leave the second flow
-        // standing.
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = result.Edges.GroupBy(edge => edge.SourceId, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         private readonly DataFlowPatternIndex _patternIndex = new(patterns);
         private readonly PackageUrlResolver _purlResolver = sharedPurlResolver ?? PackageUrlResolver.Create(basePath);
@@ -5773,12 +5768,12 @@ public static partial class DataFlowAnalyzer
         /// <summary>
         ///     Whether an assembly flow is one the source pass already claimed: its sink line
         ///     sits inside a claimed span (outside the span's excluded parts), and the claim
-        ///     has not been consumed by an earlier assembly flow of the same fingerprint.
+        ///     has not been consumed by an earlier flow of the same assembly and fingerprint.
         ///     Consumption is what keeps the second of two same-sink calls inside one
         ///     claimed statement — both conditional arms anchor on the statement's first
         ///     line, so no span can tell them apart, but the source pass claimed only one.
         /// </summary>
-        private bool IsClaimedFlow(string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine, int sinkColumn)
+        private bool IsClaimedFlow(string assemblyPath, string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine, int sinkColumn)
         {
             if (claimed.Count == 0)
             {
@@ -5793,7 +5788,7 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                if (result.ConsumedSinkClaims.Add(fingerprint + "\u001f" + index.ToString(CultureInfo.InvariantCulture)))
+                if (result.ConsumedSinkClaims.Add((assemblyPath, fingerprint, index)))
                 {
                     return true;
                 }
@@ -5802,7 +5797,7 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
+        public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, string assemblyPath, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
         {
             var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
             var nodeIdSet = nodeIds.ToHashSet(StringComparer.Ordinal);
@@ -5843,7 +5838,7 @@ public static partial class DataFlowAnalyzer
             var fingerprint = DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
                 && fingerprints.TryGetValue(fingerprint, out var claimed)
-                && IsClaimedFlow(fingerprint, claimed, sinkNode.LineNumber, sinkNode.ColumnNumber))
+                && IsClaimedFlow(assemblyPath, fingerprint, claimed, sinkNode.LineNumber, sinkNode.ColumnNumber))
             {
                 return;
             }

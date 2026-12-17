@@ -585,7 +585,9 @@ dotnet test ./Dosai.sln
   points), so a key that held them reported every built tree's flow once per pass (issue #162).
   A key two genuinely distinct flows share (two calls of one sink name from one chain) is
   resolved by the claimed sink's statement span, and a directive-mapped file decides by key
-  alone.
+  alone. Each assembly consumes a claim once (`DataFlowResult.ConsumedSinkClaims`), so a second
+  call inside a claimed statement keeps its flow and a second build of the project does not
+  report the claimed flow again.
 
 ## Validation checklist
 

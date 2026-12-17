@@ -402,12 +402,11 @@ public sealed class DataFlowResult
 
     /// <summary>
     ///     The source claims (fingerprint plus claim index) the assembly pass has already
-    ///     consumed by dropping a duplicate against each: one claim covers one assembly
-    ///     flow. Lives here, not on a graph builder, because the assembly pass re-analyzes
-    ///     bodies in rounds with fresh builders and the consumption must survive them.
-    ///     Not serialized.
+    ///     consumed by dropping a duplicate against each: one claim covers one flow of every
+    ///     assembly, because each build of a project (Debug and Release, or one per target
+    ///     framework) holds the same flow. Not serialized.
     /// </summary>
-    internal HashSet<string> ConsumedSinkClaims { get; } = new(StringComparer.Ordinal);
+    internal HashSet<(string AssemblyPath, string Fingerprint, int Claim)> ConsumedSinkClaims { get; } = [];
 }
 
 public static partial class DataFlowAnalyzer

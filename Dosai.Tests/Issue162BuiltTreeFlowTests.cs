@@ -581,6 +581,37 @@ public sealed class Issue162BuiltTreeFlowTests
                 .ToList());
     }
 
+    private const string OneFlowSource = """
+        using System.Diagnostics;
+
+        namespace FlowApp;
+
+        public static class Program
+        {
+            public static void Main(string[] args)
+            {
+                var command = Console.ReadLine();
+                Process.Start(command);
+            }
+        }
+        """;
+
+    [Fact]
+    public void DataFlows_DebugAndReleaseBuilds_EachFlowIsReportedOnce()
+    {
+        using var fixture = new TempTree("issue162");
+        File.WriteAllText(Path.Combine(fixture.Root, "Program.cs"), OneFlowSource);
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), ProjectSource);
+        foreach (var configuration in new[] { "Debug", "Release" })
+        {
+            Directory.CreateDirectory(Path.Combine(fixture.Root, "bin", configuration, "net11.0"));
+            Emit(fixture, Path.Combine(fixture.Root, "bin", configuration, "net11.0", "App.dll"), OneFlowSource);
+        }
+
+        var flow = Assert.Single(AnalyzeFlows(fixture.Root), flow => flow.Key == "Program.cs|ReadLine|Start|cli|command|0");
+        Assert.Equal("SourceRoslynDirect", flow.Sink.Evidence[0].Kind.ToString());
+    }
+
     // The SDK's generated global usings (ImplicitUsings enabled by the fixture project) are a
     // separate document, as `dotnet build` produces them, so the program tree's lines stay the
     // fixture's lines.
