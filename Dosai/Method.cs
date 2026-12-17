@@ -20,6 +20,15 @@ public class Method
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsAssemblyEntryPoint { get; set; }
 
+    /// <summary>
+    ///     How many type parameters the declaring type and the method have of their own, as an
+    ///     assembly id spells them: <see cref="ClassName" /> and <see cref="Name" /> of a source
+    ///     row spell neither, and <c>Result.Clear()</c> and <c>Result&lt;T&gt;.Clear()</c> are two
+    ///     members. Null where the language's frontend does not read them. Never serialized.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public (int OfType, int OfMethod)? TypeParameterCounts { get; init; }
+
     public string? Path { get; init; }
     public string? FileName { get; init; }
     public string? Assembly {  get; init; }

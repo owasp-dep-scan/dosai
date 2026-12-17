@@ -2983,6 +2983,7 @@ public static partial class Dosai
                 ImplementedInterfaces = implementedInterfaces,
                 MetadataToken = metadataToken,
                 AssemblySignature = assemblySignature,
+                TypeParameterCounts = ((typ?.GetGenericArguments().Length ?? 0) - (typ?.DeclaringType?.GetGenericArguments().Length ?? 0), genericParams?.Count ?? 0),
                 IsGenericMethod = isGeneric,
                 IsGenericMethodDefinition = isGenericDef,
                 GenericParameters = genericParams ?? []
@@ -3439,6 +3440,7 @@ public static partial class Dosai
             MetadataToken = metadataToken,
             SourceSignature = sourceSignature,
             AssemblySignature = assemblySignature,
+            TypeParameterCounts = TypeParameterCountsOf(methodSymbol),
             IsGenericMethod = isGenericMethod,
             GenericParameters = genericParameters,
         };
@@ -4060,6 +4062,7 @@ public static partial class Dosai
                             ImplementedInterfaces = implementedInterfaces,
                             MetadataToken = metadataToken,
                             SourceSignature = renderCache.Signature(methodSymbol),
+                            TypeParameterCounts = TypeParameterCountsOf(methodSymbol),
                             IsGenericMethod = isGenericMethod,
                             GenericParameters = genericParameters,
                         });
@@ -4100,7 +4103,8 @@ public static partial class Dosai
                     CustomAttributes = [],
                     BaseType = null,
                     ImplementedInterfaces = [],
-                    SourceSignature = renderCache.Signature(topLevelMain)
+                    SourceSignature = renderCache.Signature(topLevelMain),
+                    TypeParameterCounts = TypeParameterCountsOf(topLevelMain)
                 });
             }
 
@@ -4148,7 +4152,8 @@ public static partial class Dosai
                             BaseType = baseType,
                             ImplementedInterfaces = implementedInterfaces,
                             MetadataToken = metadataToken,
-                            SourceSignature = renderCache.Signature(method)
+                            SourceSignature = renderCache.Signature(method),
+                            TypeParameterCounts = TypeParameterCountsOf(method)
                         });
                     }
                 }
@@ -5230,6 +5235,7 @@ public static partial class Dosai
 
             var sourceParameters = sourceMethod.Parameters ?? [];
             var parameterCountMatches = candidates
+                .Where(candidate => sourceMethod.TypeParameterCounts is null || candidate.TypeParameterCounts == sourceMethod.TypeParameterCounts)
                 .Where(candidate => candidate.Parameters is null || candidate.Parameters.Count == sourceParameters.Count)
                 .ToList();
             var typedMatches = parameterCountMatches
@@ -5639,6 +5645,13 @@ public static partial class Dosai
             }
         }
         return string.Empty;
+    }
+
+    /// <summary>The counts of <see cref="Method.TypeParameterCounts" /> for a source method, an extension block's as its static method in metadata has them.</summary>
+    private static (int OfType, int OfMethod) TypeParameterCountsOf(IMethodSymbol method)
+    {
+        var declared = method.AssociatedExtensionImplementation ?? method;
+        return (declared.ContainingType.Arity, declared.Arity);
     }
 
     private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver, string rootPath) : DataFlowAnalyzer.DepthBoundedOperationWalker

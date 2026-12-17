@@ -150,7 +150,9 @@ dotnet test ./Dosai.sln
   carries no arity for methods). `GraphIdNormalizer.WithoutArityMarker` strips the trailing marker
   of one name (`Dosai.DeclaringTypeOf`, the Visual Basic coverage key of
   `ApiEndpointAnalyzer.WithoutFrameworkCoverage`); `SignatureKey` drops every marker of an id
-  where the IL ids, which spell no method arity, meet the source ones. Anonymous and local
+  where IL ids meet the source ones. The source-to-assembly mapping looks a member up by a name
+  without them, so it compares the counts beside it (`Method.TypeParameterCounts`): `Result.Clear()`
+  and `Result<T>.Clear()` share a name. Anonymous and local
   functions are named after their declaring member by `Dosai.NestedFunctionName` (`<Run>lambda2`,
   `<Run>Helper`); a lambda's symbol name is empty and a local function's only unique in its scope,
   so never build a call-graph id or node name from `IMethodSymbol.Name` directly - use

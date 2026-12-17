@@ -288,6 +288,73 @@ public static class Util
         Assert.DoesNotContain(slice.DeadCode!, entry => entry.NodeId == "Lib.Box<T>.Put(T):void");
     }
 
+    private const string NamesakeProgram = """
+        namespace App;
+
+        public static class Program
+        {
+            public static void Main() => Lib.Bus.Marker();
+        }
+        """;
+
+    private const string NamesakeLibrary = """
+        namespace Lib;
+
+        public class Result { public void Clear() => Bus.Marker(); }
+
+        public class Result<T>
+        {
+            public void Clear() => Bus.Marker();
+
+            public class Entry { public void Remove() { } }
+        }
+
+        public interface ICommand { }
+
+        public interface ICommand<T> { }
+
+        public static class Bus
+        {
+            public static void Send(ICommand command) => Marker();
+            public static void Send<T>(ICommand<T> command) => Marker();
+            public static void Marker() { }
+        }
+
+        public static class Results
+        {
+            extension<T>(Result<T> result) { public static void Pair<TOther>(TOther other) { } }
+        }
+        """;
+
+    [Fact]
+    public void Methods_MembersThatDifferInTypeParameterCountAlone_MapToTheirOwnAssemblyMembers()
+    {
+        using var fixture = new TempTree("issue168");
+        WriteTree(fixture.Root, NamesakeProgram, NamesakeLibrary);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        var rows = slice.SourceAssemblyMapping!
+            .Where(mapping => mapping.MemberName is "Clear" or "Send" or "Remove" or "Pair")
+            .Select(mapping => $"{mapping.SourceId} => {mapping.AssemblyId}")
+            .Order(StringComparer.Ordinal);
+        Assert.Equal(
+            [
+                "Lib.Bus.Send(Lib.ICommand):void => Lib.Bus.Send(Lib.ICommand):System.Void",
+                "Lib.Bus.Send`1(Lib.ICommand<T>):void => Lib.Bus.Send`1(ICommand`1):System.Void",
+                "Lib.Result.Clear():void => Lib.Result.Clear():System.Void",
+                "Lib.Result<T>.Clear():void => Lib.Result`1.Clear():System.Void",
+                "Lib.Result<T>.Entry.Remove():void => Lib.Entry.Remove():System.Void",
+                "Lib.Results.extension<T>(Lib.Result<T>).Pair`1(TOther):void => Lib.Results.Pair`2(TOther):System.Void"
+            ],
+            rows);
+        var callers = slice.CallGraph!.Edges
+            .Where(edge => edge.EvidenceKind == AnalysisEvidenceKind.AssemblyIlDirect && edge.TargetId.StartsWith("Lib.Bus.Marker(", StringComparison.Ordinal) && edge.SourceId != "App.Program.Main():void")
+            .Select(edge => edge.SourceId)
+            .Order(StringComparer.Ordinal);
+        Assert.Equal(["Lib.Bus.Send(Lib.ICommand):void", "Lib.Bus.Send`1(Lib.ICommand<T>):void", "Lib.Result.Clear():void", "Lib.Result<T>.Clear():void"], callers);
+    }
+
     /// <summary>
     ///     The fallback key itself: one member's spellings (the inventory's <c>System.Int32</c>
     ///     form, the IL call's instantiated form, the source's arity-marked form, and an

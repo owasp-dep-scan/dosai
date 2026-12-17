@@ -44,7 +44,8 @@ findings in the named shapes, plus the diagnostics additions.
 - A generic overload whose parameters spell differently in source and assembly
   (`List<int>`, `int?`, a member of `Box<T>`) now gets a `SourceAssemblyMapping`
   row, and its IL edge names the source id instead of a node of its own beside it
-  (issue #168's review).
+  (issue #168's review). A row joins two members with as many type parameters, so
+  `Result.Clear()` and `Result<T>.Clear()` have a row each.
 - An application under a `packages/<name>/<version>/`-shaped path no longer takes
   that folder's purl on its source rows; the package-folder rule answers only for
   assembly files at or below the scan root (issue #160's review).
