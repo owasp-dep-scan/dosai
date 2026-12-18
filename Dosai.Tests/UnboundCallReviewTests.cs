@@ -109,6 +109,47 @@ public static class Program
         Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Semantic binding failed for 2", StringComparison.Ordinal));
     }
 
+    // Issue #174: `?.ToList()` on a failed Select kept a SourceUnresolved row of its own
+    // when another `?.` followed in the chain, because the receiver of a `?.` call was read
+    // from the nearest conditional access above it — the inner one, whose expression is the
+    // ToList call itself. The chain walk now takes each call's receiver through its own
+    // conditional access, so every shape — a second `?.`, a `?[`, a call between them —
+    // gives no row past the failed Select. On the builds that carry the #177 chain rewrite
+    // this already held; the test pins it against a receiver read that regresses.
+    [Fact]
+    public void Methods_ConditionalChainPastAFailedSelect_GivesNoUnresolvedRows()
+    {
+        using var fixture = new TempDir();
+        const string probes = """
+using System.Collections.Generic;
+using System.Linq;
+
+public static class Probes
+{
+    public static int? OneConditional() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList().Count;
+
+    public static int? TwoConditionals() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList()?.Count;
+
+    public static int? SkipChain() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.Skip(0)?.ToList()?.Count;
+
+    public static int? IndexChain() => new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name)?.ToList()?[0]?.Length;
+}
+""";
+        Write(fixture.Path, "Repro.csproj", NetProject);
+        Write(fixture.Path, "Json.cs", JsonContext);
+        Write(fixture.Path, "Probes.cs", probes);
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
+
+        // The fixture really reproduces the failure: each Select is a candidate row, and the
+        // calls past it are OnFailedInnerCall sites with no row of their own.
+        Assert.Equal(4, slice.MethodCalls!.Count(call => call.FileName == "Probes.cs" && IsCandidate(call) && call.CalledMethod!.Contains("Select", StringComparison.Ordinal)));
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Probes.cs" && call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
+        Assert.DoesNotContain(slice.MethodCalls!, call => call.FileName == "Probes.cs" &&
+            (call.CalledMethod!.Contains("Enumerable.ToList", StringComparison.Ordinal) || call.CalledMethod!.Contains("Enumerable.Skip", StringComparison.Ordinal)));
+        Assert.DoesNotContain(slice.Diagnostics!, diagnostic => diagnostic.Contains("Semantic binding failed for", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Classify_LongChainPastAFailedCall_WalksEachCallOnce()
     {
@@ -312,18 +353,18 @@ public static class Program
         // matching overload.
         var r = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("R(", StringComparison.Ordinal));
         Assert.Equal("Lib.R(ref int, string)", r.CalledMethod);
-        Assert.Equal("Lib.R(int,string):void", r.TargetId);
+        Assert.Equal("Lib.R(int&,string):void", r.TargetId);
         var parse = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Parse(", StringComparison.Ordinal));
         Assert.Equal("Lib.Parse(string, out long)", parse.CalledMethod);
-        Assert.Equal("Lib.Parse(string,long):int", parse.TargetId);
+        Assert.Equal("Lib.Parse(string,long&):int", parse.TargetId);
         // A ref or out argument passes by reference, so its type must be the parameter's own:
         // an int variable fits neither out double nor ref double, which an implicit
         // conversion would admit.
         var t = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("T(", StringComparison.Ordinal));
-        Assert.Equal("Lib.T(string,int):bool", t.TargetId);
+        Assert.Equal("Lib.T(string,int&):bool", t.TargetId);
         Assert.Equal(AnalysisEvidenceKind.SourceCandidate, t.EvidenceKind);
         var q = Assert.Single(slice.MethodCalls!, call => call.CalledMethod!.Contains("Q(", StringComparison.Ordinal));
-        Assert.Equal("Lib.Q(int,string):void", q.TargetId);
+        Assert.Equal("Lib.Q(int&,string):void", q.TargetId);
         Assert.Equal(AnalysisEvidenceKind.SourceCandidate, q.EvidenceKind);
     }
 
@@ -792,13 +833,17 @@ public static class MD5
 
         // Both projects declare MD5.Run; the two copies render different ids, and the object
         // one sorts first. Each command names the caller's own copy: methods as the target,
-        // dataflows as the sink, crypto as the operation's symbol.
+        // dataflows as the sink (crypto records neither copy any more, see below).
         var call = Assert.Single(slice.MethodCalls!, candidate => candidate.CalledMethod!.Contains("Run", StringComparison.Ordinal));
         Assert.Equal("MD5.Run(string,string):string", call.TargetId);
         var sinkIds = flows.Slices.Select(flow => flow.SinkId).ToHashSet();
         var sink = Assert.Single(flows.Nodes, node => sinkIds.Contains(node.Id) && node.Symbol!.StartsWith("MD5.Run(", StringComparison.Ordinal));
         Assert.Equal("MD5.Run(string,string)", sink.Symbol);
-        Assert.Contains(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,string)");
+        // Crypto no longer records either copy as an MD5 operation: both are the tree's own
+        // MD5 class, and a bound symbol is judged by the type it binds to, not by its name
+        // carrying a crypto word (issue #182). The naming this test pins for crypto is
+        // therefore by absence, where methods and dataflows above pin it by presence.
+        Assert.DoesNotContain(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,string)");
         Assert.DoesNotContain(crypto.Operations, operation => operation.Symbol == "MD5.Run(string,object)");
     }
 

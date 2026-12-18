@@ -51,7 +51,12 @@ These patterns are always loaded before optional packs.
 | `Method`    | `Contains` | `System.Console.ReadLine`                                                                  | `cli`        | Console input.                              |
 | `Symbol`    | `Contains` | `.Request.Query`, `.Request.Form`, `.Request.Body`, `.Request.Headers`, `.Request.Cookies` | `http`       | ASP.NET request collections.                |
 | `Code`      | `Contains` | `Request[`, `Request.QueryString`                                                          | `http`       | Legacy ASP.NET request collection fallback. |
-| `Code`      | `Contains` | `.Text`, `.SelectedItem.Value`                                                             | `webforms`   | ASP.NET WebForms input controls.            |
+| `Method`    | `Regex`    | `System.Web.UI.WebControls.(TextBox\|ListControl\|DropDownList\|ListBox\|CheckBoxList\|RadioButtonList\|ListItem\|HiddenField\|ServerValidateEventArgs).(Text\|Value\|SelectedValue)` | `webforms` | ASP.NET WebForms input control values, the items of a list control and the value a `CustomValidator` hands its handler. |
+| `Method`    | `Regex`    | `System.Web.UI.HtmlControls.(HtmlInputControl\|HtmlInputText\|HtmlInputFile\|HtmlTextArea\|HtmlSelect).(Text\|Value\|SelectedValue)` | `webforms` | ASP.NET WebForms input control values (`HtmlInputControl` declares the `Value` of an `HtmlInputHidden`; the buttons, the image and the check box that inherit it are not sources). |
+| `Method`    | `Regex`    | `System.Windows.Forms.(TextBox\|TextBoxBase\|MaskedTextBox\|RichTextBox\|ComboBox\|ListBox\|CheckedListBox\|ListControl\|DateTimePicker\|NumericUpDown\|TrackBar\|UpDownBase\|DomainUpDown\|ToolStripControlHost).(Text\|Value\|SelectedValue)` | `webforms` | Windows Forms input control values (`ToolStripControlHost` declares the `Text` of a `ToolStripTextBox` and a `ToolStripComboBox`). |
+| `Method`    | `Regex`    | `System.Windows.Controls.(TextBox\|ComboBox\|Slider\|DatePicker).(Text\|Value\|SelectedValue)`, `System.Windows.Controls.Primitives.(TextBoxBase\|Selector\|RangeBase).(Text\|Value\|SelectedValue)` | `webforms` | WPF input control values (`Selector.SelectedValue` and `RangeBase.Value` are declared under `Controls.Primitives`; a `ProgressBar` or `ScrollBar`, which inherit `RangeBase.Value`, is not a source). |
+| `Code`      | `Regex`    | `(this.\|Me.)?(txt\|tbx?\|textbox\|ddl\|dropdown\|hdn\|hidden\|input)[A-Za-z0-9_]*.(Text\|Value\|SelectedValue)` | `webforms` | Unbound fallback (Confidence Low): a member read whose receiver is a field or binds nothing, in the direct walk and in method summaries alike; a field whose bound type is a framework container is not judged by name. |
+| `Code`      | `Contains` | `.SelectedItem.Value`                                                                      | `webforms`   | ASP.NET WebForms selected value.            |
 | `Type`      | `Contains` | `Grpc.Core.ServerCallContext`                                                              | `rpc`        | gRPC server call context.                   |
 
 Beside these symbol patterns, a direct read of a forwarded header by literal name is a
@@ -76,8 +81,9 @@ resolved receiver member, never on code text, and work the same from assembly-on
 | `Method` | `Contains` | `System.Diagnostics.Process.StartAndForget`                                                                | `command`         | .NET 11 fire-and-forget process launch.                                                             |
 | `Method` | `Contains` | `Microsoft.Win32.SafeHandles.SafeProcessHandle.Start`                                                      | `command`         | .NET 11 process launch via safe handle.                                                             |
 | `Method` | `Contains` | `System.IO.File.`, `System.IO.Directory.`, `System.IO.FileStream`, `System.IO.Path.Combine`                | `file`            | File and path operations.                                                                           |
-| `Name`   | `Exact`    | `SaveAs`, `CopyTo`                                                                                         | `file`            | Upload/file copy helpers.                                                                           |
-| `Code`   | `Contains` | `SaveAs(`, `CopyTo(`, `Server.MapPath`                                                                     | `file`            | Legacy file operation fallback.                                                                     |
+| `Method` | `Contains` | `System.IO.Stream.CopyTo`, `System.IO.MemoryStream.WriteTo`, `System.IO.FileInfo.CopyTo`, `Microsoft.AspNetCore.Http.IFormFile.CopyTo`       | `file`            | Stream, file and upload copies, sync and async. `Stream.CopyTo` judges its receiver and destination, `MemoryStream.WriteTo` its receiver and stream, `IFormFile.CopyTo` its receiver and target, `FileInfo.CopyTo` its destination file name alone; a copy whose destination is statically a `MemoryStream` writes no file and is not a sink, but the stream holds the value from then on, so a later write of it is.             |
+| `Name`   | `Exact`    | `SaveAs`, `CopyTo` (unresolved calls only)                                                                 | `file`            | Upload/file copy helpers.                                                                           |
+| `Code`   | `Contains` | `SaveAs(`, `CopyTo(` (unresolved calls only), `Server.MapPath`                                             | `file`            | Legacy file operation fallback.                                                                     |
 | `Method` | `Contains` | `System.Net.Http.HttpClient.`                                                                              | `network`         | Outbound HTTP request.                                                                              |
 | `Method` | `Contains` | `System.Net.Http.Json.HttpClientJsonExtensions.`                                                           | `network`         | Outbound HTTP JSON request (`requestUri` argument only).                                            |
 | `Method` | `Regex`    | `HttpRequestMessage` constructor and `RequestUri` setter                                                   | `network`         | Outbound request target (`requestUri`/`value` argument only).                                       |
@@ -307,7 +313,9 @@ produces a CWE-stamped `WeaknessCandidate` kind (see [security analysis](./secur
 Every slice and weakness candidate carries `Severity` (`info|low|medium|high`), defaulting by sink
 category: injection primitives (command/sql/file/xss/xxe/ldap/xpath/nosql/template/crypto family)
 are `high`; exposure classes (redirect/header/prompt/rpc) are `medium`; log/redos are `low`.
-Pattern authors can override with the pattern's optional `Severity` field. A match from a
-Low-confidence pattern is demoted one severity rank, so heuristic fallbacks (Razor `Html.Raw(`
-code text, logger extension heuristics) never trip a `NewHighSeveritySlices` CI gate on their own.
+Pattern authors can override the default with a sink pattern's optional `Severity` field. A slice
+carries the lower of its source's and its sink's pattern confidence (issue #167), and a `Low`
+confidence is demoted one severity rank, so heuristic fallbacks (Razor `Html.Raw(` code text, the
+WebForms control-name source, logger extension heuristics) never trip a
+`NewHighSeveritySlices` CI gate on their own, whichever end of the flow they matched.
 The `diff` command is severity-aware and reports a `RiskDelta` including `NewHighSeveritySlices`.

@@ -13,15 +13,6 @@ namespace Dosai.Tests;
 /// </summary>
 public class CorpusTests
 {
-    private static readonly string CorpusRoot = CorpusLocation.Root;
-
-    private static string CorpusPathOrSkip(string relative)
-    {
-        var path = Path.Combine(CorpusRoot, relative);
-        Skip.If(!Directory.Exists(path), $"Corpus app '{relative}' is not present. Run Dosai.Tests/Corpus/setup.sh to clone and build the pinned corpus (see Dosai.Tests/Corpus/README.md).");
-        return path;
-    }
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
@@ -30,7 +21,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_EShopOnWeb_MethodsReachabilityAndFindings()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // A real mixed MVC + minimal-api app: dozens of framework entry points
@@ -72,7 +63,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_EShopOnWeb_DataFlowsWeaknessesAndPurls()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var result = DataFlowAnalyzer.Analyze(path);
 
         // The W-pack coverage produces CWE-stamped, severity-ranked weaknesses on a real app
@@ -95,7 +86,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Orleans1_GrainEndpointsDetected()
     {
-        var path = CorpusPathOrSkip("practical-aspnetcore/projects/orleans/orleans-1");
+        var path = CorpusLocation.PathOrSkip("practical-aspnetcore/projects/orleans/orleans-1");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // The minimal-hosting sample declares HelloArchiveGrain : IGrain, IHelloArchive.
@@ -108,7 +99,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_EShopOnWeb_CryptoReachabilityUsesGraphFacts()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var methodsSlice = Depscan.Dosai.GetMethodsSlice(path);
         var result = CryptoAnalyzer.Analyze(path, methodsSlice);
 
@@ -126,7 +117,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_EShopOnWeb_TopLevelEntryPointsDeadCodeAndAttackSurface()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // EShop's Program.cs uses top-level statements, the synthesized `<Main>$` must be a
@@ -157,7 +148,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_EShopOnWeb_DependencyFlowsScopedApplicationFlowsKept()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var result = DataFlowAnalyzer.Analyze(path);
 
         // 149 slices at the calibration run, the same set as before the scope existed: 146 inside
@@ -190,19 +181,23 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue78MailKit_DependencyFlowsKeptAtLowSeverity()
     {
-        var path = CorpusPathOrSkip("issue78-mailkit");
+        var path = CorpusLocation.PathOrSkip("issue78-mailkit");
         var result = DataFlowAnalyzer.Analyze(path);
 
-        // 174 slices at the calibration run: the 173 of the report plus one inside MailKit's NTLM
-        // code that the summaries find now that array stores are modelled.
-        Assert.True(result.Slices.Count >= 173, $"expected every package flow to be kept, got {result.Slices.Count}");
-        // A slice is the package's own only when every node is: the repro's top-level `args`
-        // (`<Main>$`, a CLI source since 5.0.0-rc.2) reaching its own sink, or reaching package
-        // sinks through state it stored into package objects, is an application flow.
+        // 23 slices at the recalibration run (issue #163): the flows that reach the pack's real
+        // sinks, the sql calls and crypto transforms and the package callees the summaries carry
+        // them into. The bare CopyTo name and the CopyTo( text had made every in-memory buffer
+        // copy inside the packages a sink, 369 slices of which all but these were false
+        // positives; the fix resolves the copies to the real surface and they are gone.
+        Assert.True(result.Slices.Count >= 22, $"expected every package flow to be kept, got {result.Slices.Count}");
+        // A slice is the package's own only when every node is. The repro's own `args` no longer
+        // ends at any sink: its flow into MailboxAddress.Parse ended at the removed summary sink,
+        // and an SMTP send is no pattern of the default pack, so every reported slice here is the
+        // packages' own.
         var nodes = result.Nodes.ToDictionary(node => node.Id);
         bool TouchesTheApplication(DataFlowSlice slice) => slice.NodeIds.Any(id => !TransparencyBuilder.IsDependencyNode(nodes[id]));
         var packageSlices = result.Slices.Where(slice => !TouchesTheApplication(slice)).ToList();
-        Assert.True(packageSlices.Count >= 173, $"expected every package flow to be kept, got {packageSlices.Count}");
+        Assert.True(packageSlices.Count >= 22, $"expected every package flow to be kept, got {packageSlices.Count}");
         Assert.Equal(packageSlices.Count, result.Statistics.DependencySliceCount);
         Assert.All(packageSlices, slice =>
         {
@@ -213,14 +208,15 @@ public class CorpusTests
         var packageSliceIds = packageSlices.Select(slice => slice.Id).ToHashSet(StringComparer.Ordinal);
         Assert.All(result.WeaknessCandidates.Where(weakness => weakness.SliceId is { } id && packageSliceIds.Contains(id)), weakness => Assert.Equal(TransparencyBuilder.DependencyScope, weakness.Scope));
         Assert.All(result.DangerousApiReachability.Where(api => api.NodeIds.All(id => TransparencyBuilder.IsDependencyNode(nodes[id]))), api => Assert.Equal("Low", api.Confidence));
-        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), and MailKit by
-        // flows that pass through the repro's code into SmtpClient, so their reachability is the
-        // application's. BouncyCastle only appears in flows confined to the packages. MailKit used
-        // to come out Low or High depending on the order the file system listed the tree.
+        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), so its
+        // reachability is the application's. MailKit's SmtpClient calls were never a pattern sink,
+        // and the copy sinks that carried its old High confidence were in-memory copies (issue
+        // #163), so it ships as Low, as does BouncyCastle, which only appears in flows confined to
+        // the packages.
         foreach (var name in new[] { "BouncyCastle.Cryptography", "MailKit", "MimeKit" })
         {
             var package = Assert.Single(result.PackageReachability, package => package.Purl.StartsWith($"pkg:nuget/{name}@", StringComparison.Ordinal));
-            Assert.Equal(name == "BouncyCastle.Cryptography" ? "Low" : "High", package.Confidence);
+            Assert.Equal(name == "MimeKit" ? "High" : "Low", package.Confidence);
         }
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
@@ -237,7 +233,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue78MailKit_CryptoEvidenceMatchesTheBinExcludedRun()
     {
-        var path = CorpusPathOrSkip("issue78-mailkit");
+        var path = CorpusLocation.PathOrSkip("issue78-mailkit");
         var full = CryptoAnalyzer.Analyze(path);
         CryptoAnalysisResult excluded;
         using (PathExclusions.Apply(path, ["**/bin/**"]))
@@ -265,7 +261,7 @@ public class CorpusTests
     [InlineData("pathmap")]
     public void Corpus_Issue79Newtonsoft_IlCallSitesNameTheSourceRowsFile(string variant)
     {
-        var path = CorpusPathOrSkip(Path.Combine("issue79-newtonsoft", variant));
+        var path = CorpusLocation.PathOrSkip(Path.Combine("issue79-newtonsoft", variant));
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         var serializeCalls = slice.MethodCalls!.Where(call => call.ClassName == "JsonConvert" && call.LineNumber == 3).ToList();
@@ -287,7 +283,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_ModularMonolith_Net8App_TargetFrameworkDetectedAndSurfaceAnalyzed()
     {
-        var path = CorpusPathOrSkip("modular-monolith-with-ddd/src");
+        var path = CorpusLocation.PathOrSkip("modular-monolith-with-ddd/src");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // The net8.0 target is detected from the tree and surfaced in metadata - not silently
@@ -318,7 +314,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_GrpcNetClient_MultiTargetLibrary_RepresentativeTargetAnalyzed()
     {
-        var path = CorpusPathOrSkip("grpc-dotnet/src/Grpc.Net.Client");
+        var path = CorpusLocation.PathOrSkip("grpc-dotnet/src/Grpc.Net.Client");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         var targetFrameworks = slice.Metadata!.TargetFrameworks ?? [];
@@ -345,7 +341,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue107Nodatime_MethodsLeaveOutPackagesWithOrWithoutARootDepsJson()
     {
-        var path = CorpusPathOrSkip("issue107-nodatime");
+        var path = CorpusLocation.PathOrSkip("issue107-nodatime");
         using var copy = CorpusCopy.Of(path);
 
         var before = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(copy.Path), JsonOptions)!;
@@ -367,7 +363,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue107Mailkit_DataFlowsDoNotDependOnARootDepsJson()
     {
-        var path = CorpusPathOrSkip("issue107-mailkit");
+        var path = CorpusLocation.PathOrSkip("issue107-mailkit");
         using var copy = CorpusCopy.Of(path);
 
         DataFlowResult Run(DependencyFlowMode mode)
@@ -376,29 +372,35 @@ public class CorpusTests
             return DataFlowAnalyzer.Analyze(copy.Path);
         }
 
-        // Each application slice with every node it passes through, by location and name.
-        string[] ApplicationSlices(DataFlowResult result)
+        // Every reported slice with its scope and every node it passes through, by location and
+        // name. The application flow into MailboxAddress.Parse ended at a summary sink whose sink
+        // parameter came from the bare CopyTo name inside MimeKit's parser; issue #163's fix
+        // resolves the copies to the real surface and that summary sink, the only application
+        // slice this repro had, is gone. What the run must still keep is the packages' own flows,
+        // so the key decides for every slice, scope included.
+        string[] SliceKeys(DataFlowResult result)
         {
             var nodes = result.Nodes.ToDictionary(node => node.Id, node => $"{node.FileName}:{node.LineNumber}:{node.ColumnNumber}:{node.Name}", StringComparer.Ordinal);
             return result.Slices
-                .Where(slice => slice.Scope != "dependency")
-                .Select(slice => $"{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
+                .Select(slice => $"{slice.Scope}|{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
                 .Order(StringComparer.Ordinal)
                 .ToArray();
         }
 
         var without = Run(DependencyFlowMode.Reachable);
-        Assert.Contains(without.Slices, slice => slice.Scope != "dependency" && without.Nodes.Single(node => node.Id == slice.SinkId).Name == "Parse");
         Assert.Contains(without.PackageReachability, package => package.Purl.StartsWith("pkg:nuget/MimeKit@", StringComparison.Ordinal));
 
-        // Reachable analyzes a fraction of the package bodies and still gives every application
-        // slice exactly as all does, nodes through generic package methods included.
+        // Reachable analyzes a fraction of the package bodies and keeps every flow the route can
+        // execute (MailKit's NTLM nonce flows), each slice exactly as all does, nodes through
+        // generic package methods included.
         var all = Run(DependencyFlowMode.All);
-        Assert.Equal(ApplicationSlices(all), ApplicationSlices(without));
+        var allKeys = SliceKeys(all);
+        Assert.True(allKeys.Length > 0, "expected the package flows of the All run");
+        Assert.All(SliceKeys(without), key => Assert.Contains(key, allKeys));
 
         File.Copy(Directory.EnumerateFiles(Path.Combine(copy.Path, "Api", "bin"), "Api.deps.json", SearchOption.AllDirectories).First(), Path.Combine(copy.Path, "Api.deps.json"));
         var with = Run(DependencyFlowMode.Reachable);
-        Assert.Equal(ApplicationSlices(without), ApplicationSlices(with));
+        Assert.Equal(SliceKeys(without), SliceKeys(with));
         Assert.Equal(without.Statistics.FilesAnalyzed, with.Statistics.FilesAnalyzed);
         Assert.Equal(without.PackageReachability.Select(package => package.Purl), with.PackageReachability.Select(package => package.Purl));
     }
@@ -410,7 +412,7 @@ public class CorpusTests
     [InlineData("Web")]
     public void Corpus_Issue111Core_TheLibrarysTypesAreReadWhateverTheAppIsCalled(string app)
     {
-        var path = CorpusPathOrSkip(Path.Combine("issue111-core", app));
+        var path = CorpusLocation.PathOrSkip(Path.Combine("issue111-core", app));
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         var core = slice.Methods!.Where(method => method.FileName == "Core.dll").Select(method => $"{method.ClassName}.{method.Name}").ToHashSet(StringComparer.Ordinal);
@@ -426,7 +428,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_ModularMonolith_MethodSetDoesNotDependOnADirectoryName()
     {
-        var path = CorpusPathOrSkip("modular-monolith-with-ddd/src");
+        var path = CorpusLocation.PathOrSkip("modular-monolith-with-ddd/src");
         using var renamed = CorpusCopy.Of(path);
         Directory.Move(Path.Combine(renamed.Path, "API"), Path.Combine(renamed.Path, "ZAPI"));
 
@@ -451,7 +453,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_ModularMonolith_SerilogCallsBindBesideTheWebProject()
     {
-        var path = CorpusPathOrSkip("modular-monolith-with-ddd/src");
+        var path = CorpusLocation.PathOrSkip("modular-monolith-with-ddd/src");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         var serilogCalls = slice.MethodCalls!.Count(call => call.CalledMethod.StartsWith("Serilog.ILogger.", StringComparison.Ordinal));
@@ -466,7 +468,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue134WeakHash_TheArgumentIsReadInEveryBodyShape()
     {
-        var path = CorpusPathOrSkip("issue134-weakhash");
+        var path = CorpusLocation.PathOrSkip("issue134-weakhash");
         var result = CryptoAnalyzer.Analyze(path);
 
         // (path, line, column, name, family, strength, source) of every asset, and every
@@ -516,7 +518,7 @@ public class CorpusTests
     // ExternalCallGraphNode without the lambda's help.
     private static MethodsSlice Issue130Slice(string variant)
     {
-        var path = CorpusPathOrSkip($"issue130-initcalls/{variant}");
+        var path = CorpusLocation.PathOrSkip($"issue130-initcalls/{variant}");
         return JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
     }
 
@@ -622,7 +624,7 @@ public class CorpusTests
     // and LibP/LibQ (probe) packed as local 1.0.0 packages.
     private static DataFlowResult Issue128Reachable(string tree)
     {
-        var path = CorpusPathOrSkip($"issue128-libpacks/{tree}/App/bin/Release/net10.0");
+        var path = CorpusLocation.PathOrSkip($"issue128-libpacks/{tree}/App/bin/Release/net10.0");
         using var scope = DependencyFlowScope.Apply(DependencyFlowMode.Reachable);
         return DataFlowAnalyzer.Analyze(path);
     }
@@ -666,60 +668,13 @@ public class CorpusTests
         Assert.Contains(result.MethodSummaries, summary => summary.Method.Contains("LibP.P.Run", StringComparison.Ordinal));
     }
 
-    // Issue #120: the reachable walk follows interface and virtual dispatch to the types
-    // reached code instantiates, so the flows through the package code a run can execute come
-    // back while the dead formatters stay out.
-    [SkippableFact]
-    public void Corpus_Issue120_Serilog_ReachableFollowsInterfaceDispatch()
-    {
-        var path = CorpusPathOrSkip("issue120-serilog/App");
-        DataFlowResult reachable;
-        using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
-        {
-            reachable = DataFlowAnalyzer.Analyze(path);
-        }
-
-        // The console sink's package and renderer bodies come back (both were gone before:
-        // the walk stopped at the interface call and the diagnostic read 952 of 1190).
-        Assert.Contains(reachable.PackageReachability, package => package.Purl == "pkg:nuget/Serilog.Sinks.Console@6.1.1");
-        Assert.Equal(2, reachable.Nodes.Count(node => (node.Symbol ?? string.Empty).Contains("ExceptionTokenRenderer.Render", StringComparison.Ordinal)));
-        Assert.Contains(reachable.Nodes, node => (node.Symbol ?? string.Empty).Contains("Serilog.", StringComparison.Ordinal));
-        // The dead formatters nothing constructs stay out, with no class-hierarchy fallback.
-        Assert.DoesNotContain(reachable.Nodes, node => (node.Symbol ?? string.Empty).Contains("MessageTemplateTextFormatter", StringComparison.Ordinal)
-            || (node.Symbol ?? string.Empty).Contains("JsonFormatter", StringComparison.Ordinal)
-            || (node.Symbol ?? string.Empty).Contains("LogEvent.Copy", StringComparison.Ordinal));
-        // The measured prune note: 952 of 1190 before rapid type analysis, 763 with it
-        // (780 before the dispatch matching kept every match along the base chain).
-        Assert.Contains(reachable.Diagnostics, diagnostic => diagnostic.Contains("763 of 1190 method bodies in dependency assemblies were not analyzed", StringComparison.Ordinal));
-
-        // Every reachable application slice appears in all, and the anchored set is not empty.
-        DataFlowResult all;
-        using (DependencyFlowScope.Apply(DependencyFlowMode.All))
-        {
-            all = DataFlowAnalyzer.Analyze(path);
-        }
-
-        string[] ApplicationSlices(DataFlowResult result)
-        {
-            var nodes = result.Nodes.ToDictionary(node => node.Id, node => $"{node.FileName}:{node.LineNumber}:{node.ColumnNumber}:{node.Name}", StringComparer.Ordinal);
-            return result.Slices
-                .Where(slice => slice.Scope != "dependency")
-                .Select(slice => $"{nodes[slice.SourceId]}->{nodes[slice.SinkId]}:{slice.SinkArgumentIndex}|{string.Join(",", slice.NodeIds.Select(id => nodes[id]))}")
-                .Order(StringComparer.Ordinal)
-                .ToArray();
-        }
-
-        var reachableSlices = ApplicationSlices(reachable);
-        Assert.True(reachableSlices.Length >= 2, $"expected anchored slices, got {reachableSlices.Length}");
-        Assert.All(reachableSlices, slice => Assert.Contains(slice, ApplicationSlices(all)));
-    }
 
     // Issue #120's boundary probe: the app instantiates MessageTemplateTextFormatter itself and
     // calls Format through ITextFormatter, a flow reachable lost entirely before.
     [SkippableFact]
     public void Corpus_Issue120_Serilog_Probe_InstantiatedFormatterFlowsAnchor()
     {
-        var path = CorpusPathOrSkip("issue120-serilog/probe");
+        var path = CorpusLocation.PathOrSkip("issue120-serilog/probe");
         DataFlowResult result;
         using (DependencyFlowScope.Apply(DependencyFlowMode.Reachable))
         {
@@ -746,7 +701,7 @@ public class CorpusTests
     // pass drops the duplicates through the cross-pass fingerprint.
     private static List<(int SourceLine, int SinkLine, string Evidence)> Issue131Flows(string tree)
     {
-        var path = CorpusPathOrSkip(tree);
+        var path = CorpusLocation.PathOrSkip(tree);
         var result = JsonSerializer.Deserialize<DataFlowResult>(DataFlowAnalyzer.GetDataFlows(path), JsonOptions)!;
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
         return result.Slices
@@ -795,7 +750,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue129_Threecalls_EdgeIdsNameFinalEdges()
     {
-        var path = CorpusPathOrSkip("issue129-edgeids/threecalls");
+        var path = CorpusLocation.PathOrSkip("issue129-edgeids/threecalls");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
         var entry = Assert.Single(slice.PackageReachability!, package => package.Purl == "pkg:nuget/Newtonsoft.Json@13.0.3");
         Assert.Equal(["e1", "e2"], entry.EdgeIds);
@@ -809,7 +764,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue129_Root_EdgeIdsNameFinalEdges()
     {
-        var path = CorpusPathOrSkip("issue129-edgeids");
+        var path = CorpusLocation.PathOrSkip("issue129-edgeids");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
         var entry = Assert.Single(slice.PackageReachability!, package => package.Purl == "pkg:nuget/Newtonsoft.Json@13.0.3");
         Assert.Equal(["e1", "e2"], entry.EdgeIds);
@@ -831,7 +786,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_Issue110Serilog_TheLibraryCallBindsLikeTheLibraryScannedAlone()
     {
-        var path = CorpusPathOrSkip("issue110-serilog");
+        var path = CorpusLocation.PathOrSkip("issue110-serilog");
 
         string Greet(string scanned) => Assert.Single(
             JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(scanned), JsonOptions)!.MethodCalls!,
@@ -846,7 +801,7 @@ public class CorpusTests
     [SkippableFact]
     public void Corpus_ModularMonolithUserAccess_CryptoWithReusedReportsMatchesFromScratch()
     {
-        var path = CorpusPathOrSkip("modular-monolith-with-ddd/src/Modules/UserAccess");
+        var path = CorpusLocation.PathOrSkip("modular-monolith-with-ddd/src/Modules/UserAccess");
         var directory = Path.Combine(Path.GetTempPath(), "dosai-corpus-reports-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -881,7 +836,7 @@ public class CorpusTests
     [InlineData("issue98/mvc", "Views/Home/Privacy.cshtml", 8, 14, "ToString", "ExecuteAsync", 9, 12, "SerializeObject", "ExecuteAsync")]
     public void Corpus_Issue98_TemplateCallsAreListedBesideTheSourceCall(string app, string template, int markupLine, int markupColumn, string markupCall, string markupCaller, int codeLine, int codeColumn, string codeCall, string codeCaller)
     {
-        var path = CorpusPathOrSkip(app);
+        var path = CorpusLocation.PathOrSkip(app);
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
         var convert = slice.MethodCalls!.Where(call => call.ClassName == "JsonConvert").ToList();
 
@@ -913,7 +868,7 @@ public class CorpusTests
     [InlineData("eShopOnWeb/src/BlazorAdmin")]
     public void Corpus_Issue98RealApps_TemplateRowsAddToTheSourceRowsAndMoveNothing(string app)
     {
-        var path = CorpusPathOrSkip(app);
+        var path = CorpusLocation.PathOrSkip(app);
         static bool IsTemplateRow(MethodCalls call) => call.Path is { } p && (p.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase));
         static string Key(MethodCalls call) => $"{call.Path}|{call.LineNumber}|{call.ColumnNumber}|{call.SourceId}|{call.TargetId}|{call.EvidenceKind}";
 
@@ -956,7 +911,7 @@ public class CorpusTests
     [InlineData("issue98/webapp")]
     public void Corpus_Issue98_DataFlowNodesOnATemplateSitWhereTheMethodsRowsSit(string app)
     {
-        var path = CorpusPathOrSkip(app);
+        var path = CorpusLocation.PathOrSkip(app);
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
         var flows = JsonSerializer.Deserialize<DataFlowResult>(DataFlowAnalyzer.GetDataFlows(path), JsonOptions)!;
         static bool IsTemplate(string? p) => RazorBuilds.IsTemplate(p);

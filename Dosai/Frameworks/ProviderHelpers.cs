@@ -16,6 +16,61 @@ internal static partial class ProviderHelpers
 
     internal static IEnumerable<AttributeSyntax> AttributesOf(SyntaxList<AttributeListSyntax> lists) => lists.SelectMany(list => list.Attributes);
 
+    // The Visual Basic counterparts of the three helpers above: the provider layer is
+    // compilation-driven (issue #170), and a VB tree's attribute syntax is VB's own.
+
+    internal static bool IsVisualBasicNamed(Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax attribute, string name) =>
+        NormalizeAttributeName(attribute.Name.ToString()).Equals(name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The text of the first positional attribute argument (the template), the Visual Basic
+    ///     counterpart of <see cref="AttributeArgumentText" />: the first argument with no
+    ///     <c>Name:=</c>, resolved as a literal or a constant the model computes.
+    /// </summary>
+    internal static string? VisualBasicAttributeArgumentText(Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax attribute, SemanticModel? model)
+    {
+        // A Visual Basic attribute argument is an ArgumentSyntax: a named one carries its
+        // Name:= (NameColonEquals), an omitted one is OmittedArgumentSyntax (issue #170).
+        var arguments = attribute.ArgumentList?.Arguments ?? default;
+        foreach (var candidate in arguments)
+        {
+            if (candidate is Microsoft.CodeAnalysis.VisualBasic.Syntax.SimpleArgumentSyntax argument &&
+                argument.NameColonEquals is null)
+            {
+                return VisualBasicArgumentText(argument.Expression, model);
+            }
+        }
+
+        return null;
+    }
+
+    internal static string? VisualBasicArgumentText(Microsoft.CodeAnalysis.VisualBasic.Syntax.ExpressionSyntax expression, SemanticModel? model)
+    {
+        if (expression is Microsoft.CodeAnalysis.VisualBasic.Syntax.LiteralExpressionSyntax literal)
+        {
+            return literal.Token.ValueText;
+        }
+
+        if (model is not null && model.GetConstantValue(expression) is { HasValue: true } constant && constant.Value is string text)
+        {
+            return text;
+        }
+
+        // Interpolated or concatenated literals: best-effort join of the literal parts.
+        if (expression is Microsoft.CodeAnalysis.VisualBasic.Syntax.InterpolatedStringExpressionSyntax interpolated)
+        {
+            var parts = interpolated.Contents.Select(content => content switch
+            {
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.InterpolatedStringTextSyntax text => text.TextToken.ValueText,
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.InterpolationSyntax interpolation => interpolation.Expression.ToString(),
+                _ => string.Empty
+            });
+            return string.Concat(parts);
+        }
+
+        return null;
+    }
+
     /// <summary>
     ///     Extracts a template value from a <em>positional</em> attribute argument: string literals
     ///     first, then nameof/const expressions resolved through the semantic model. Returns null when

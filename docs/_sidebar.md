@@ -19,6 +19,8 @@
 - [Migration to schema 4.1.0](migration-4.1.0.md)
 - [Migration to schema 5.0.0](migration-5.0.md)
 - [Migration to schema 5.1.0](migration-5.1.0.md)
+- [Migration to schema 5.2.0](migration-5.2.0.md)
+- [Migration to schema 5.2.1](migration-5.2.1.md)
 
 - **Architecture**
 - [Architecture overview](ARCHITECTURE.md)

@@ -199,8 +199,14 @@ and `McpToolInjectionCandidate` (CWE-1427).
 
 ## Best-effort areas
 
-- VB.NET endpoint extraction remains syntax-only (`ApiEndpointAnalyzer`); C# is fully
-  provider-driven.
+- VB.NET endpoint extraction is provider-driven for ASP.NET Core MVC controllers (issue #170):
+  the MVC provider reads the class `[Route]`, verb attributes and inherited actions from the
+  Visual Basic compilation's symbols, the same model it applies to C#. The syntax-only
+  `ApiEndpointAnalyzer` keeps the rows no provider owns, such as a verb attribute on a type
+  that is no controller, and every row of a tree for which the providers emit no endpoint.
+- Conventional route registrations (`MapControllerRoute`, `MapRoute`, `MapDefaultControllerRoute`,
+  `MapAreaControllerRoute`) are read from C# only. A Visual Basic project that registers them
+  in VB gets its attribute-routed actions and no rows for its conventional ones.
 - Route templates that cannot be resolved (non-constant expressions) keep the verbatim template
   in `Route` and leave `Path` null at low confidence, never a garbled path.
 - Razor/Blazor parsing is textual by design (the templates are not C# compilations).
