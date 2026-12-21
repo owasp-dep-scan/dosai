@@ -401,8 +401,8 @@ internal sealed class AssemblyCopies
             AppendNumber(corHeader.EntryPointTokenOrRelativeVirtualAddress, number);
             foreach (var handle in reader.MethodDefinitions)
             {
-                var rva = reader.GetMethodDefinition(handle).RelativeVirtualAddress;
-                AppendBytes(rva, rva == 0 ? 0 : peReader.GetMethodBody(rva).Size, number);
+                var method = reader.GetMethodDefinition(handle);
+                AppendBytes(method.RelativeVirtualAddress, IlMethodBody.Read(peReader, method)?.Size ?? 0, number);
             }
 
             foreach (var handle in reader.FieldDefinitions)

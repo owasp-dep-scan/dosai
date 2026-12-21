@@ -192,6 +192,58 @@ public sealed class MixedModeAssemblyTests
     }
 
     [Fact]
+    public void CallGraph_AnIlMethodAfterANativeMethodBody_KeepsItsCall()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , NativeMethod("Jump")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
+
+        Assert.Contains(
+            ("<Module>.Caller()", "<Module>.Callee()")
+            , graph.Edges.Select(edge => (edge.SourceId, edge.TargetId))
+        );
+    }
+
+    [Fact]
+    public void CallGraph_ANativeMethodBody_GetsNoNode()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , NativeMethod("Jump")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
+
+        var nodeIds = graph.Nodes.Select(node => node.Id).ToList();
+        Assert.DoesNotContain("<Module>.Jump()", nodeIds);
+        Assert.Contains("<Module>.Caller()", nodeIds);
+    }
+
+    [Fact]
+    public void CallGraph_ANativeBodyThatReadsAsIl_GivesNoCall()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , NativeMethodReadableAsIl("Jump", calls: "Callee")
+            , IlMethod("Callee")
+        );
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
+
+        Assert.DoesNotContain("<Module>.Jump()", graph.Edges.Select(edge => edge.SourceId));
+    }
+
+    [Fact]
     public void Endpoints_AnAssemblyWithAnInvalidIlBody_KeepsTheEndpointsOfTheAssembliesAfterIt()
     {
         using var fixture = new TempDir();

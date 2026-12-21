@@ -352,10 +352,14 @@ internal static class AssemblyEndpointAnalyzer
     /// </summary>
     private static void AnalyzeMapCalls(MetadataReader reader, PEReader peReader, MethodDefinitionHandle owner, MethodDefinition method, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result)
     {
-        MethodBodyBlock body;
+        MethodBodyBlock? body;
         try
         {
-            body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+            body = IlMethodBody.Read(peReader, method);
+            if (body is null)
+            {
+                return;
+            }
         }
         catch (BadImageFormatException)
         {
@@ -471,15 +475,14 @@ internal static class AssemblyEndpointAnalyzer
         foreach (var methodHandle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(methodHandle);
-            if (method.RelativeVirtualAddress == 0)
-            {
-                continue;
-            }
-
-            MethodBodyBlock body;
+            MethodBodyBlock? body;
             try
             {
-                body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+                body = IlMethodBody.Read(peReader, method);
+                if (body is null)
+                {
+                    continue;
+                }
             }
             catch (BadImageFormatException)
             {
@@ -1598,10 +1601,14 @@ internal static class AssemblyEndpointAnalyzer
                 continue;
             }
 
-            MethodBodyBlock body;
+            MethodBodyBlock? body;
             try
             {
-                body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+                body = IlMethodBody.Read(peReader, method);
+                if (body is null)
+                {
+                    continue;
+                }
             }
             catch (BadImageFormatException)
             {

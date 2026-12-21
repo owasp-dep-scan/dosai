@@ -285,6 +285,11 @@ dotnet test ./Dosai.sln
   recorded field reads went stale (`AssemblyDataFlowContext.IsStale`, bounded rounds). Key stored
   field taints through `FieldTaintKey` (declaring assembly plus symbol): compiler-generated field
   names repeat in every assembly.
+- In `Dosai/`, read a method body only through `IlMethodBody.Read`, which gives no body for a
+  method whose code type is not IL. A C++/CLI mixed-mode assembly gives its native methods an RVA
+  too, and `GetMethodBody` parses their machine code as an IL method header, so it throws or, when
+  the bytes happen to form a valid header, returns the machine code as IL. `IlMethodBodyGuardTests`
+  fails on any other line of code in `Dosai/` that names `GetMethodBody`.
 - The IL interpreters model every opcode they do not handle explicitly through
   `GetStackEffect` (`OpCode.StackBehaviourPop`/`Push`, the call-site signature for `calli`).
   A pop count that is too low is not a local error: the abstract stack drifts on every pass

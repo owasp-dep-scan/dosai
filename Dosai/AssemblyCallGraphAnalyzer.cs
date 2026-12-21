@@ -122,7 +122,11 @@ internal static partial class AssemblyCallGraphAnalyzer
         var reader = scan.Reader;
         var assemblyPath = scan.AssemblyPath;
         var methodDefinition = reader.GetMethodDefinition(methodHandle);
-        if (methodDefinition.RelativeVirtualAddress == 0) return;
+        if (IlMethodBody.Read(peReader, methodDefinition) is not { } body)
+        {
+            return;
+        }
+
         var methodToken = MetadataTokens.GetToken(methodHandle);
         var isGeneratedStateMachine = stateMachineMethods.TryGetValue(methodToken, out var stateMachineOwner);
         var sourceMethod = isGeneratedStateMachine && stateMachineOwner is not null
@@ -141,7 +145,6 @@ internal static partial class AssemblyCallGraphAnalyzer
         }
 
         AddNode(fragment.Nodes, sourceId, sourceMethod.Name ?? sourceId, sourceMethod.ClassName, sourceMethod.Namespace, sourceMethod.FileName, sourceMethod.Assembly, sourceMethod.Module, sourceMethod.Name == ".ctor" ? "Constructor" : "Method", lineNumber, columnNumber, isExternal: false, isGeneratedStateMachine ? AnalysisEvidenceKind.AssemblyIlGeneratedState : AnalysisEvidenceKind.AssemblyIlDirect);
-        var body = peReader.GetMethodBody(methodDefinition.RelativeVirtualAddress);
         var delegateState = new AssemblyDelegateState();
         foreach (var instruction in DecodeInstructions(body.GetILReader()))
         {
@@ -724,7 +727,12 @@ internal static partial class AssemblyCallGraphAnalyzer
             if (method.RelativeVirtualAddress == 0) continue;
             try
             {
-                foreach (var instruction in DecodeInstructions(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+                if (IlMethodBody.Read(peReader, method) is not { } body)
+                {
+                    continue;
+                }
+
+                foreach (var instruction in DecodeInstructions(body.GetILReader()))
                 {
                     if (instruction.OpCode == OpCodes.Newobj && instruction.Operand is int token && scan.Resolve(token)?.Member is { } member)
                     {

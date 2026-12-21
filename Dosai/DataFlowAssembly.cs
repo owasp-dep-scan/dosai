@@ -464,7 +464,13 @@ public static partial class DataFlowAnalyzer
             try
             {
                 var constrainedPending = false;
-                foreach (var instruction in DecodeInstructions(assembly.PeReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+
+                if (IlMethodBody.Read(assembly.PeReader, method) is not { } body)
+                {
+                    continue;
+                }
+
+                foreach (var instruction in DecodeInstructions(body.GetILReader()))
                 {
                     // A prefix that applies to the next instruction only.
                     var constrained = constrainedPending;
@@ -1612,7 +1618,12 @@ public static partial class DataFlowAnalyzer
         {
             try
             {
-                foreach (var instruction in DecodeInstructions(peReader.GetMethodBody(definition.RelativeVirtualAddress).GetILReader()))
+                if (IlMethodBody.Read(peReader, definition) is not { } body)
+                {
+                    return;
+                }
+
+                foreach (var instruction in DecodeInstructions(body.GetILReader()))
                 {
                     if ((instruction.OpCode == OpCodes.Stfld || instruction.OpCode == OpCodes.Stsfld) && instruction.Operand is int token && ResolveMember(reader, token) is { } field)
                     {
@@ -2005,8 +2016,13 @@ public static partial class DataFlowAnalyzer
                 var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
                 var argumentTaints = SeedAssemblyParameters(reader, method, methodInfo, isStatic, context);
                 if (argumentTaints.Count == 0) continue;
+                if (IlMethodBody.Read(peReader, method) is not { } body)
+                {
+                    continue;
+                }
+
                 var stack = new List<AssemblyTaint?>();
-                foreach (var instruction in DecodeInstructions(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+                foreach (var instruction in DecodeInstructions(body.GetILReader()))
                 {
                     if (TryGetLdargIndex(instruction.OpCode, instruction.Operand, out var argIndex))
                     {
@@ -2055,8 +2071,12 @@ public static partial class DataFlowAnalyzer
 
     private static void AnalyzeAssemblyMethod(PEReader peReader, MetadataReader reader, MethodDefinitionHandle methodHandle, MethodDefinition method, string assemblyPath, AssemblyDataFlowContext context, AssemblySourceMap sourceMap, AssemblySummaryLookup summaries)
     {
+        if (IlMethodBody.Read(peReader, method) is not { } body)
+        {
+            return;
+        }
+
         var methodInfo = BuildMethodInfo(reader, methodHandle, method, assemblyPath, sourceMap);
-        var body = peReader.GetMethodBody(method.RelativeVirtualAddress);
         var il = body.GetILReader();
         var instructions = DecodeInstructions(il).ToList();
         if (instructions.Count == 0)
@@ -3094,7 +3114,11 @@ public static partial class DataFlowAnalyzer
         exhausted = false;
         var methodInfo = BuildMethodInfo(reader, methodHandle, method, assemblyPath, sourceMap);
         var summary = new AssemblyMethodSummary(methodInfo.Symbol);
-        var body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+        if (IlMethodBody.Read(peReader, method) is not { } body)
+        {
+            return summary;
+        }
+
         var instructions = DecodeInstructions(body.GetILReader()).ToList();
         if (instructions.Count == 0)
         {
