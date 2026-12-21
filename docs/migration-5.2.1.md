@@ -27,8 +27,10 @@ findings in the named shapes, plus the diagnostics additions.
 - An upload or stream copy whose destination argument is statically a
   `System.IO.MemoryStream` is not a file sink: copying into memory writes no file.
   The assembly pass reads the same declared type, a field's, a parameter's or a
-  returned value's as well as a local's, and every arm's when the stream is chosen
-  inside the call. The disk copy beside it keeps its `http->file` slice (issue
+  returned value's as well as a local's, an array element's, a `List<T>` item's, a
+  `Lazy<T>` value's, a tuple element's, a generic method's result and what a `ref`,
+  `out` or `in` parameter or a `ref` local points at, and every arm's when the stream
+  is chosen inside the call. The disk copy beside it keeps its `http->file` slice (issue
   #163's review). The stream holds the upload from then on, so the flow is reported
   where the stream is written out: `File.WriteAllBytes(path, buffer.ToArray())`, a
   further copy to a file, or `MemoryStream.WriteTo`, which is a file sink like

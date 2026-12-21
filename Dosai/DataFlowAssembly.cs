@@ -3690,7 +3690,9 @@ public static partial class DataFlowAnalyzer
         ///     parameter's or a field's, a call's return type, or the type a construction or a cast
         ///     names.
         /// </summary>
-        private string? StaticTypeOf(AssemblyInstruction load)
+        private string? StaticTypeOf(AssemblyInstruction load) => StaticTypeOf(load, 0);
+
+        private string? StaticTypeOf(AssemblyInstruction load, int depth)
         {
             if (TryGetLdlocIndex(load.OpCode, load.Operand, out var local))
             {
@@ -3703,14 +3705,39 @@ public static partial class DataFlowAnalyzer
                 return _signature.ParameterTypes.ElementAtOrDefault(_signature.HasThis ? argument - 1 : argument);
             }
 
+            // An element, or what a by-reference operand points at: the static type of the array
+            // or the reference that was loaded from, less one level.
+            if (load.OpCode == OpCodes.Ldelem_Ref)
+            {
+                var arrayType = CommonStaticType(load, 1, depth);
+                return arrayType is not null && arrayType.EndsWith("[]", StringComparison.Ordinal) ? arrayType[..^2] : null;
+            }
+
+            if (load.OpCode == OpCodes.Ldind_Ref)
+            {
+                var referenceType = CommonStaticType(load, 0, depth);
+                return referenceType is not null && referenceType.EndsWith('&') ? referenceType[..^1] : null;
+            }
+
             if (load.Operand is not int token)
             {
                 return null;
             }
 
+            if (load.OpCode == OpCodes.Ldelem)
+            {
+                return ResolveMemberParent(reader, MetadataTokens.EntityHandle(token));
+            }
+
+            if (load.OpCode == OpCodes.Ldelema)
+            {
+                return ResolveMemberParent(reader, MetadataTokens.EntityHandle(token)) + "&";
+            }
+
             if (load.OpCode == OpCodes.Ldfld || load.OpCode == OpCodes.Ldsfld)
             {
-                return FieldTypeName(reader, MetadataTokens.EntityHandle(token));
+                var handle = MetadataTokens.EntityHandle(token);
+                return Instantiate(FieldTypeName(reader, handle), handle.Kind == HandleKind.MemberReference ? TypeArgumentsOf(reader.GetMemberReference((MemberReferenceHandle)handle).Parent) : [], []);
             }
 
             if (load.OpCode == OpCodes.Castclass || load.OpCode == OpCodes.Isinst)
@@ -3723,7 +3750,97 @@ public static partial class DataFlowAnalyzer
                 return ResolveMember(reader, token)?.ContainingType;
             }
 
-            return load.OpCode == OpCodes.Call || load.OpCode == OpCodes.Callvirt ? ResolveMember(reader, token)?.ReturnType : null;
+            if (load.OpCode != OpCodes.Call && load.OpCode != OpCodes.Callvirt)
+            {
+                return null;
+            }
+
+            // A call's declared return type names the type parameters of its class or its method
+            // when the callee is generic: the instance the call site names answers them.
+            var returnType = ResolveMember(reader, token)?.ReturnType;
+            var callee = MetadataTokens.EntityHandle(token);
+            IReadOnlyList<string> methodArguments = [];
+            if (callee.Kind == HandleKind.MethodSpecification)
+            {
+                var specification = reader.GetMethodSpecification((MethodSpecificationHandle)callee);
+                methodArguments = IlSignatureTypes.MethodSpecificationArguments(reader, specification.Signature, SignatureStyle);
+                callee = specification.Method;
+            }
+
+            var classArguments = callee.Kind == HandleKind.MemberReference ? TypeArgumentsOf(reader.GetMemberReference((MemberReferenceHandle)callee).Parent) : [];
+            return Instantiate(returnType, classArguments, methodArguments);
+        }
+
+        /// <summary>The one static type every instruction that may have pushed the operand <paramref name="operandDepth" /> below the top of what <paramref name="load" /> consumes agrees on, or null.</summary>
+        private string? CommonStaticType(AssemblyInstruction load, int operandDepth, int depth)
+        {
+            if (depth >= MaxTypeDepth || !instructionIndexByOffset.TryGetValue(load.Offset, out var index))
+            {
+                return null;
+            }
+
+            var pushers = Pushers(index, operandDepth);
+            if (pushers is not { Count: > 0 })
+            {
+                return null;
+            }
+
+            var types = pushers.Select(pusher => StaticTypeOf(pusher, depth + 1)).Distinct(StringComparer.Ordinal).ToList();
+            return types is [{ } only] ? only : null;
+        }
+
+        /// <summary>Nested loads one static type follows (an element of an element of a parameter's array is two).</summary>
+        private const int MaxTypeDepth = 8;
+
+        /// <summary>The type arguments a generic instance names, when <paramref name="parent" /> is the type specification of one; empty for any other parent.</summary>
+        private IReadOnlyList<string> TypeArgumentsOf(EntityHandle parent)
+        {
+            if (parent.Kind != HandleKind.TypeSpecification)
+            {
+                return [];
+            }
+
+            try
+            {
+                var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                if (blob.RemainingBytes == 0 || blob.ReadByte() != 0x15)
+                {
+                    return [];
+                }
+
+                _ = IlSignatureTypes.Read(reader, ref blob, SignatureStyle);
+                var count = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
+                var arguments = new List<string>();
+                for (var i = 0; i < count && blob.RemainingBytes > 0; i++)
+                {
+                    arguments.Add(IlSignatureTypes.Read(reader, ref blob, SignatureStyle));
+                }
+
+                return arguments;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+            {
+                return [];
+            }
+        }
+
+        /// <summary>A declared type with its leading type-parameter reference (<c>!0</c> of a class, <c>!!0</c> of a method) replaced by the argument the call site names, keeping a <c>&amp;</c> or <c>[]</c> suffix; any other type, or a parameter with no argument, as it is.</summary>
+        private static string? Instantiate(string? type, IReadOnlyList<string> classArguments, IReadOnlyList<string> methodArguments)
+        {
+            if (type is null || type.Length < 2 || type[0] != '!')
+            {
+                return type;
+            }
+
+            var isMethod = type.StartsWith("!!", StringComparison.Ordinal);
+            var digits = type.Skip(isMethod ? 2 : 1).TakeWhile(char.IsDigit).Count();
+            if (digits == 0 || !int.TryParse(type.AsSpan(isMethod ? 2 : 1, digits), out var position))
+            {
+                return type;
+            }
+
+            var arguments = isMethod ? methodArguments : classArguments;
+            return position < arguments.Count ? arguments[position] + type[((isMethod ? 2 : 1) + digits)..] : type;
         }
     }
 
