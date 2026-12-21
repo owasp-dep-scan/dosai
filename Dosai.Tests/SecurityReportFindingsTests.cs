@@ -40,7 +40,7 @@ public class SecurityReportFindingsTests
 
         var slice = Dosai.GetMethodsSlice(root.Path);
 
-        Assert.Contains(slice.MethodCalls, call => call.Namespace == "Newtonsoft.Json" && call.CalledMethod == "SerializeObject");
+        Assert.Contains((slice.MethodCalls ?? []), call => call.Namespace == "Newtonsoft.Json" && call.CalledMethod == "SerializeObject");
         Assert.Contains(slice.PackageReachability ?? [], entry => JsonSerializer.Serialize(entry).Contains("pkg:nuget/Newtonsoft.Json", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -106,7 +106,7 @@ public class SecurityReportFindingsTests
 
         var slice = Dosai.GetMethodsSlice(root.Path);
 
-        Assert.Contains(slice.MethodCalls, call => call.Namespace == "Newtonsoft.Json" && call.CalledMethod == "SerializeObject");
+        Assert.Contains((slice.MethodCalls ?? []), call => call.Namespace == "Newtonsoft.Json" && call.CalledMethod == "SerializeObject");
     }
 
     // ------------------------------------------------ scan root under a build directory name
@@ -163,8 +163,8 @@ End Class
         var dataFlows = DataFlowAnalyzer.Analyze(root);
         var crypto = CryptoAnalyzer.Analyze(root);
 
-        Assert.Contains(slice.ApiEndpoints, endpoint => endpoint.FilePath == "Pages/Index.cshtml");
-        Assert.Contains(slice.ApiEndpoints, endpoint => endpoint.FilePath == "VbApi/Values.vb");
+        Assert.Contains((slice.ApiEndpoints ?? []), endpoint => endpoint.FilePath == "Pages/Index.cshtml");
+        Assert.Contains((slice.ApiEndpoints ?? []), endpoint => endpoint.FilePath == "VbApi/Values.vb");
         Assert.NotEmpty(dataFlows.Slices);
         Assert.NotEmpty(crypto.Assets);
     }

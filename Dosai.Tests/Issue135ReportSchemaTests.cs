@@ -20,7 +20,7 @@ public sealed class Issue135ReportSchemaTests
     private static readonly string[] Reports = ["methods", "dataflows"];
 
     private static string CheckedInSchemaPath(string report) =>
-        Path.Combine(AppContext.BaseDirectory, $"dosai-{report}-5.1.0.schema.json");
+        Path.Combine(AppContext.BaseDirectory, $"dosai-{report}-5.2.1.schema.json");
 
     [Fact]
     public void CheckedInSchemas_MatchWhatTheGeneratorProduces()
@@ -40,7 +40,7 @@ public sealed class Issue135ReportSchemaTests
 
         Assert.True(mismatches.Count == 0,
             "The checked-in schemas are out of date with the result types. Regenerate them with: " +
-            string.Join(" ", mismatches.Select(report => $"dotnet run --project ./Dosai/Dosai.csproj -- schema --report {report} --o schema/dosai-{report}-5.1.0.schema.json")));
+            string.Join(" ", mismatches.Select(report => $"dotnet run --project ./Dosai/Dosai.csproj -- schema --report {report} --o schema/dosai-{report}-5.2.1.schema.json")));
     }
 
     public static TheoryData<string> Fixtures()
@@ -102,7 +102,7 @@ public sealed class Issue135ReportSchemaTests
                 // A corpus report can hold more characters than File.ReadAllText can return
                 // (its StringBuilder overflows past int.MaxValue), so parse the stream.
                 using var stream = File.OpenRead(file);
-                Assert.True(Validate(kind, JsonNode.Parse(stream)), $"{variable}={file}");
+                Assert.True(Validate(kind, ParseReport(stream)), $"{variable}={file}");
             }
         }
     }
@@ -118,7 +118,11 @@ public sealed class Issue135ReportSchemaTests
         Assert.False(results.IsValid);
     }
 
-    private static bool Validate(ReportSchemaKind kind, string reportJson) => Validate(kind, JsonNode.Parse(reportJson));
+    private static JsonNode ParseReport(string json) => JsonNode.Parse(json) ?? throw new Xunit.Sdk.XunitException("The report parsed to JSON null.");
+
+    private static JsonNode ParseReport(Stream stream) => JsonNode.Parse(stream) ?? throw new Xunit.Sdk.XunitException("The report parsed to JSON null.");
+
+    private static bool Validate(ReportSchemaKind kind, string reportJson) => Validate(kind, ParseReport(reportJson));
 
     private static bool Validate(ReportSchemaKind kind, JsonNode report)
     {

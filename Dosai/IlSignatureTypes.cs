@@ -121,6 +121,10 @@ internal static class IlSignatureTypes
         }
     }
 
+    /// <summary>The declared types of a method body's locals, whose signature lists them as a MethodSpec's lists its arguments.</summary>
+    public static List<string> LocalTypes(MetadataReader reader, StandaloneSignatureHandle signature, Style style) =>
+        signature.IsNil ? [] : MethodSpecificationArguments(reader, reader.GetStandaloneSignature(signature).Signature, style);
+
     /// <summary>The generic arguments a MethodSpec instantiates its method with; empty when the blob does not read.</summary>
     public static List<string> MethodSpecificationArguments(MetadataReader reader, BlobHandle signatureHandle, Style style)
     {

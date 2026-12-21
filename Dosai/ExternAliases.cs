@@ -434,7 +434,7 @@ internal static partial class ExternAliases
     private static ImmutableArray<string> AliasesOf(Dictionary<string, string> attributes, Match match) =>
         Parse(attributes.GetValueOrDefault("Aliases") ?? ChildValue(match, "Aliases"));
 
-    private static string? ChildValue(Match item, string name)
+    internal static string? ChildValue(Match item, string name)
     {
         if (!item.Groups[2].Success || item.Groups[2].Value.Length == 0)
         {

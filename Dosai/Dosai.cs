@@ -136,8 +136,10 @@ public static partial class Dosai
 
     /// <summary>
     /// Generates a unique signature for an IMethodSymbol (Method or Constructor).
-    /// Format: Namespace.ClassName.MethodName[[GenericParams]](ParamType1,ParamType2,...):ReturnType
-    /// For constructors, ReturnType is typically omitted or the class name.
+    /// Format: Namespace.ClassName.MethodName`Arity(ParamType1,ParamType2,...):ReturnType, where
+    /// a generic method's name carries the metadata arity marker (<c>Run`1</c>) and a by-ref,
+    /// out or in parameter's type carries the byref suffix (<c>int&amp;</c>) the IL signatures
+    /// spell. For constructors, ReturnType is typically omitted or the class name.
     /// </summary>
     private static string GenerateMethodSignature(IMethodSymbol? methodSymbol)
     {
@@ -146,18 +148,28 @@ public static partial class Dosai
 
         var method = methodSymbol.ReducedFrom ?? methodSymbol.OriginalDefinition;
         var containingType = NormalizeSymbolName(method.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
+        // A generic method's id carries the arity marker (`Run`1`) so Run<T>(int) and
+        // Run<T1,T2>(int) are two members (issue #164); Roslyn's MetadataName carries no
+        // arity for methods. GraphIdNormalizer.SignatureKey strips the marker where the IL
+        // ids, which spell no method arity, are matched against the source ones.
         var methodName = method.MethodKind switch
         {
             MethodKind.Constructor => ".ctor",
             _ when IsNestedFunction(method) => NestedFunctionName(method),
-            _ => method.MetadataName
+            _ => method.Arity > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{method.MetadataName}`{method.Arity}")
+                : method.MetadataName
         };
         // Constructors and static constructors carry no return type, matching the IL passes'
         // ids (`Ns.T..ctor()`, `Ns.T..cctor()`); a `:void` suffix on the static one used to
         // give it two nodes (issue #130).
         var returnType = method.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor ? "" : NormalizeSymbolName(method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
 
-        var parameters = method.Parameters.Select(p => NormalizeSymbolName(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))).ToList();
+        // A ref, out, in or ref-readonly parameter spells the passing convention the IL
+        // signature decoder writes (`int&`), so Run(int) and Run(ref int) are two members
+        // instead of one id that reports the uncalled overload's calls and sinks (issue #164).
+        var parameters = method.Parameters.Select(p => NormalizeSymbolName(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            + (p.RefKind is not RefKind.None ? "&" : string.Empty)).ToList();
         var paramString = string.Join(",", parameters);
         var signature = $"{containingType}.{methodName}({paramString})";
         if (!string.IsNullOrEmpty(returnType))
@@ -329,7 +341,8 @@ public static partial class Dosai
                         names[(node.SyntaxTree, node.Span, true)] = string.Create(CultureInfo.InvariantCulture, $"<{memberName}>query{++queries}");
                         break;
                     case LocalFunctionStatementSyntax local:
-                        // Arity-free, like every method id (MetadataName carries no arity for methods).
+                        // A local function keeps its source name; the arity marker a generic
+                        // method id carries (`Run`1`) is not part of a nested-function name.
                         var localName = local.Identifier.ValueText;
                         var occurrence = localFunctions[localName] = localFunctions.GetValueOrDefault(localName) + 1;
                         names[(node.SyntaxTree, node.Span, false)] = occurrence == 1
@@ -686,7 +699,7 @@ public static partial class Dosai
         {
             EnrichPackageUrls(purlResolver, path, methods, usings, methodCalls, properties, fields, events, constructors, callGraph, assemblyInformation, sourceAssemblyMapping, stage.TreeBoundAssemblyNames);
         }
-        var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods), frameworkResult.EntryPoints));
+        var entryPoints = DebugLog.Measure("methods.entry-points", () => MergeEntryPoints(TransparencyBuilder.BuildEntryPoints(legacyEndpoints, methods, path), frameworkResult.EntryPoints));
         DebugLog.Count("entry points (merged)", entryPoints.Count);
         using (DebugLog.Phase("methods.method-identities"))
         {
@@ -748,7 +761,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path)));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path), PackageUrlResolver.MissingHintPathReferences(path), SiblingOfferedHintNames(path)));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -889,13 +902,13 @@ public static partial class Dosai
     ///     or building again binds none of the sites, and the generic message says what does
     ///     leave a call unresolved instead of advising it.
     /// </param>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false)
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>? missingHintPaths = null, IReadOnlySet<string>? offeredHintNames = null)
     {
         var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
         var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
             ? " Some of them are written through an extern alias that no reference of their project carries (see the extern alias diagnostic)."
             : string.Empty;
-        return FrameworkReferences.Current.References.Count == 0
+        var message = FrameworkReferences.Current.References.Count == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: Dosai resolved no framework metadata references (see the framework-reference diagnostic), so every framework call is unresolved regardless of the tree's restore state.")
             : treeReferences.Diagnostic is { } treeNote && treeNote.Contains("No reference pack", StringComparison.Ordinal)
                 ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: reference assemblies are missing (see the framework-reference diagnostics naming the packs); installing the SDK or runtime that ships them fixes it, restoring or building the tree does not.")
@@ -906,6 +919,42 @@ public static partial class Dosai
                         : treeRestored
                             ? string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites.{aliasNote} Every project's restore output was read, so restoring or building the tree again does not bind them: a call also stays unresolved when one of its arguments or its receiver does not bind, when it is late bound (dynamic), or when its target's assembly is not among the tree's references.")
                             : string.Create(CultureInfo.InvariantCulture, $"Semantic binding failed for {unresolvedCallCount} call sites: target assemblies were missing or conflicted with other references.{aliasNote} Restoring or building the tree (--restore/--build) helps when packages are involved; framework references come from installed packs, not from the tree.");
+        if (missingHintPaths is { Count: > 0 })
+        {
+            // A call whose assembly a project names by a hint path that is not in the tree
+            // lacks that file, whatever framework note the tree also carries (issue #181):
+            // name the hint path instead of letting one cause speak for every site.
+            // The sibling clause is said only for a hint path whose assembly name a sibling's
+            // restore output holds: a package that ships the assembly under another name offers
+            // the binding nothing.
+            var offered = offeredHintNames is { Count: > 0 } && missingHintPaths.Any(missing => offeredHintNames.Contains(missing.SimpleName));
+            var siblingClause = offered ? ", and a sibling project's restore output of the same assembly is offered to the binding" : string.Empty;
+            message += string.Create(CultureInfo.InvariantCulture, $" {missingHintPaths.Count} project reference(s) name an assembly by a hint path whose file is absent (for example {missingHintPaths[0].HintPath}); restoring that packages folder provides the assembly{siblingClause}.");
+        }
+
+        return message;
+    }
+
+    /// <summary>The simple names of the missing hint-path assemblies that another project's restore output ships under the same assembly name, which is what <see cref="SourceFamilies.PartitionPlan.RestoreOffersFor" /> offers to a binding.</summary>
+    private static IReadOnlySet<string> SiblingOfferedHintNames(string path)
+    {
+        var missing = PackageUrlResolver.MissingHintPathReferences(path);
+        var offered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (missing.Count == 0)
+        {
+            return offered;
+        }
+
+        foreach (var project in NuGetRestoreCache.GetReferenceOffersByProject(path))
+        {
+            var shipped = project.Paths.Select(offer => Path.GetFileNameWithoutExtension(offer)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in missing.Where(reference => !string.Equals(reference.ProjectDirectory, project.ProjectDirectory, StringComparison.Ordinal) && shipped.Contains(reference.SimpleName)))
+            {
+                offered.Add(reference.SimpleName);
+            }
+        }
+
+        return offered;
     }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)
@@ -979,10 +1028,14 @@ public static partial class Dosai
             DebugLog.Count("framework services", frameworkResult.Services.Count);
             DebugLog.Count("framework ai components", frameworkResult.AiComponents.Count);
             DebugLog.Count("framework entry points", frameworkResult.EntryPoints.Count);
-            // ApiEndpointAnalyzer now only covers what no provider owns (VB.NET); the framework providers
-            // own every C# endpoint. Entry points are therefore built from the analyzer's endpoints ALONE;
-            // feeding it the combined list produced a second, MethodId-less copy of every provider endpoint.
-            legacyEndpoints = DebugLog.Measure("methods.legacy-api-endpoints", () => ApiEndpointAnalyzer.GetApiEndpoints(path));
+            // ApiEndpointAnalyzer covers what no provider owns, the way the data-flow pass
+            // words it: providers own every C# endpoint and, since #170, the Visual Basic MVC
+            // controllers, and the analyzer keeps the rest (it reads Visual Basic files alone).
+            // The analyzer's rows a provider covered are dropped, so entry points are not built
+            // twice for the same endpoint (a second, MethodId-less copy of the provider
+            // endpoint). Entry points are therefore built from the analyzer's remaining
+            // endpoints ALONE.
+            legacyEndpoints = DebugLog.Measure("methods.legacy-api-endpoints", () => ApiEndpointAnalyzer.WithoutFrameworkCoverage(ApiEndpointAnalyzer.GetApiEndpoints(path), frameworkResult.ApiEndpoints));
             DebugLog.Count("legacy analyzer api endpoints (VB remainder)", legacyEndpoints.Count);
             apiEndpoints = frameworkResult.ApiEndpoints.Concat(legacyEndpoints).ToList();
             securityFindings = DebugLog.Measure("methods.security-analysis", () => Frameworks.SecurityAnalyzer.Run(frameworkContext, frameworkResult, apiEndpoints));
@@ -1031,14 +1084,22 @@ public static partial class Dosai
 
     /// <summary>
     ///     Identity of an entry point independent of who discovered it: kind, verb, route and the
-    ///     method it dispatches to. Deliberately excludes file paths and line numbers so the signature
-    ///    , and therefore the derived id, is reproducible.
+    ///     method it dispatches to. Deliberately excludes line numbers so the signature, and
+    ///     therefore the derived id, is reproducible. A Cli signature names the row's file
+    ///     (root-relative, so it survives a tree moved elsewhere): two applications spell the
+    ///     dotnet new console entry point alike (global-namespace Program.&lt;Main&gt;$), and each
+    ///     keeps its own id and reachability walk (issue #166).
     /// </summary>
     private static string EntryPointSignature(EntryPoint entryPoint)
     {
         var target = entryPoint.MethodId
                      ?? $"{entryPoint.Namespace}.{entryPoint.ClassName}.{entryPoint.MethodName}";
-        return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}";
+        if (entryPoint.Kind != "Cli")
+        {
+            return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}";
+        }
+
+        return $"{entryPoint.Kind}#{entryPoint.HttpMethod}:{entryPoint.Route}:{target}@{entryPoint.Path ?? entryPoint.FileName ?? string.Empty}";
     }
 
     /// <summary>
@@ -1385,6 +1446,9 @@ public static partial class Dosai
             {
                 head = head[..generic];
             }
+            // A generic method's id carries the arity marker on its name (`Run`1`): without it
+            // the declaring type ends before the method name.
+            head = GraphIdNormalizer.WithoutArityMarker(head);
             var suffix = "." + method.Name;
             return head.EndsWith(suffix, StringComparison.Ordinal) ? head[..^suffix.Length].ToString() : null;
         }
@@ -1712,19 +1776,90 @@ public static partial class Dosai
         }
 
         // Instantiated-generic assembly ids (Method<args>) never match a source id exactly:
-        // the instantiation rewrites parameter types too. Index the methods' identity key
-        // (namespace.class.method, instantiation and parameters stripped) so instantiated IL nodes
-        // normalize onto the source original-definition node, keeping the instantiation as metadata.
+        // the instantiation rewrites parameter types too. Index the mapped methods' identity
+        // (declaring type, member name, normalized parameters) so an instantiated IL id
+        // normalizes onto the source original-definition node of the member it names, keeping
+        // the instantiation as metadata. Identities that several mapped methods share stay
+        // unmapped: the fallback must not hand a call to one overload of a name to another
+        // (issue #168), so the first mapping no longer wins by TryAdd. A method-spec call binds
+        // a member of exactly the arity its member name instantiates (`Run<int>` holds one), and
+        // a mapped source id spells that arity on a generic member's name (Run`1), so a mapped
+        // member of another arity cannot be the called one and the id stays unmapped.
         var sourceIdByMethodIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (assemblyId, sourceId) in sourceIdByAssemblyId)
+        var ambiguousMethodIdentities = new HashSet<string>(StringComparer.Ordinal);
+        // The arguments-keeping twin of the identity key: two overloads the stripping key
+        // merges (`Mix(string, List<int>)` and `Mix(string, List<int[]>)` both key to
+        // `Mix(string, List)`) separate here, so a call the primary key rightly refuses
+        // can still land on the overload its concrete arguments name.
+        var sourceIdByExactIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
+        var ambiguousExactIdentities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var mapping in sourceAssemblyMappings)
         {
-            sourceIdByMethodIdentity.TryAdd(GraphIdNormalizer.MethodIdentityKey(assemblyId), sourceId);
+            if (!mapping.IsMapped || string.IsNullOrWhiteSpace(mapping.SourceId) || string.IsNullOrWhiteSpace(mapping.AssemblyId))
+            {
+                continue;
+            }
+
+            // Every mapped row claims its identity, rows that share an assembly id included: two
+            // rows with one assembly id but different source methods (a source member matched by
+            // name onto another member's row) must refuse the identity, which the
+            // per-assembly-id dictionary above would hide by keeping only the first row.
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKey(mapping.AssemblyId!), mapping.SourceId!, sourceIdByMethodIdentity, ambiguousMethodIdentities);
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKeyKeepingArguments(mapping.SourceId!), mapping.SourceId!, sourceIdByExactIdentity, ambiguousExactIdentities);
+            ClaimIdentity(GraphIdNormalizer.MethodIdentityKeyKeepingArguments(mapping.AssemblyId!), mapping.SourceId!, sourceIdByExactIdentity, ambiguousExactIdentities);
         }
 
-        string? Resolve(string id) =>
-            sourceIdByAssemblyId.TryGetValue(id, out var exact) ? exact :
-            GraphIdNormalizer.HasGenericInstantiation(id) && sourceIdByMethodIdentity.TryGetValue(GraphIdNormalizer.MethodIdentityKey(id), out var byIdentity) ? byIdentity :
-            null;
+        string? Resolve(string id)
+        {
+            if (sourceIdByAssemblyId.TryGetValue(id, out var exact))
+            {
+                return exact;
+            }
+
+            if (!GraphIdNormalizer.HasGenericInstantiation(id))
+            {
+                return null;
+            }
+
+            var identity = GraphIdNormalizer.MethodIdentityKey(id);
+            if (!ambiguousMethodIdentities.Contains(identity)
+                && sourceIdByMethodIdentity.TryGetValue(identity, out var byIdentity)
+                && MemberArityMatches(id, byIdentity))
+            {
+                return byIdentity;
+            }
+
+            var exactIdentity = GraphIdNormalizer.MethodIdentityKeyKeepingArguments(id);
+            if (!ambiguousExactIdentities.Contains(exactIdentity)
+                && sourceIdByExactIdentity.TryGetValue(exactIdentity, out var byExactIdentity)
+                && MemberArityMatches(id, byExactIdentity))
+            {
+                return byExactIdentity;
+            }
+
+            return null;
+        }
+
+        // A mapped source id spells the arity marker on a generic member's name (Run`1) and spells
+        // none on a non-generic one, so an id whose member name instantiates another arity names
+        // another member.
+        static bool MemberArityMatches(string id, string sourceId) =>
+            GraphIdNormalizer.MemberGenericArity(id) is not { } arity || arity == GraphIdNormalizer.MemberNameArity(sourceId);
+
+        static void ClaimIdentity(string identity, string sourceId, Dictionary<string, string> map, HashSet<string> ambiguous)
+        {
+            if (map.TryGetValue(identity, out var claimed))
+            {
+                if (!string.Equals(claimed, sourceId, StringComparison.Ordinal))
+                {
+                    ambiguous.Add(identity);
+                }
+            }
+            else
+            {
+                map.Add(identity, sourceId);
+            }
+        }
 
         foreach (var call in assemblyMethodCalls)
         {
@@ -2540,34 +2675,7 @@ public static partial class Dosai
                 {
                     if (!DeclaredInInspected(method.Module)) continue;
 
-                    var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
-                    var paramString = string.Join(",", parameters);
-                    var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
-                    var className = method.DeclaringType?.Name ?? "UnknownType";
-                    var ns = method.DeclaringType?.Namespace ?? "";
-                    var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
-                    if (method.Name is ".ctor" or ".cctor")
-                    {
-                        assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
-                    }
-
-                    var methodParams = method.GetParameters().Select(p => new Parameter
-                    {
-                        Name = p.Name,
-                        Type = p.ParameterType.FullName ?? p.ParameterType.Name,
-                        TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
-                        IsGenericParameter = p.ParameterType.IsGenericParameter
-                    }).ToList();
-
-                    var genericParameters = method.IsGenericMethodDefinition
-                        ? method.GetGenericArguments().Select(t => t.Name).ToList()
-                        : [];
-
-                    methods.Add(CreateMethodObjectFromMember(
-                        method, assemblyFilePath, fileName, method.Attributes.ToString(), method.Name, returnType,
-                        methodParams, method.MetadataToken, assemblySignature,
-                        method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
-                    ));
+                    methods.Add(MethodRowFor(method));
                 }
                 read.Identity ??= assembly.FullName;
                 methods.AddRange(from ctor in type.GetConstructors() where DeclaredInInspected(ctor.Module) let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
@@ -2576,9 +2684,83 @@ public static partial class Dosai
                 methods.AddRange(from evt in type.GetEvents() where DeclaredInInspected(evt.Module) select CreateMethodObjectFromMember(evt, assemblyFilePath, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
             }
 
+            // The CLI entry point the assembly itself declares (issue #166): the entry method may
+            // be private (a declared Main, or the compiler-generated <Main>$ of top-level
+            // statements), so the public-member inventory does not hold it, and public members
+            // that merely share the name are not the entry point. The marked row is the only
+            // member of this assembly the entry points report, and its signature is the id the
+            // call graph reads the method by (known methods are matched by token), so
+            // reachability runs from the real entry point. A member the inventory already holds
+            // (a public Main) keeps its row and gains the mark instead of a second row.
+            try
+            {
+                if (assembly.EntryPoint is { } entryPoint)
+                {
+                    var entryRow = methods.FirstOrDefault(row => row.MetadataToken == entryPoint.MetadataToken);
+                    if (entryRow is null)
+                    {
+                        entryRow = MethodRowFor(entryPoint);
+                        methods.Add(entryRow);
+                    }
+
+                    entryRow.IsAssemblyEntryPoint = true;
+                }
+            }
+            catch (Exception e)
+            {
+                if (DebugLog.Enabled)
+                {
+                    DebugLog.Log($"entry point of '{Path.GetFileName(assemblyFilePath)}' could not be read: {e.GetType().Name}: {e.Message}");
+                }
+            }
+
             if (methods.Count == 0)
             {
                 read.EmptyRead = true;
+            }
+
+            return;
+
+            // One row of the public-member inventory, built the same way for every member, so the
+            // entry-point row added for a private method carries the signature and parameters the
+            // inventory gives a public one.
+            Method MethodRowFor(MethodInfo method)
+            {
+                var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
+                var paramString = string.Join(",", parameters);
+                var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
+                var className = method.DeclaringType?.Name ?? "UnknownType";
+                var ns = method.DeclaringType?.Namespace ?? "";
+                // A generic method's name carries its arity marker, as the source rendering
+                // does (issue #164): reflection's Name spells none, so `Arity()`,
+                // `Arity<T>()` and `Arity<T, U>()` of one class shared one assembly id and
+                // one call-graph node on an assembly-only scan.
+                var methodName = method.IsGenericMethod
+                    ? string.Create(CultureInfo.InvariantCulture, $"{method.Name}`{method.GetGenericArguments().Length}")
+                    : method.Name;
+                var assemblySignature = $"{ns}.{className}.{methodName}({paramString}):{returnType}";
+                if (method.Name is ".ctor" or ".cctor")
+                {
+                    assemblySignature = $"{ns}.{className}.{methodName}({paramString})";
+                }
+
+                var methodParams = method.GetParameters().Select(p => new Parameter
+                {
+                    Name = p.Name,
+                    Type = p.ParameterType.FullName ?? p.ParameterType.Name,
+                    TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
+                    IsGenericParameter = p.ParameterType.IsGenericParameter
+                }).ToList();
+
+                var genericParameters = method.IsGenericMethodDefinition
+                    ? method.GetGenericArguments().Select(t => t.Name).ToList()
+                    : [];
+
+                return CreateMethodObjectFromMember(
+                    method, assemblyFilePath, fileName, method.Attributes.ToString(), method.Name, returnType,
+                    methodParams, method.MetadataToken, assemblySignature,
+                    method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
+                );
             }
         }
 
@@ -2828,6 +3010,7 @@ public static partial class Dosai
                 ImplementedInterfaces = implementedInterfaces,
                 MetadataToken = metadataToken,
                 AssemblySignature = assemblySignature,
+                TypeParameterCounts = ((typ?.GetGenericArguments().Length ?? 0) - (typ?.DeclaringType?.GetGenericArguments().Length ?? 0), genericParams?.Count ?? 0),
                 IsGenericMethod = isGeneric,
                 IsGenericMethodDefinition = isGenericDef,
                 GenericParameters = genericParams ?? []
@@ -3284,6 +3467,7 @@ public static partial class Dosai
             MetadataToken = metadataToken,
             SourceSignature = sourceSignature,
             AssemblySignature = assemblySignature,
+            TypeParameterCounts = TypeParameterCountsOf(methodSymbol),
             IsGenericMethod = isGenericMethod,
             GenericParameters = genericParameters,
         };
@@ -3425,20 +3609,9 @@ public static partial class Dosai
             }
             else
             {
-                foreach (var (projectDirectory, paths) in NuGetRestoreCache.GetReferenceOffersByProject(path))
+                foreach (var offer in familyPartition.RestoreOffersFor(family, path, set).Where(offer => !TreeFrameworks.IsBuiltFromSource(path, offer)))
                 {
-                    if (!familyPartition.OffersProject(family, projectDirectory))
-                    {
-                        continue;
-                    }
-
-                    foreach (var offer in paths)
-                    {
-                        if (!TreeFrameworks.IsBuiltFromSource(path, offer))
-                        {
-                            set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
-                        }
-                    }
+                    set.AddRestoreCache(offer, NuGetRestoreCache.TryCreateUnpinnedReference);
                 }
             }
 
@@ -3916,6 +4089,7 @@ public static partial class Dosai
                             ImplementedInterfaces = implementedInterfaces,
                             MetadataToken = metadataToken,
                             SourceSignature = renderCache.Signature(methodSymbol),
+                            TypeParameterCounts = TypeParameterCountsOf(methodSymbol),
                             IsGenericMethod = isGenericMethod,
                             GenericParameters = genericParameters,
                         });
@@ -3956,7 +4130,8 @@ public static partial class Dosai
                     CustomAttributes = [],
                     BaseType = null,
                     ImplementedInterfaces = [],
-                    SourceSignature = renderCache.Signature(topLevelMain)
+                    SourceSignature = renderCache.Signature(topLevelMain),
+                    TypeParameterCounts = TypeParameterCountsOf(topLevelMain)
                 });
             }
 
@@ -4004,7 +4179,8 @@ public static partial class Dosai
                             BaseType = baseType,
                             ImplementedInterfaces = implementedInterfaces,
                             MetadataToken = metadataToken,
-                            SourceSignature = renderCache.Signature(method)
+                            SourceSignature = renderCache.Signature(method),
+                            TypeParameterCounts = TypeParameterCountsOf(method)
                         });
                     }
                 }
@@ -5024,7 +5200,39 @@ public static partial class Dosai
             }
         }
 
-        static string MemberNameLookupKey(string? namespaceName, string? className, string? memberName) => string.Join('.', new[] { namespaceName is "<global namespace>" ? null : namespaceName, className, memberName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        static string MemberNameLookupKey(string? namespaceName, string? className, string? memberName) => string.Join('.', new[] { namespaceName is "<global namespace>" ? null : namespaceName, CanonicalClassKey(className), memberName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
+        // The declaring-type segment of a lookup key with the spellings made alike: source
+        // `Box<T>`, metadata `Box`1`, instantiated `Box`1<string>` are one class, so a
+        // generic type's members find their assembly candidates at all (issue #168's review:
+        // `Box<T>.Put` got no mapping row and its IL edge kept a node of its own).
+        static string? CanonicalClassKey(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className))
+            {
+                return className;
+            }
+
+            var builder = new System.Text.StringBuilder();
+            var depth = 0;
+            foreach (var c in className.Replace('+', '.'))
+            {
+                if (c == '<')
+                {
+                    depth++;
+                }
+                else if (c == '>' && depth > 0)
+                {
+                    depth--;
+                }
+                else if (depth == 0)
+                {
+                    builder.Append(c);
+                }
+            }
+
+            return string.Join('.', builder.ToString().Split('.').Select(GraphIdNormalizer.WithoutArityMarker));
+        }
 
         static string? GetMappedAssemblyName(Method? assemblyMethod, string? fallback) =>
             !string.IsNullOrWhiteSpace(assemblyMethod?.Assembly)
@@ -5054,6 +5262,7 @@ public static partial class Dosai
 
             var sourceParameters = sourceMethod.Parameters ?? [];
             var parameterCountMatches = candidates
+                .Where(candidate => sourceMethod.TypeParameterCounts is null || candidate.TypeParameterCounts == sourceMethod.TypeParameterCounts)
                 .Where(candidate => candidate.Parameters is null || candidate.Parameters.Count == sourceParameters.Count)
                 .ToList();
             var typedMatches = parameterCountMatches
@@ -5155,6 +5364,243 @@ public static partial class Dosai
             {
                 yield return alias;
             }
+
+            // One canonical spelling for the generic forms the two renderers choose
+            // differently: source `List<int>` / `int?`, metadata
+            // `List`1[[System.Int32, System.Private.CoreLib, …]]` /
+            // `Nullable`1[[System.Int32, …]]`. Without it a generic overload matches no
+            // assembly candidate, gets no mapping row, and its IL edge keeps a node of its
+            // own beside the source node (issues #168 and its review).
+            var canonical = CanonicalGenericType(normalized);
+            if (canonical.Length == 0)
+            {
+                yield break;
+            }
+
+            yield return canonical;
+            var canonicalDot = canonical.LastIndexOf('.');
+            if (canonicalDot >= 0 && canonicalDot < canonical.Length - 1)
+            {
+                yield return canonical[(canonicalDot + 1)..];
+            }
+
+            if (canonical.EndsWith('?') && canonical.Length > 1)
+            {
+                yield return $"System.Nullable<{canonical[..^1]}>";
+            }
+            else if (canonical.StartsWith("System.Nullable<", StringComparison.Ordinal) && canonical.EndsWith('>'))
+            {
+                yield return canonical["System.Nullable<".Length..^1] + "?";
+            }
+        }
+
+        static string CanonicalGenericType(string type)
+        {
+            var builder = new System.Text.StringBuilder();
+            var index = 0;
+            AppendCanonicalType(builder, type, ref index);
+            return builder.ToString();
+        }
+
+        static void AppendCanonicalType(System.Text.StringBuilder builder, string type, ref int index)
+        {
+            while (index < type.Length)
+            {
+                SkipSpaces(type, ref index);
+                var start = index;
+                while (index < type.Length && type[index] is not ('<' or '[' or ',' or '>' or ']' or '(' or ')' or '?' or '*' or '&'))
+                {
+                    index++;
+                }
+
+                var name = type[start..index].Trim();
+                if (name.Length > 0)
+                {
+                    var stripped = GraphIdNormalizer.WithoutArityMarker(name);
+                    builder.Append((stripped switch
+                    {
+                        "System.Boolean" => "bool",
+                        "System.Byte" => "byte",
+                        "System.SByte" => "sbyte",
+                        "System.Char" => "char",
+                        "System.Decimal" => "decimal",
+                        "System.Double" => "double",
+                        "System.Single" => "float",
+                        "System.Int16" => "short",
+                        "System.UInt16" => "ushort",
+                        "System.Int32" => "int",
+                        "System.UInt32" => "uint",
+                        "System.Int64" => "long",
+                        "System.UInt64" => "ulong",
+                        "System.Object" => "object",
+                        "System.String" => "string",
+                        "System.Void" => "void",
+                        "System.IntPtr" => "nint",
+                        "System.UIntPtr" => "nuint",
+                        var other => other,
+                    }) is var mapped && mapped != name ? mapped : string.Join('.', stripped.Split('.').Select(GraphIdNormalizer.WithoutArityMarker)));
+                }
+
+                if (index < type.Length && type[index] == '<')
+                {
+                    index++;
+                    builder.Append('<');
+                    var first = true;
+                    while (index < type.Length && type[index] != '>')
+                    {
+                        var before = index;
+                        SkipSpaces(type, ref index);
+                        if (index < type.Length && type[index] == '>')
+                        {
+                            break;
+                        }
+
+                        if (!first)
+                        {
+                            builder.Append(',');
+                        }
+
+                        first = false;
+                        AppendCanonicalType(builder, type, ref index);
+                        SkipSpaces(type, ref index);
+                        if (index == before)
+                        {
+                            // A malformed spelling must not spin the loop (the review's hang).
+                            index++;
+                        }
+                        else if (index < type.Length && type[index] == ',')
+                        {
+                            index++;
+                        }
+                    }
+
+                    if (index < type.Length)
+                    {
+                        index++;
+                    }
+
+                    builder.Append('>');
+                    continue;
+                }
+
+                if (index + 1 < type.Length && type[index] == '[' && type[index + 1] == '[')
+                {
+                    // `List`1[[System.Int32, System.Private.CoreLib, Version=…]]`: each argument
+                    // keeps only its type, the assembly qualification after the comma is dropped.
+                    // An array argument (`Int32[]`) is consumed whole by the argument parse, so
+                    // its brackets never read as the qualification's end.
+                    index += 2;
+                    builder.Append('<');
+                    var first = true;
+                    while (index < type.Length)
+                    {
+                        var before = index;
+                        SkipSpaces(type, ref index);
+                        if (index < type.Length && type[index] == ']')
+                        {
+                            break;
+                        }
+
+                        if (index < type.Length && type[index] == ',')
+                        {
+                            index++;
+                            continue;
+                        }
+
+                        if (index < type.Length && type[index] == '[')
+                        {
+                            index++;
+                        }
+
+                        if (!first)
+                        {
+                            builder.Append(',');
+                        }
+
+                        first = false;
+                        SkipSpaces(type, ref index);
+                        AppendCanonicalType(builder, type, ref index);
+                        // Skip the assembly qualification up to this argument's closing bracket.
+                        while (index < type.Length && type[index] != ']')
+                        {
+                            index++;
+                        }
+
+                        if (index < type.Length)
+                        {
+                            index++;
+                        }
+
+                        if (index == before)
+                        {
+                            index++;
+                        }
+                    }
+
+                    if (index < type.Length && type[index] == ']')
+                    {
+                        index++;
+                    }
+
+                    builder.Append('>');
+                    continue;
+                }
+
+                if (index < type.Length && type[index] == '[')
+                {
+                    // An array suffix, rank included, copies whole: `int[]` and `int[,]` are
+                    // different overloads and must not collapse (the review's hang began here,
+                    // where a copied `[` was left facing its `]`).
+                    var arrayStart = index;
+                    var depth = 0;
+                    while (index < type.Length)
+                    {
+                        if (type[index] == '[')
+                        {
+                            depth++;
+                        }
+                        else if (type[index] == ']')
+                        {
+                            depth--;
+                            index++;
+                            if (depth == 0)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        index++;
+                    }
+
+                    builder.Append(type[arrayStart..index].Replace(" ", string.Empty, StringComparison.Ordinal));
+                    continue;
+                }
+
+                if (index < type.Length && type[index] == '.')
+                {
+                    builder.Append('.');
+                    index++;
+                    continue;
+                }
+
+                if (index < type.Length && type[index] is '?' or '*' or '&')
+                {
+                    builder.Append(type[index++]);
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        static void SkipSpaces(string type, ref int index)
+        {
+            while (index < type.Length && type[index] == ' ')
+            {
+                index++;
+            }
         }
 
         static IEnumerable<string> PrimitiveTypeAliases(string typeName)
@@ -5226,6 +5672,13 @@ public static partial class Dosai
             }
         }
         return string.Empty;
+    }
+
+    /// <summary>The counts of <see cref="Method.TypeParameterCounts" /> for a source method, an extension block's as its static method in metadata has them.</summary>
+    private static (int OfType, int OfMethod) TypeParameterCountsOf(IMethodSymbol method)
+    {
+        var declared = method.AssociatedExtensionImplementation ?? method;
+        return (declared.ContainingType.Arity, declared.Arity);
     }
 
     private sealed class MethodCallOperationWalker(SemanticModel model, DispatchResolver.SourceIndex dispatchIndex, IReadOnlyList<DispatchResolver.SourceIndex> dispatchSiblings, Func<SyntaxTree, bool>? isBridgedTree, List<MethodCalls> methodCalls, string sourceFilePath, string fileName, string relativePath, SourceRenderCache renderCache, PackageUrlResolver purlResolver, string rootPath) : DataFlowAnalyzer.DepthBoundedOperationWalker

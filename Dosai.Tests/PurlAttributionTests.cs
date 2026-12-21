@@ -239,7 +239,7 @@ public class App
     [SkippableFact]
     public void Corpus_EShopOnWeb_GuardClausesExtensions_TakeNoPackagePurl()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // src/ApplicationCode/Extensions/GuardExtensions.cs declares the Ardalis.GuardClauses
@@ -305,7 +305,7 @@ public class App
     [SkippableFact]
     public void Corpus_EShopOnWeb_GuardClausesRow_ReadsExternalCallGraphNode()
     {
-        var path = CorpusPathOrSkip("eShopOnWeb/src/Web");
+        var path = CorpusLocation.PathOrSkip("eShopOnWeb/src/Web");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
         // The application's own GuardExtensions.cs used to own this row and sort it to
@@ -323,12 +323,6 @@ public class App
             $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup>{references}</ItemGroup></Project>");
     }
 
-    private static string CorpusPathOrSkip(string relative)
-    {
-        var path = Path.Combine(CorpusLocation.Root, relative);
-        Skip.If(!Directory.Exists(path), $"Corpus app '{relative}' is not present. Run Dosai.Tests/Corpus/setup.sh to clone and build the pinned corpus (see Dosai.Tests/Corpus/README.md).");
-        return path;
-    }
 
     private sealed class TemporaryDirectory : IDisposable
     {

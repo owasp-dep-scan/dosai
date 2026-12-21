@@ -73,12 +73,12 @@ public sealed class Issue110FileUsingsTests
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        var information = Assert.Single(slice.MethodCalls!, call => call.Path.EndsWith("Greeter.cs", StringComparison.Ordinal) && call.CalledMethod.Contains("Information", StringComparison.Ordinal));
+        var information = Assert.Single(slice.MethodCalls!, call => call.Path?.EndsWith("Greeter.cs", StringComparison.Ordinal) == true && call.CalledMethod?.Contains("Information", StringComparison.Ordinal) == true);
         Assert.NotEqual(AnalysisEvidenceKind.SourceUnresolved, information.EvidenceKind);
         Assert.StartsWith("Serilog.ILogger.Information", information.CalledMethod, StringComparison.Ordinal);
         // The Web project's own file still binds through its project's usings, and the call
         // into the library has the id of the library's own node.
-        var logInformation = Assert.Single(slice.MethodCalls!, call => call.Path.EndsWith("Server.cs", StringComparison.Ordinal) && call.CalledMethod.Contains("LogInformation", StringComparison.Ordinal));
+        var logInformation = Assert.Single(slice.MethodCalls!, call => call.Path?.EndsWith("Server.cs", StringComparison.Ordinal) == true && call.CalledMethod?.Contains("LogInformation", StringComparison.Ordinal) == true);
         Assert.NotEqual(AnalysisEvidenceKind.SourceUnresolved, logInformation.EvidenceKind);
         var greet = Assert.Single(slice.CallGraph!.Nodes, node => node.Name == "Greet");
         Assert.Contains(slice.CallGraph.Edges, edge => edge.TargetId == greet.Id && edge.CallLocation?.FileName == "Server.cs");
@@ -97,7 +97,7 @@ public sealed class Issue110FileUsingsTests
 
         var slice = Depscan.Dosai.GetMethodsSlice(fixture.Path);
 
-        var mapGet = Assert.Single(slice.MethodCalls!, call => call.Path.EndsWith("Endpoint.cs", StringComparison.Ordinal) && call.CalledMethod.Contains("MapGet", StringComparison.Ordinal));
+        var mapGet = Assert.Single(slice.MethodCalls!, call => call.Path?.EndsWith("Endpoint.cs", StringComparison.Ordinal) == true && call.CalledMethod?.Contains("MapGet", StringComparison.Ordinal) == true);
         Assert.NotEqual(AnalysisEvidenceKind.SourceUnresolved, mapGet.EvidenceKind);
         Assert.Equal(5, mapGet.LineNumber);
         Assert.Equal(endpoint.Split('\n')[4].IndexOf("app.MapGet", StringComparison.Ordinal) + 1, mapGet.ColumnNumber);
@@ -229,8 +229,8 @@ public sealed class Issue110FileUsingsTests
         var tree = CSharpSourceParser.Parse("using Microsoft.AspNetCore.Builder;\nusing global::Microsoft.AspNetCore.Http;\nnamespace N;\npublic class C { }\n", Path.Combine(fixture.Path, "App", "C.cs"), fixture.Path);
 
         var text = tree.GetText().ToString();
-        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(text, @"using Microsoft\.AspNetCore\.Builder;").Count);
-        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(text, @"Microsoft\.AspNetCore\.Http;").Count);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, @"using Microsoft\.AspNetCore\.Builder;"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, @"Microsoft\.AspNetCore\.Http;"));
         Assert.Contains("using Microsoft.Extensions.Logging;", text, StringComparison.Ordinal);
         // The usings both projects share stay in the global tree and are not written per file.
         Assert.DoesNotContain("using System.IO;", text, StringComparison.Ordinal);

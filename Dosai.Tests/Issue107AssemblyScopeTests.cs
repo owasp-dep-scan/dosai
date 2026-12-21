@@ -162,6 +162,7 @@ public sealed class Issue107AssemblyScopeTests
 
     private static List<string> AssemblyNames(MethodsSlice slice) => (slice.Methods ?? [])
         .Select(method => method.FileName)
+        .OfType<string>()
         .Where(name => name.EndsWith(".dll", StringComparison.Ordinal))
         .Distinct(StringComparer.Ordinal)
         .ToList();

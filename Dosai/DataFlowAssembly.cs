@@ -309,13 +309,20 @@ public static partial class DataFlowAnalyzer
         }
 
         var isDependency = assemblies.Select(assembly => context.IsDependency(assembly.Path)).ToList();
-        // Without an application assembly among the files there is nothing to measure
-        // reachability from (the application is source, or the files are all packages): every
-        // dependency method stays in.
-        if (!isDependency.Contains(true) || !isDependency.Contains(false))
+        if (!isDependency.Contains(true))
         {
             return;
         }
+
+        // The walk starts from the application's code (issue #183): every method of an
+        // application assembly among the files, the members the source calls or reads, and the
+        // methods of the dependency types the source pass's nodes name (a `new DbString` in an
+        // unbuilt program is application code reaching the package, although no application
+        // assembly exists to start from). With none of them — every file a package, and nothing
+        // in the source reaching one — there is nothing to measure reachability from: every
+        // dependency method stays in, and the report says so instead of silently matching
+        // `--dependency-flows all`.
+        var hasApplicationAssembly = isDependency.Contains(false);
 
         var reach = new DependencyReachIndex();
         var total = 0;
@@ -386,6 +393,52 @@ public static partial class DataFlowAnalyzer
             {
                 queue.Enqueue((index, handle));
             }
+        }
+
+        var seedTypes = SourceDependencyTypeNames(result);
+        if (seedTypes.Count > 0)
+        {
+            for (var index = 0; index < assemblies.Count; index++)
+            {
+                if (!isDependency[index])
+                {
+                    continue;
+                }
+
+                var reader = assemblies[index].Reader;
+                foreach (var handle in reader.MethodDefinitions)
+                {
+                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(CanonicalSeedName(typeName)))
+                    {
+                        Reach([(index, handle)]);
+                    }
+                }
+            }
+        }
+
+        if (result.ReachSeeds is { } seeds)
+        {
+            foreach (var typeName in seeds.InstantiatedTypes)
+            {
+                Reach(reach.Admit(typeName));
+            }
+
+            foreach (var (type, field) in seeds.ReadFields)
+            {
+                Reach(reach.StoresOf(type, field));
+            }
+
+            foreach (var (type, member, parameterCount, isVirtual) in seeds.Calls)
+            {
+                Reach(reach.DefinitionsOf(type, member, parameterCount));
+                Reach(reach.RecordDispatchKey(type, type, member, parameterCount, isVirtual));
+            }
+        }
+
+        if (!hasApplicationAssembly && queue.Count == 0)
+        {
+            result.Diagnostics.Add("--dependency-flows reachable found no application code to start from (no application assembly among the analyzed files, and nothing in the source reaches a dependency method), so every method body in dependency assemblies was analyzed; for dependency code this report matches --dependency-flows all.");
+            return;
         }
 
         var scanned = new HashSet<(int, int)>();
@@ -506,6 +559,120 @@ public static partial class DataFlowAnalyzer
         {
             result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{total - kept} of {total} method bodies in dependency assemblies were not analyzed because no application code reaches them ({(DependencyFlowScope.Requested is null ? "the default for an assembly-only input; --dependency-flows all analyzes them" : "--dependency-flows reachable")}); flows that start or pass inside them are not reported."));
         }
+    }
+
+    /// <summary>
+    ///     The dependency types the source pass named, as full names: the declared type of
+    ///     its nodes (<c>Dapper.DbString</c> on the assignment a program makes) and the
+    ///     declaring type of its symbols (<c>System.Diagnostics.Process</c> of a
+    ///     <c>Process.Start</c> sink). These seed the reachable walk for an unbuilt program,
+    ///     which has no application assembly to start from (issue #183).
+    /// </summary>
+    private static HashSet<string> SourceDependencyTypeNames(DataFlowResult result)
+    {
+        var seedTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in result.Nodes)
+        {
+            if (!node.Evidence.Any(evidence => evidence.Kind.ToString().StartsWith("SourceRoslyn", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(node.Type))
+            {
+                seedTypes.Add(CanonicalSeedName(node.Type));
+            }
+
+            var symbol = node.Symbol;
+            if (!string.IsNullOrWhiteSpace(symbol))
+            {
+                var openParen = symbol.IndexOf('(');
+                var head = openParen >= 0 ? symbol[..openParen] : symbol;
+                var lastDot = head.LastIndexOf('.');
+                if (lastDot > 0)
+                {
+                    seedTypes.Add(CanonicalSeedName(head[..lastDot]));
+                }
+            }
+        }
+
+        return seedTypes;
+    }
+
+    private static string NormalizeTypeName(string typeName) =>
+        typeName.Trim().Replace("global::", string.Empty, StringComparison.Ordinal).Replace('+', '.');
+
+    /// <summary>
+    ///     A seed/declaring type name with the spellings made alike: generic instantiations
+    ///     and arity markers dropped (<c>Lib.Box&lt;int&gt;</c> and <c>Lib.Box`1</c> are one
+    ///     seed type), so a generic package type the source constructs seeds its bodies
+    ///     instead of being pruned as unreachable (the review's seeding gap).
+    /// </summary>
+    private static string CanonicalSeedName(string typeName)
+    {
+        var builder = new System.Text.StringBuilder();
+        var depth = 0;
+        var normalized = NormalizeTypeName(typeName);
+        for (var index = 0; index < normalized.Length; index++)
+        {
+            var c = normalized[index];
+            if (c == '<')
+            {
+                depth++;
+            }
+            else if (c == '>' && depth > 0)
+            {
+                depth--;
+            }
+            else if (depth == 0 && c != '[')
+            {
+                if (c == '`')
+                {
+                    // Skip the arity marker and its digits, keeping what follows it
+                    // (a nested type of a generic outer type still seeds).
+                    while (index + 1 < normalized.Length && char.IsAsciiDigit(normalized[index + 1]))
+                    {
+                        index++;
+                    }
+
+                    continue;
+                }
+
+                builder.Append(c);
+            }
+        }
+
+        return string.Join('.', builder.ToString().TrimEnd('.').Split('.').Select(GraphIdNormalizer.WithoutArityMarker));
+    }
+
+    /// <summary>The full name of the type declaring a method definition (<c>Ns.Outer.Inner</c> for a nested type), or null when it declares none.</summary>
+    private static string? DeclaringTypeFullName(MetadataReader reader, MethodDefinitionHandle handle)
+    {
+        var typeHandle = reader.GetMethodDefinition(handle).GetDeclaringType();
+        if (typeHandle.IsNil)
+        {
+            return null;
+        }
+
+        // Inspected metadata is untrusted: a nesting cycle must not walk forever (the same
+        // bound the IL call graph's QualifiedTypeName keeps).
+        var parts = new List<string>();
+        var ns = string.Empty;
+        for (var current = typeHandle; !current.IsNil && parts.Count <= 64;)
+        {
+            var type = reader.GetTypeDefinition(current);
+            parts.Add(reader.GetString(type.Name));
+            ns = reader.GetString(type.Namespace);
+            current = type.GetDeclaringType();
+        }
+
+        if (parts.Count > 64)
+        {
+            return null;
+        }
+
+        parts.Reverse();
+        return (string.IsNullOrEmpty(ns) ? string.Empty : ns + ".") + string.Join('.', parts);
     }
 
     /// <summary>A call or field target as the reach walk keys it: a method specification by its generic method.</summary>
@@ -865,6 +1032,14 @@ public static partial class DataFlowAnalyzer
 
             return legacyIndex.TryGetValue(legacy, out var legacyMembers) ? legacyMembers : [];
         }
+
+        /// <summary>The definitions of a member named by its declaring type's full nesting chain, as <see cref="Targets" /> finds an instruction's.</summary>
+        public IEnumerable<(int, MethodDefinitionHandle)> DefinitionsOf(string qualifiedType, string member, int parameters) =>
+            _methods.TryGetValue(MethodKeyText(OpenName(qualifiedType), member, parameters), out var members) ? members : [];
+
+        /// <summary>The methods that store a field, named as <see cref="DefinitionsOf" /> names a member.</summary>
+        public IEnumerable<(int, MethodDefinitionHandle)> StoresOf(string qualifiedType, string field) =>
+            _storesByField.TryGetValue($"{OpenName(qualifiedType)}\u001f{field}", out var methods) ? methods : [];
 
         /// <summary>
         ///     Collects one assembly's types into the inheritance table: every analyzed
@@ -1893,6 +2068,7 @@ public static partial class DataFlowAnalyzer
             .GroupBy(item => item.Offset)
             .ToDictionary(group => group.Key, group => group.First().index);
         var exceptionRegions = body.ExceptionRegions.ToList();
+        var origins = new OperandOrigins(reader, method, body, instructions, instructionIndexByOffset);
         // A delegate built in this body wraps the member its ldftn loaded (issue #158): the
         // pointer is the argument a delegate constructor stores, and Invoke on the delegate is
         // a call to the member. Kept to this method; a delegate passed on is not followed. A
@@ -2081,7 +2257,7 @@ public static partial class DataFlowAnalyzer
                 // SanitizesCategories marks the values sanitized for its categories instead.
                 var guardBranch = FindSanitizerGuardBranch(instructions, instructionIndex);
                 var guard = guardBranch is not null ? TryDetectSanitizerGuard(reader, instruction, instructions, instructionIndex, context, state) : null;
-                ProcessAssemblyCall(reader, instruction, opCode, methodInfo, assemblyPath, context, state, summaries, instructions, instructionIndex, functionPointerTargets);
+                ProcessAssemblyCall(reader, instruction, opCode, methodInfo, origins, assemblyPath, context, state, summaries, instructions, instructionIndex, functionPointerTargets);
 
                 if (guard is not null && guardBranch is var (branchIndex, inverted))
                 {
@@ -2312,7 +2488,7 @@ public static partial class DataFlowAnalyzer
         _ => taint
     };
 
-    private static void ProcessAssemblyCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyMethodInfo currentMethod, string assemblyPath, AssemblyDataFlowContext context, AssemblyMethodState state, AssemblySummaryLookup summaries, IReadOnlyList<AssemblyInstruction> instructions, int instructionIndex, Dictionary<int, AssemblyMemberInfo>? functionPointerTargets = null)
+    private static void ProcessAssemblyCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyMethodInfo currentMethod, OperandOrigins origins, string assemblyPath, AssemblyDataFlowContext context, AssemblyMethodState state, AssemblySummaryLookup summaries, IReadOnlyList<AssemblyInstruction> instructions, int instructionIndex, Dictionary<int, AssemblyMemberInfo>? functionPointerTargets = null)
     {
         if (instruction.Operand is not int token || ResolveMember(reader, token) is not { } member)
         {
@@ -2438,6 +2614,18 @@ public static partial class DataFlowAnalyzer
                 : null;
             var sinkTaint = dangerous is null ? entering : CombineAssemblyTaints(dangerous.Select(TaintAt).OfType<AssemblyTaint>().Where(taint => !taint.IsAddress));
             var livePatterns = sinkTaint is null ? [] : sinkPatterns.Where(pattern => !sinkTaint.IsSanitizedFor(pattern.Category)).ToList();
+            if (livePatterns.Any(pattern => pattern.SkipInMemoryDestination) &&
+                origins.MemoryStreamLoads(instructionIndex, member, DestinationParameterIndex(context.ParameterNames(reader, token, member))) is { } destinations)
+            {
+                livePatterns = livePatterns.Where(pattern => !pattern.SkipInMemoryDestination).ToList();
+                if (resolvedReceiver is { IsAddress: false } copied)
+                {
+                    foreach (var destination in destinations)
+                    {
+                        TaintCopyDestination(reader, destination, context, state, summaries, copied);
+                    }
+                }
+            }
             if (sinkTaint is not null && livePatterns.Count > 0)
             {
                 var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, livePatterns, livePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
@@ -2445,7 +2633,7 @@ public static partial class DataFlowAnalyzer
                 var sinkArgumentIndex = dangerous is null
                     ? resolvedArguments.FindIndex(taint => taint is not null)
                     : dangerous.Where(index => index >= 0 && resolvedArguments[index] is not null).DefaultIfEmpty(-1).First();
-                context.AddSlice(sinkTaint, sinkNode, livePatterns.FirstOrDefault(), GetSinkArgumentLabel(resolvedArguments, resolvedReceiver, sinkArgumentIndex), sinkArgumentIndex >= 0 ? sinkArgumentIndex : -1);
+                context.AddSlice(sinkTaint, sinkNode, assemblyPath, livePatterns.FirstOrDefault(), GetSinkArgumentLabel(resolvedArguments, resolvedReceiver, sinkArgumentIndex), sinkArgumentIndex >= 0 ? sinkArgumentIndex : -1);
             }
         }
 
@@ -2485,8 +2673,17 @@ public static partial class DataFlowAnalyzer
         summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var summary);
         if (summary is not null)
         {
+            var destinationIsMemoryStream = summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
+                origins.MemoryStreamLoads(instructionIndex, member, destinationIndex) is not null);
             foreach (var sinkParameterIndex in summary.SinkParameterIndexes)
             {
+                if (destinationIsMemoryStream)
+                {
+                    // The callee copies into the destination this call site supplies: a
+                    // MemoryStream there writes no file, so the summarized sink does not fire.
+                    continue;
+                }
+
                 // An object this method created is tracked member by member (SinkFields below):
                 // its constructor arguments are not the value its methods sink.
                 if (sinkParameterIndex == ReceiverIndex && receiverOrigin is not null)
@@ -2511,7 +2708,7 @@ public static partial class DataFlowAnalyzer
                 sinkNode.Properties["summaryMethod"] = summary.Method;
                 context.AddEdges(taint.NodeIds, sinkNode.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var label = sinkParameterIndex == ReceiverIndex ? "receiver" : $"arg{sinkParameterIndex}";
-                context.AddSlice(taint, sinkNode, summaryPattern, label, sinkParameterIndex);
+                context.AddSlice(taint, sinkNode, assemblyPath, summaryPattern, label, sinkParameterIndex);
             }
 
             // Members of an object this method created that the callee sinks (`r.Set(q); r.Go()`):
@@ -2530,7 +2727,7 @@ public static partial class DataFlowAnalyzer
                     memberSink.Properties["summaryMethod"] = summary.Method;
                     memberSink.Properties["receiverMember"] = field.Symbol;
                     context.AddEdges(fieldTaint.NodeIds, memberSink.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
-                    context.AddSlice(fieldTaint, memberSink, memberPattern, "receiver", ReceiverIndex);
+                    context.AddSlice(fieldTaint, memberSink, assemblyPath, memberPattern, "receiver", ReceiverIndex);
                 }
             }
 
@@ -2689,46 +2886,90 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>
     ///     Taints where a call's receiver came from: the local or argument it was loaded from, or,
-    ///     for an object initializer's <c>dup</c>, the original reference left on the stack. Found
-    ///     by walking back over the instructions that fed the call (bounded; any branch or
-    ///     unmodelled stack effect gives up rather than guessing).
+    ///     for an object initializer's <c>dup</c>, the original reference left on the stack.
     /// </summary>
     private static void TaintReceiverStorage(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, AssemblyMemberInfo member, AssemblyMethodState state, AssemblyTaint taint)
     {
-        var depth = member.ParameterCount;
+        if (FindPusher(reader, instructions, callIndex, member.ParameterCount) is not var (pusher, depth))
+        {
+            return;
+        }
+
+        if (!TaintSlot(pusher, state.Locals, state.Arguments, held => CombineAssemblyTaints(new[] { held, taint }.OfType<AssemblyTaint>())) &&
+            pusher.OpCode == OpCodes.Dup && depth == 0 && state.Stack.Count > 0)
+        {
+            state.Stack[^1] = CombineAssemblyTaints(new[] { state.Stack[^1], taint }.OfType<AssemblyTaint>().Where(value => !value.IsAddress));
+        }
+    }
+
+    /// <summary>
+    ///     Taints the stream a copy into memory fills, in the local, argument or field it was
+    ///     loaded from: the copy is no file sink, but the stream holds the value from then on,
+    ///     as the source pass has it, so the flow is reported where the stream is written out.
+    /// </summary>
+    private static void TaintCopyDestination(MetadataReader reader, AssemblyInstruction load, AssemblyDataFlowContext context, AssemblyMethodState state, AssemblySummaryLookup summaries, AssemblyTaint copied)
+    {
+        if (TaintSlot(load, state.Locals, state.Arguments, held => CombineAssemblyTaints(new[] { held, copied }.OfType<AssemblyTaint>())))
+        {
+            return;
+        }
+
+        if ((load.OpCode == OpCodes.Ldfld || load.OpCode == OpCodes.Ldsfld) && load.Operand is int fieldToken && ResolveMember(reader, fieldToken) is { } field)
+        {
+            state.Fields[field.Symbol] = CombineAssemblyTaints(new[] { state.Fields.GetValueOrDefault(field.Symbol), copied }.OfType<AssemblyTaint>());
+            context.RecordFieldTaint(FieldTaintKey(reader, fieldToken, field.Symbol, summaries), copied);
+        }
+    }
+
+    /// <summary>
+    ///     The instruction that pushed the operand of a call that <paramref name="depth" /> others
+    ///     lie above, and how many of those it pushed itself (a <c>dup</c> pushes two). Found by
+    ///     walking back over the instructions that fed the call (bounded; any branch or
+    ///     unmodelled stack effect gives up rather than guessing).
+    /// </summary>
+    private static (AssemblyInstruction Pusher, int Depth)? FindPusher(MetadataReader reader, IReadOnlyList<AssemblyInstruction> instructions, int callIndex, int depth)
+    {
         for (var index = callIndex - 1; index >= Math.Max(0, callIndex - 32); index--)
         {
             var pusher = instructions[index];
             if (pusher.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw)
             {
-                return;
+                return null;
             }
 
             if (ScanStackEffect(reader, pusher) is not var (pop, push))
             {
-                return;
+                return null;
             }
 
             if (push > depth)
             {
-                if (TryGetLdlocIndex(pusher.OpCode, pusher.Operand, out var local) || TryGetLdlocaIndex(pusher.OpCode, pusher.Operand, out local))
-                {
-                    state.Locals[local] = CombineAssemblyTaints(new[] { state.Locals.GetValueOrDefault(local), taint }.OfType<AssemblyTaint>());
-                }
-                else if (TryGetLdargIndex(pusher.OpCode, pusher.Operand, out var argument) || TryGetLdargaIndex(pusher.OpCode, pusher.Operand, out argument))
-                {
-                    state.Arguments[argument] = CombineAssemblyTaints(new[] { state.Arguments.GetValueOrDefault(argument), taint }.OfType<AssemblyTaint>());
-                }
-                else if (pusher.OpCode == OpCodes.Dup && depth == 0 && state.Stack.Count > 0)
-                {
-                    state.Stack[^1] = CombineAssemblyTaints(new[] { state.Stack[^1], taint }.OfType<AssemblyTaint>().Where(value => !value.IsAddress));
-                }
-
-                return;
+                return (pusher, depth);
             }
 
             depth = depth - push + pop;
         }
+
+        return null;
+    }
+
+    /// <summary>Updates the local or argument that <paramref name="load" /> reads; false when it reads neither.</summary>
+    private static bool TaintSlot<T>(AssemblyInstruction load, Dictionary<int, T?> locals, Dictionary<int, T?> arguments, Func<T?, T?> update)
+        where T : class
+    {
+        if (TryGetLdlocIndex(load.OpCode, load.Operand, out var local) || TryGetLdlocaIndex(load.OpCode, load.Operand, out local))
+        {
+            locals[local] = update(locals.GetValueOrDefault(local));
+            return true;
+        }
+
+        if (TryGetLdargIndex(load.OpCode, load.Operand, out var argument) || TryGetLdargaIndex(load.OpCode, load.Operand, out argument))
+        {
+            arguments[argument] = update(arguments.GetValueOrDefault(argument));
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>An instruction's (pop, push), calls included; null for one the receiver scan does not model.</summary>
@@ -2864,6 +3105,7 @@ public static partial class DataFlowAnalyzer
             .GroupBy(item => item.Offset)
             .ToDictionary(group => group.Key, group => group.First().index);
         var exceptionRegions = body.ExceptionRegions.ToList();
+        var origins = new OperandOrigins(reader, method, body, instructions, instructionIndexByOffset);
         var ownDelegate = SummaryOwnDelegate.For(instructions, reader);
 
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
@@ -3041,7 +3283,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                ProcessAssemblySummaryCall(reader, instruction, opCode, context, state, summaries, summary, ownDelegate);
+                ProcessAssemblySummaryCall(reader, instruction, opCode, origins, context, state, summaries, summary, ownDelegate, instructions, instructionIndex);
                 EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
                 continue;
             }
@@ -3111,7 +3353,7 @@ public static partial class DataFlowAnalyzer
         return summary;
     }
 
-    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, SummaryOwnDelegate? ownDelegate = null)
+    private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, OperandOrigins origins, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, SummaryOwnDelegate? ownDelegate, IReadOnlyList<AssemblyInstruction> instructions, int instructionIndex)
     {
         if (instruction.Operand is not int token || ResolveMember(reader, token) is not { } member)
         {
@@ -3174,11 +3416,43 @@ public static partial class DataFlowAnalyzer
         var sinkPatterns = context.MatchSink(member).ToList();
         if (sinkPatterns.Count > 0 && entering is not null)
         {
+            var parameterNames = context.ParameterNames(reader, token, member);
+            var destinationIndex = DestinationParameterIndex(parameterNames);
+            if (sinkPatterns.Any(pattern => pattern.SkipInMemoryDestination) && destinationIndex >= 0)
+            {
+                if (origins.MemoryStreamLoads(instructionIndex, member, destinationIndex) is { } destinations)
+                {
+                    sinkPatterns = sinkPatterns.Where(pattern => !pattern.SkipInMemoryDestination).ToList();
+                    if (receiverTaint is { } copied)
+                    {
+                        foreach (var destination in destinations)
+                        {
+                            TaintSlot(destination, state.Locals, state.Arguments, held => CombineSummaryTaints(new[] { held, copied }.OfType<AssemblySummaryTaint>()));
+                        }
+
+                        foreach (var field in TaintAt(destinationIndex)?.Fields ?? [])
+                        {
+                            foreach (var parameterIndex in copied.ParameterIndexes)
+                            {
+                                currentSummary.AddFieldStore(parameterIndex, field);
+                            }
+                        }
+                    }
+                }
+                else if (TaintAt(destinationIndex) is { } destinationTaint)
+                {
+                    foreach (var parameterIndex in destinationTaint.ParameterIndexes)
+                    {
+                        currentSummary.AddMemoryDestinationParameter(parameterIndex);
+                    }
+                }
+            }
+
             var dangerous = sinkPatterns.Any(pattern => pattern.SinkParameters.Count > 0)
-                ? DangerousArgumentIndexes(sinkPatterns, context.ParameterNames(reader, token, member), member, opCode == OpCodes.Newobj)
+                ? DangerousArgumentIndexes(sinkPatterns, parameterNames, member, opCode == OpCodes.Newobj)
                 : null;
             var sinkTaint = dangerous is null ? entering : CombineSummaryTaints(dangerous.Select(TaintAt).OfType<AssemblySummaryTaint>());
-            if (sinkTaint is not null)
+            if (sinkTaint is not null && sinkPatterns.Count > 0)
             {
                 foreach (var index in sinkTaint.ParameterIndexes) currentSummary.AddSinkParameter(index);
                 foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category))) currentSummary.AddSinkCategory(category!);
@@ -3193,6 +3467,12 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
+                if (calleeSummary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
+                        origins.MemoryStreamLoads(instructionIndex, member, destinationIndex) is not null))
+                {
+                    continue;
+                }
+
                 if (TaintAt(sinkParameterIndex) is not { } taint) continue;
                 foreach (var index in taint.ParameterIndexes) currentSummary.AddSinkParameter(index);
                 foreach (var category in calleeSummary.SinkCategories) currentSummary.AddSinkCategory(category);
@@ -3303,6 +3583,281 @@ public static partial class DataFlowAnalyzer
 
         return handle.Kind == HandleKind.MemberReference &&
                reader.GetMemberReference((MemberReferenceHandle)handle).Parent.Kind == HandleKind.TypeSpecification;
+    }
+
+    /// <summary>The index of a copy call's destination parameter (<see cref="IsCopyDestination" />) in <paramref name="parameterNames" />, or -1.</summary>
+    private static int DestinationParameterIndex(string[]? parameterNames) =>
+        parameterNames is null ? -1 : Array.FindIndex(parameterNames, IsCopyDestination);
+
+    /// <summary>
+    ///     Where the operands of a body's calls come from and what metadata declares them to be,
+    ///     which the copy sinks' destination rule asks. The body's signatures and the table of
+    ///     where control arrives from are decoded when first asked for: few bodies hold such a copy.
+    /// </summary>
+    private sealed class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
+    {
+        /// <summary>Stack positions one walk follows before it gives up: inspected IL is untrusted, and the arms of an argument are short.</summary>
+        private const int MaxPositionsFollowed = 64;
+
+        private List<string>? _localTypes;
+        private AssemblySignatureInfo? _signature;
+        private ILookup<int, int>? _arrivals;
+
+        /// <summary>
+        ///     The instructions that may have loaded a call's argument when each of them loads what
+        ///     is statically a <c>System.IO.MemoryStream</c>, or null, which keeps a copy's sink. An
+        ///     argument chosen by a conditional has a load in every arm. The source pass judges a
+        ///     copy's destination by its static type as well, so a built tree reports no copy that
+        ///     the source pass left out.
+        /// </summary>
+        public IReadOnlyList<AssemblyInstruction>? MemoryStreamLoads(int callIndex, AssemblyMemberInfo member, int argumentIndex)
+        {
+            if (argumentIndex < 0 || argumentIndex >= member.ParameterCount)
+            {
+                return null;
+            }
+
+            try
+            {
+                var loads = Pushers(callIndex, member.ParameterCount - 1 - argumentIndex);
+                return loads is { Count: > 0 } && loads.All(load => StaticTypeOf(load) == "System.IO.MemoryStream") ? loads : null;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or InvalidCastException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        ///     The instructions that may have pushed the operand of the instruction at
+        ///     <paramref name="at" /> that <paramref name="depth" /> others lie above, over every
+        ///     path that runs into it. Null when a path gives no answer: it is longer than the walk
+        ///     follows, it starts where nothing pushed the operand (a handler's entry) or it holds a
+        ///     stack effect the receiver scan does not model.
+        /// </summary>
+        private List<AssemblyInstruction>? Pushers(int at, int depth)
+        {
+            var pushers = new List<AssemblyInstruction>();
+            var followed = new HashSet<(int At, int Depth)>();
+            var pending = new Stack<(int At, int Depth)>([(at, depth)]);
+            while (pending.TryPop(out var operand))
+            {
+                if (!followed.Add(operand))
+                {
+                    continue;
+                }
+
+                var arrivals = ArrivalsAt(operand.At);
+                if (arrivals.Count == 0 || followed.Count > MaxPositionsFollowed)
+                {
+                    return null;
+                }
+
+                foreach (var index in arrivals)
+                {
+                    var previous = instructions[index];
+                    if (previous.OpCode == OpCodes.Leave || previous.OpCode == OpCodes.Leave_S || ScanStackEffect(reader, previous) is not var (pop, push))
+                    {
+                        return null;
+                    }
+
+                    if (push <= operand.Depth)
+                    {
+                        pending.Push((index, operand.Depth - push + pop));
+                    }
+                    else if (previous.OpCode == OpCodes.Dup)
+                    {
+                        pending.Push((index, 0));
+                    }
+                    else
+                    {
+                        pushers.Add(previous);
+                    }
+                }
+            }
+
+            return pushers;
+        }
+
+        /// <summary>The instructions control arrives from at the instruction at <paramref name="index" />, exception handling aside.</summary>
+        private List<int> ArrivalsAt(int index) =>
+            (_arrivals ??= instructions
+                .SelectMany((instruction, from) => GetSuccessorIndexes(from, instruction, instructions, instructionIndexByOffset, []).Select(successor => (successor.Index, From: from)))
+                .ToLookup(arrival => arrival.Index, arrival => arrival.From))[index].ToList();
+
+        /// <summary>
+        ///     The type that metadata declares for what an instruction loads: a local's, a
+        ///     parameter's or a field's, a call's return type, or the type a construction or a cast
+        ///     names.
+        /// </summary>
+        private string? StaticTypeOf(AssemblyInstruction load) => StaticTypeOf(load, 0);
+
+        private string? StaticTypeOf(AssemblyInstruction load, int depth)
+        {
+            if (TryGetLdlocIndex(load.OpCode, load.Operand, out var local))
+            {
+                return (_localTypes ??= IlSignatureTypes.LocalTypes(reader, body.LocalSignature, SignatureStyle)).ElementAtOrDefault(local);
+            }
+
+            if (TryGetLdargIndex(load.OpCode, load.Operand, out var argument))
+            {
+                _signature ??= ReadSignatureInfo(reader, method.Signature, method.Attributes);
+                return _signature.ParameterTypes.ElementAtOrDefault(_signature.HasThis ? argument - 1 : argument);
+            }
+
+            // An element, or what a by-reference operand points at: the static type of the array
+            // or the reference that was loaded from, less one level.
+            if (load.OpCode == OpCodes.Ldelem_Ref)
+            {
+                var arrayType = CommonStaticType(load, 1, depth);
+                return arrayType is not null && arrayType.EndsWith("[]", StringComparison.Ordinal) ? arrayType[..^2] : null;
+            }
+
+            if (load.OpCode == OpCodes.Ldind_Ref)
+            {
+                var referenceType = CommonStaticType(load, 0, depth);
+                return referenceType is not null && referenceType.EndsWith('&') ? referenceType[..^1] : null;
+            }
+
+            if (load.Operand is not int token)
+            {
+                return null;
+            }
+
+            if (load.OpCode == OpCodes.Ldelem)
+            {
+                return ResolveMemberParent(reader, MetadataTokens.EntityHandle(token));
+            }
+
+            if (load.OpCode == OpCodes.Ldelema)
+            {
+                return ResolveMemberParent(reader, MetadataTokens.EntityHandle(token)) + "&";
+            }
+
+            if (load.OpCode == OpCodes.Ldfld || load.OpCode == OpCodes.Ldsfld)
+            {
+                var handle = MetadataTokens.EntityHandle(token);
+                return Instantiate(FieldTypeName(reader, handle), handle.Kind == HandleKind.MemberReference ? TypeArgumentsOf(reader.GetMemberReference((MemberReferenceHandle)handle).Parent) : [], []);
+            }
+
+            if (load.OpCode == OpCodes.Castclass || load.OpCode == OpCodes.Isinst)
+            {
+                return ResolveMemberParent(reader, MetadataTokens.EntityHandle(token));
+            }
+
+            if (load.OpCode == OpCodes.Newobj)
+            {
+                return ResolveMember(reader, token)?.ContainingType;
+            }
+
+            if (load.OpCode != OpCodes.Call && load.OpCode != OpCodes.Callvirt)
+            {
+                return null;
+            }
+
+            // A call's declared return type names the type parameters of its class or its method
+            // when the callee is generic: the instance the call site names answers them.
+            var returnType = ResolveMember(reader, token)?.ReturnType;
+            var callee = MetadataTokens.EntityHandle(token);
+            IReadOnlyList<string> methodArguments = [];
+            if (callee.Kind == HandleKind.MethodSpecification)
+            {
+                var specification = reader.GetMethodSpecification((MethodSpecificationHandle)callee);
+                methodArguments = IlSignatureTypes.MethodSpecificationArguments(reader, specification.Signature, SignatureStyle);
+                callee = specification.Method;
+            }
+
+            var classArguments = callee.Kind == HandleKind.MemberReference ? TypeArgumentsOf(reader.GetMemberReference((MemberReferenceHandle)callee).Parent) : [];
+            return Instantiate(returnType, classArguments, methodArguments);
+        }
+
+        /// <summary>The one static type every instruction that may have pushed the operand <paramref name="operandDepth" /> below the top of what <paramref name="load" /> consumes agrees on, or null.</summary>
+        private string? CommonStaticType(AssemblyInstruction load, int operandDepth, int depth)
+        {
+            if (depth >= MaxTypeDepth || !instructionIndexByOffset.TryGetValue(load.Offset, out var index))
+            {
+                return null;
+            }
+
+            var pushers = Pushers(index, operandDepth);
+            if (pushers is not { Count: > 0 })
+            {
+                return null;
+            }
+
+            var types = pushers.Select(pusher => StaticTypeOf(pusher, depth + 1)).Distinct(StringComparer.Ordinal).ToList();
+            return types is [{ } only] ? only : null;
+        }
+
+        /// <summary>Nested loads one static type follows (an element of an element of a parameter's array is two).</summary>
+        private const int MaxTypeDepth = 8;
+
+        /// <summary>The type arguments a generic instance names, when <paramref name="parent" /> is the type specification of one; empty for any other parent.</summary>
+        private IReadOnlyList<string> TypeArgumentsOf(EntityHandle parent)
+        {
+            if (parent.Kind != HandleKind.TypeSpecification)
+            {
+                return [];
+            }
+
+            try
+            {
+                var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                if (blob.RemainingBytes == 0 || blob.ReadByte() != 0x15)
+                {
+                    return [];
+                }
+
+                _ = IlSignatureTypes.Read(reader, ref blob, SignatureStyle);
+                var count = blob.RemainingBytes > 0 ? blob.ReadCompressedInteger() : 0;
+                var arguments = new List<string>();
+                for (var i = 0; i < count && blob.RemainingBytes > 0; i++)
+                {
+                    arguments.Add(IlSignatureTypes.Read(reader, ref blob, SignatureStyle));
+                }
+
+                return arguments;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+            {
+                return [];
+            }
+        }
+
+        /// <summary>A declared type with its leading type-parameter reference (<c>!0</c> of a class, <c>!!0</c> of a method) replaced by the argument the call site names, keeping a <c>&amp;</c> or <c>[]</c> suffix; any other type, or a parameter with no argument, as it is.</summary>
+        private static string? Instantiate(string? type, IReadOnlyList<string> classArguments, IReadOnlyList<string> methodArguments)
+        {
+            if (type is null || type.Length < 2 || type[0] != '!')
+            {
+                return type;
+            }
+
+            var isMethod = type.StartsWith("!!", StringComparison.Ordinal);
+            var digits = type.Skip(isMethod ? 2 : 1).TakeWhile(char.IsDigit).Count();
+            if (digits == 0 || !int.TryParse(type.AsSpan(isMethod ? 2 : 1, digits), out var position))
+            {
+                return type;
+            }
+
+            var arguments = isMethod ? methodArguments : classArguments;
+            return position < arguments.Count ? arguments[position] + type[((isMethod ? 2 : 1) + digits)..] : type;
+        }
+    }
+
+    private static string? FieldTypeName(MetadataReader reader, EntityHandle field)
+    {
+        var blob = reader.GetBlobReader(field.Kind switch
+        {
+            HandleKind.FieldDefinition => reader.GetFieldDefinition((FieldDefinitionHandle)field).Signature,
+            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)field).Signature,
+            _ => default
+        });
+        if (blob.RemainingBytes == 0 || blob.ReadSignatureHeader().Kind != SignatureKind.Field)
+        {
+            return null;
+        }
+
+        return ReadSignatureType(reader, ref blob);
     }
 
     /// <summary>
@@ -4680,6 +5235,8 @@ public static partial class DataFlowAnalyzer
         private readonly HashSet<(string Document, string Assembly)> _unresolvedDocuments = [];
         private readonly HashSet<string> _unresolvedNodeIds = new(StringComparer.Ordinal);
 
+        private readonly SourceConfidenceTable _sourceConfidence = new();
+
         public bool IsDependency(string assemblyPath) => Dependencies.IsDependency(assemblyPath);
 
         /// <summary>
@@ -5206,6 +5763,13 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var pattern in candidatePatterns)
             {
+                // The assembly pass resolves every call to metadata, so a pattern kept for the
+                // calls that bind nothing has nothing to add here.
+                if (pattern.UnboundOnly)
+                {
+                    continue;
+                }
+
                 string? value = pattern.Kind switch
                 {
                     DataFlowPatternKind.Method or DataFlowPatternKind.Symbol => member.Symbol,
@@ -5302,6 +5866,7 @@ public static partial class DataFlowAnalyzer
             {
                 node.Properties[TransparencyBuilder.ScopeProperty] = TransparencyBuilder.DependencyScope;
             }
+            _sourceConfidence.Record(node, isSource, matchedPatterns);
             result.Nodes.Add(node);
             _nodesById[node.Id] = node;
             _nodesByKey[nodeKey] = node;
@@ -5343,7 +5908,39 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
+        /// <summary>
+        ///     Whether an assembly flow is one the source pass already claimed: its sink line
+        ///     sits inside a claimed span (outside the span's excluded parts), and the claim
+        ///     has not been consumed by an earlier flow of the same assembly and fingerprint.
+        ///     Consumption is what keeps the second of two same-sink calls inside one
+        ///     claimed statement — both conditional arms anchor on the statement's first
+        ///     line, so no span can tell them apart, but the source pass claimed only one.
+        /// </summary>
+        private bool IsClaimedFlow(string assemblyPath, string fingerprint, List<DataFlowAnalyzer.SinkStatementSpan> claimed, int sinkLine, int sinkColumn)
+        {
+            if (claimed.Count == 0)
+            {
+                return true;
+            }
+
+            for (var index = 0; index < claimed.Count; index++)
+            {
+                var span = claimed[index];
+                if (!span.Mapped && !span.Contains(sinkLine, sinkColumn))
+                {
+                    continue;
+                }
+
+                if (result.ConsumedSinkClaims.Add((assemblyPath, fingerprint, index)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, string assemblyPath, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
         {
             var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
             var nodeIdSet = nodeIds.ToHashSet(StringComparer.Ordinal);
@@ -5366,12 +5963,25 @@ public static partial class DataFlowAnalyzer
             // The source pass already reported this exact flow on a built tree (issue #131):
             // flows only this pass finds, package-internal ones included, keep their
             // assembly-il evidence. This pass only reads the set: adding to it would merge two
-            // distinct assembly flows that share a file, lines and sink name.
+            // distinct assembly flows that share a file and sink name.
+            // Since issue #162 the fingerprint holds no lines: the passes anchor a node
+            // differently (the source pass on Roslyn syntax, this pass on the statement's
+            // sequence point), so no line matches across passes and a key that held them left
+            // every flow reported once per pass. A claimed key is this flow when the sink sits
+            // inside a claimed sink's statement or the header part of one (a compound
+            // statement's claim covers only the part that holds its sink), because both passes
+            // anchor a statement alike; a sink outside every claimed statement and header of
+            // the key is another call site of the same sink name, a distinct flow the source
+            // walk did not claim (it reports a chain at its first sink). A file with line
+            // directives maps the PDB's lines away from the source pass's physical ones, so
+            // there the key alone decides.
             // A node whose document did not resolve into the tree carries only a file name, so
             // such a flow is compared with the source pass's name-keyed fingerprints.
             var byFileName = _unresolvedNodeIds.Contains(sourceNode!.Id) || _unresolvedNodeIds.Contains(sinkNode.Id);
+            var fingerprint = DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName);
             if ((byFileName ? result.SliceNameFingerprints : result.SliceFingerprints) is { } fingerprints
-                && fingerprints.Contains(DataFlowAnalyzer.SliceFingerprint(sourceNode, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName)))
+                && fingerprints.TryGetValue(fingerprint, out var claimed)
+                && IsClaimedFlow(assemblyPath, fingerprint, claimed, sinkNode.LineNumber, sinkNode.ColumnNumber))
             {
                 return;
             }
@@ -5384,7 +5994,11 @@ public static partial class DataFlowAnalyzer
             // slice is downgraded to Low (which also demotes its severity one rank) and says why.
             var sliceCategory = sinkPattern?.Category ?? sinkNode.Category;
             var guardDependent = sliceCategory is not null && GuardDependentCategories.Contains(sliceCategory);
-            var effectiveConfidence = guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium";
+            // The slice's confidence is the lower of its endpoints' patterns and the severity
+            // demotion applies once whichever endpoint matched the Low-confidence one (issue
+            // #167): a source pattern with Confidence Low demotes the slice like a sink pattern
+            // with Confidence Low already does. The guard-dependent downgrade stays the floor.
+            var effectiveConfidence = TransparencyBuilder.LowerConfidence(_sourceConfidence.Of(sourceNode), guardDependent ? "Low" : sinkPattern?.Confidence ?? "Medium");
             var guardDependentNote = guardDependent
                 ? "; parser hardening is not observable in IL, so this flow is unconfirmed"
                 : string.Empty;
@@ -5509,6 +6123,8 @@ public static partial class DataFlowAnalyzer
         public string Method { get; } = method;
         public List<int> ReturnParameterIndexes { get; } = [];
         public List<int> SinkParameterIndexes { get; } = [];
+        /// <summary>Parameters this method forwards as a copy sink's destination: a call site passing a MemoryStream there writes no file (the IL twin of the source summary's field).</summary>
+        public List<int> MemoryDestinationParameterIndexes { get; } = [];
         public List<string> SinkCategories { get; } = [];
 
         /// <summary>Fields whose value the method returns (a getter, a helper reading object state).</summary>
@@ -5530,6 +6146,7 @@ public static partial class DataFlowAnalyzer
 
         public void AddReturnParameter(int index) => AddUnique(ReturnParameterIndexes, index);
         public void AddSinkParameter(int index) => AddUnique(SinkParameterIndexes, index);
+        public void AddMemoryDestinationParameter(int index) => AddUnique(MemoryDestinationParameterIndexes, index);
         public bool AddReturnField(AssemblyFieldRef field)
         {
             if (ReturnFields.Any(existing => existing.Key == field.Key)) return false;

@@ -27,7 +27,7 @@
           <attvalue for="file" value="" />
           <attvalue for="purl" value="pkg:nuget/System.Diagnostics.Process" />
           <attvalue for="external" value="true" />
-          <attvalue for="reachableEntryPoints" value="ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void" />
+          <attvalue for="reachableEntryPoints" value="ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void@NastyLabels.cs" />
           <attvalue for="minDepthFromEntryPoint" value="1" />
           <attvalue for="fanIn" value="1" />
           <attvalue for="fanOut" value="0" />
@@ -40,7 +40,7 @@
           <attvalue for="file" value="NastyLabels.cs" />
           <attvalue for="purl" value="" />
           <attvalue for="external" value="false" />
-          <attvalue for="reachableEntryPoints" value="ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void" />
+          <attvalue for="reachableEntryPoints" value="ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void@NastyLabels.cs" />
           <attvalue for="minDepthFromEntryPoint" value="0" />
           <attvalue for="fanIn" value="0" />
           <attvalue for="fanOut" value="1" />

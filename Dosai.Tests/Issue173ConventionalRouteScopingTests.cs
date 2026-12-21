@@ -181,10 +181,6 @@ public class HealthController : Controller
             .Order(StringComparer.Ordinal)
             .ToList();
 
-    private static void AssertRows(List<string> actual, params string[] expected) =>
-        Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(actual, StringComparer.Ordinal),
-            $"expected [{string.Join(" | ", expected.Order(StringComparer.Ordinal))}] got [{string.Join(" | ", actual)}]");
-
     /// <summary>
     ///     Builds one app of the fixture and copies its bin/Debug/net11.0 output into
     ///     <paramref name="output" />, skipping files already there (a library both apps load).
@@ -307,7 +303,7 @@ public static class Routes
         var rows = Rows(output, framework: "assembly-il")
             .Select(row => string.Join(" ", row.Split(' ').Take(3)))
             .ToList();
-        AssertRows(rows,
+        ApiEndpointRows.AssertRows(rows,
             "ANY /Catalog/Index/{id} CatalogController.Index",
             "GET /shop HomeController.Index",
             "GET /panel HomeController.Index");
@@ -326,7 +322,7 @@ public static class Routes
             projectReference: System.IO.Path.Combine("..", "Lib", "Lib.csproj"));
         WriteApp(fixture, "Admin", MapControllersRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "GET /panel HomeController.Index Admin/Program.cs");
@@ -357,7 +353,7 @@ public class AliasedController : Controller
 }
 """, "CatalogController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /api/aliased AliasedController.Get Shop/Program.cs",
             "GET /api/items ItemsController.List Shop/Program.cs");
@@ -377,7 +373,7 @@ public class AliasedController : Controller
             .Replace("    [Route(", "    [Authorize]\n    [Route(", StringComparison.Ordinal), "UsersController");
 
         var rows = AuthRows(fixture.Path).Where(row => row.Contains("/shop ", StringComparison.Ordinal) || row.Contains("/panel ", StringComparison.Ordinal)).ToList();
-        AssertRows(rows,
+        ApiEndpointRows.AssertRows(rows,
             "GET /shop Shop/Program.cs anonymous=True authorize=False",
             "GET /panel Admin/Program.cs anonymous=False authorize=True");
     }
@@ -393,7 +389,7 @@ public class AliasedController : Controller
             .Replace("%ROUTE%", "panel", StringComparison.Ordinal)
             .Replace("    [Route(", "    [NonController]\n    [Route(", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs");
@@ -418,7 +414,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, conventionalWebHome, "CatalogController");
         WriteApp(fixture, "Admin", MapDefaultRegistration, conventionalWebHome, "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "ANY /Home/Index/{id} HomeController.Index Shop/Program.cs",
             "ANY /Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -437,7 +433,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -453,7 +449,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, RoutedHomeInWebNamespace.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHomeInWebNamespace.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -470,7 +466,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, PlainHome, "CatalogController");
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "ANY /Home/Index/{id} HomeController.Index Shop/Program.cs",
             "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -486,7 +482,7 @@ namespace Web
         WriteApp(fixture, "Shop", DefaultRegistration, RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
         WriteApp(fixture, "Admin", DefaultRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "ANY /Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -502,7 +498,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
         WriteApp(fixture, "Admin", MapControllersRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "GET /panel HomeController.Index Admin/Program.cs");
@@ -519,7 +515,7 @@ namespace Web
             projectReference: System.IO.Path.Combine("..", "Shared", "Shared.csproj"));
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "ANY /Health/Index/{id} HealthController.Index Shared/HealthController.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
@@ -536,7 +532,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultTwice, RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController");
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(System.IO.Path.Combine(fixture.Path, "Shop")),
+        ApiEndpointRows.AssertRows(Rows(System.IO.Path.Combine(fixture.Path, "Shop")),
             "ANY /Catalog/Index/{id} CatalogController.Index Program.cs",
             "ANY /Catalog/Index/{id} CatalogController.Index Program.cs",
             "GET /shop HomeController.Index Program.cs");
@@ -549,7 +545,7 @@ namespace Web
         WriteApp(fixture, "Shop", MapDefaultRegistration, RoutedHome.Replace("%ROUTE%", "shop", StringComparison.Ordinal), "CatalogController", tfm: "net10.0");
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController", tfm: "net10.0");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "ANY /admin/Users/Index/{id} UsersController.Index Admin/Program.cs",
@@ -578,7 +574,7 @@ public partial class HomeController
             program.Replace("public class HomeController", "public partial class HomeController", StringComparison.Ordinal));
         WriteApp(fixture, "Admin", AdminRegistration, RoutedHome.Replace("%ROUTE%", "panel", StringComparison.Ordinal), "UsersController");
 
-        AssertRows(Rows(fixture.Path),
+        ApiEndpointRows.AssertRows(Rows(fixture.Path),
             "ANY /Catalog/Index/{id} CatalogController.Index Shop/Program.cs",
             "GET /shop HomeController.Index Shop/Program.cs",
             "GET /shop/details HomeController.Details Shop/Program.Part2.cs",
@@ -606,7 +602,7 @@ public partial class HomeController
         var rows = Rows(output, framework: "assembly-il")
             .Select(row => string.Join(" ", row.Split(' ').Take(3)))
             .ToList();
-        AssertRows(rows,
+        ApiEndpointRows.AssertRows(rows,
             "ANY /Catalog/Index/{id} CatalogController.Index",
             "GET /shop HomeController.Index",
             "ANY /admin/Users/Index/{id} UsersController.Index",

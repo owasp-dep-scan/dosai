@@ -385,7 +385,8 @@ public sealed class AssemblyDataFlowReviewTests
 
         var receiverMemberSinks = result.Slices
             .Select(slice => result.Nodes.FirstOrDefault(node => node.Id == slice.SinkId))
-            .Where(node => node is not null && node.Properties.ContainsKey("receiverMember"))
+            .OfType<DataFlowNode>()
+            .Where(node => node.Properties.ContainsKey("receiverMember"))
             .Select(node => (Symbol: node.Symbol ?? string.Empty, Member: node.Properties["receiverMember"]))
             .Distinct()
             .Order()
@@ -580,7 +581,8 @@ public sealed class AssemblyDataFlowReviewTests
     private static List<(string Symbol, string Summary)> SummarySinkPairs(DataFlowResult result) =>
         result.Slices
             .Select(slice => result.Nodes.FirstOrDefault(node => node.Id == slice.SinkId))
-            .Where(node => node is not null && node.Properties.ContainsKey("summaryMethod"))
+            .OfType<DataFlowNode>()
+            .Where(node => node.Properties.ContainsKey("summaryMethod"))
             .Select(node => (node.Symbol ?? string.Empty, node.Properties["summaryMethod"]))
             .Distinct()
             .Order()
@@ -593,7 +595,8 @@ public sealed class AssemblyDataFlowReviewTests
     private static List<string> VendorSinkLabels(DataFlowResult result) =>
         result.Slices
             .Select(slice => result.Nodes.FirstOrDefault(node => node.Id == slice.SinkId))
-            .Where(node => node is not null && node.Properties.TryGetValue("assembly", out var assembly) && assembly == "Vendor.dll")
+            .OfType<DataFlowNode>()
+            .Where(node => node.Properties.TryGetValue("assembly", out var assembly) && assembly == "Vendor.dll")
             .Select(node => $"{node.ClassName}.{node.MethodName}")
             .Distinct()
             .Order()

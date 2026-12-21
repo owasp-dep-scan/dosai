@@ -75,9 +75,11 @@ public sealed class ApiEndpoint
 }
 
 /// <summary>
-///     Best-effort VB.NET endpoint extraction. C# endpoint detection moved to the framework
-///     provider model (see Dosai/Frameworks/Providers); VB remains syntax-only because the
-///     provider layer is C#-compilation-driven. Documented as best-effort parity in
+///     Best-effort VB.NET endpoint extraction. Endpoint detection moved to the framework
+///     provider model (see Dosai/Frameworks/Providers), and since issue #170 VB MVC controllers
+///     are provider-driven like the C# ones. This analyzer keeps only the rows no provider
+///     owns, through <see cref="WithoutFrameworkCoverage" />: every row of a tree for which the
+///     providers emit no endpoint, and each row no provider endpoint names. Documented in
 ///     docs/frameworks.md.
 /// </summary>
 public static partial class ApiEndpointAnalyzer
@@ -103,6 +105,55 @@ public static partial class ApiEndpointAnalyzer
             .ThenBy(endpoint => endpoint.LineNumber)
             .ThenBy(endpoint => endpoint.ColumnNumber)
             .ThenBy(endpoint => endpoint.Route, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    ///     The legacy rows no framework provider owns: a provider endpoint that names the same
+    ///     method on the same type in the same file replaced the row the syntax-only pass would
+    ///     emit (issue #170, where Visual Basic MVC controllers moved to the MVC provider). The
+    ///     type of the provider's row is the running method's declaring type, the base for an
+    ///     inherited action, which is the type the syntax-only pass names; its metadata arity
+    ///     marker is stripped, so a generic base still matches its source name. Rows the
+    ///     provider did not cover stay: a verb-attributed method on a type that is no
+    ///     controller, and every row of a tree for which the providers emit no endpoint.
+    /// </summary>
+    public static List<ApiEndpoint> WithoutFrameworkCoverage(List<ApiEndpoint> endpoints, IReadOnlyList<ApiEndpoint> frameworkEndpoints)
+    {
+        if (endpoints.Count == 0 || frameworkEndpoints.Count == 0)
+        {
+            return endpoints;
+        }
+
+        var covered = new HashSet<(string FilePath, string TypeName, string MethodName)>();
+        foreach (var endpoint in frameworkEndpoints)
+        {
+            if (endpoint.MethodName is { Length: > 0 } method)
+            {
+                var typeName = endpoint.DeclaringType ?? endpoint.ClassName;
+                if (typeName is { Length: > 0 })
+                {
+                    // The declaring type is a metadata name, so a generic base carries the arity
+                    // marker (Crud`1) the syntax-only pass's source name (Crud) lacks.
+                    covered.Add((endpoint.FilePath ?? string.Empty, typeName, method));
+                    var plain = GraphIdNormalizer.WithoutArityMarker(typeName);
+                    if (plain.Length != typeName.Length)
+                    {
+                        covered.Add((endpoint.FilePath ?? string.Empty, plain, method));
+                    }
+                }
+            }
+        }
+
+        if (covered.Count == 0)
+        {
+            return endpoints;
+        }
+
+        return endpoints
+            .Where(endpoint => endpoint.MethodName is not { Length: > 0 } method ||
+                               endpoint.ClassName is not { Length: > 0 } typeName ||
+                               !covered.Contains((endpoint.FilePath ?? string.Empty, typeName, method)))
             .ToList();
     }
 

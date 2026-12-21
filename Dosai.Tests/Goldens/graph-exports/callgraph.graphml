@@ -24,7 +24,7 @@
       <data key="file"></data>
       <data key="purl">pkg:nuget/System.Diagnostics.Process</data>
       <data key="external">true</data>
-      <data key="reachableEntryPoints">ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void</data>
+      <data key="reachableEntryPoints">ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void@NastyLabels.cs</data>
       <data key="minDepthFromEntryPoint">1</data>
       <data key="fanIn">1</data>
       <data key="fanOut">0</data>
@@ -37,7 +37,7 @@
       <data key="file">NastyLabels.cs</data>
       <data key="purl"></data>
       <data key="external">false</data>
-      <data key="reachableEntryPoints">ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void</data>
+      <data key="reachableEntryPoints">ep:Cli#::Ünïcödé.日本語.NastyLabels.Main(string[]):void@NastyLabels.cs</data>
       <data key="minDepthFromEntryPoint">0</data>
       <data key="fanIn">0</data>
       <data key="fanOut">1</data>

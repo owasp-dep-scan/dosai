@@ -1,4 +1,5 @@
 using Depscan;
+using Dosai.Tests;
 using Xunit;
 
 namespace Depscan.Tests;
@@ -108,6 +109,12 @@ public class WalkCountTests : IDisposable
         Write("App.csproj", AppProject);
         Write("Program.cs", "System.Console.WriteLine(\"hello\");\n");
         WriteNodeModulesStore(40);
+        // A build of the tree beside its source: an assembly outside every package folder makes
+        // the classifier ask about the root's content, and a walk that answer may start must
+        // share the remembered (root, "*.*") pair rather than add one of its own.
+        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(_root, "bin", "Release", "net11.0"));
+        EmitFixture.EmitApplication(System.IO.Path.Combine(_root, "bin", "Release", "net11.0", "App.dll"), "App",
+            (System.IO.Path.Combine(_root, "Program.cs"), "System.Console.WriteLine(\"hello\");\n"));
         SafeFileRead.ResetInventory();
         var before = SafeFileRead.WalkCountFor(_root);
 

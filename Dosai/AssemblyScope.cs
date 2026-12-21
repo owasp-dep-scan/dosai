@@ -34,7 +34,8 @@ internal static class AssemblyScope
     ///     Keeps the application's own assemblies and drops dependency assemblies, by the same
     ///     decision <see cref="DependencyAssemblies" /> gives the data-flow IL pass (issue #107):
     ///     the nearest <c>*.deps.json</c> at or above each assembly (within the scan root), else
-    ///     the tree's restore metadata, and a project built from source is always the application's.
+    ///     the tree's restore metadata, else the package repository folder the file sits in
+    ///     (issue #160), and a project built from source is always the application's.
     ///     Only an assembly nothing in the tree names falls back to the name heuristic.
     /// </summary>
     internal static ScopeResult Scope(string analysisPath, IEnumerable<string> assemblyPaths, Action<string>? diagnostics = null)

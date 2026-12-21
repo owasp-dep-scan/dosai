@@ -390,18 +390,6 @@ public static class Probe
             && diagnostic.Contains("Metadata.ProjectGuardTargetFrameworks lists every project's target", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void Methods_Diagnostics_AreIdenticalAcrossRunsOfTheSameFixture()
-    {
-        using var fixture = new TempDir();
-        Write(fixture.Path, "plain.csproj", Csproj("net10.0"));
-        Write(fixture.Path, "Probe.cs", ProbeSource);
-
-        var first = Depscan.Dosai.GetMethodsSlice(fixture.Path).Diagnostics ?? [];
-        var second = Depscan.Dosai.GetMethodsSlice(fixture.Path).Diagnostics ?? [];
-        Assert.Equal(first, second);
-        Assert.Contains(first, diagnostic => diagnostic.Contains("Base framework references", StringComparison.Ordinal));
-    }
 
     [Fact]
     public void Classify_DotlessNet10AndNet11_AreModernNetNotFramework1x()

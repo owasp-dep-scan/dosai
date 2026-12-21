@@ -493,7 +493,7 @@ internal static class DispatchResolver
             return types;
         }
 
-        private static void CollectTypes(INamespaceSymbol namespaceSymbol, List<INamedTypeSymbol> types)
+        internal static void CollectTypes(INamespaceSymbol namespaceSymbol, List<INamedTypeSymbol> types)
         {
             foreach (var type in namespaceSymbol.GetTypeMembers()) CollectTypes(type, types);
             foreach (var childNamespace in namespaceSymbol.GetNamespaceMembers()) CollectTypes(childNamespace, types);
