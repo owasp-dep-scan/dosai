@@ -245,6 +245,26 @@ plus the diagnostics additions.
   and members from outside the tree whose signature takes or returns a crypto type
   (`X509Certificate2` in `DataProtectionProvider.Create` or `UseHttps`) are still
   reported, as in 5.1.0.
+- A call to a method of a referenced type that is not itself a crypto type is a
+  crypto operation when the method's declared signature names a crypto type. The
+  crypto type its call returns now counts as well: a referenced `RSA Load(string)`
+  is an RSA operation and `Task<X509Certificate2> FetchAsync(string)` an X.509 one.
+  The crypto type may sit in an array, a type argument, the outer type of a nested
+  type such as `Dictionary<string, X509Certificate2>.ValueCollection`, a function
+  pointer or the receiver of a C# 14 extension member. A type parameter counts
+  when its constraints name a crypto type, directly or through another type
+  parameter: `Sign<TKey>(byte[], TKey) where TKey : AsymmetricAlgorithm` called
+  with an argument of type `RSA` is an RSA operation. A generic whose own signature
+  names no crypto type is no crypto operation when it is called with one:
+  `Enumerable.ToArray` over certificates is not, and neither is `Get()` on a
+  `Holder<RSA>`.
+- Such a method is classified by its declared name and parameter types, with the
+  crypto types its call takes or returns added. A class named `Random` that the
+  caller declares and uses as a type argument adds no crypto word, and neither does
+  a tuple element named `Md5`. A method that takes or returns a crypto type itself
+  keeps its own full name and parameter types when they name a crypto namespace,
+  with the crypto type its call returns added. A referenced
+  `RSA GetPublicKey(X509Certificate2)` is therefore an RSA operation.
 
 ### Dependency flows
 
