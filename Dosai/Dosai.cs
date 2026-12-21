@@ -761,7 +761,7 @@ public static partial class Dosai
         var unresolvedCallCount = methodCalls.Count(call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved);
         if (unresolvedCallCount > 0)
         {
-            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path), PackageUrlResolver.MissingHintPathReferences(path)));
+            sliceDiagnostics.Add(UnresolvedCallDiagnostic(unresolvedCallCount, FrameworkReferences.ForTree(path), sourceDiagnostics, NuGetRestoreCache.IsEveryProjectRestored(path), PackageUrlResolver.MissingHintPathReferences(path), SiblingOfferedHintNames(path)));
         }
 
         // Conditional-compilation guards were evaluated against the detected target frameworks;
@@ -902,7 +902,7 @@ public static partial class Dosai
     ///     or building again binds none of the sites, and the generic message says what does
     ///     leave a call unresolved instead of advising it.
     /// </param>
-    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>? missingHintPaths = null)
+    internal static string UnresolvedCallDiagnostic(int unresolvedCallCount, FrameworkReferenceSet treeReferences, IEnumerable<string> sourceDiagnostics, bool treeRestored = false, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>? missingHintPaths = null, IReadOnlySet<string>? offeredHintNames = null)
     {
         var notes = sourceDiagnostics.Append(treeReferences.Diagnostic).OfType<string>().ToList();
         var aliasNote = notes.Any(note => note.Contains(ExternAliases.UnappliedMarker, StringComparison.Ordinal))
@@ -924,10 +924,37 @@ public static partial class Dosai
             // A call whose assembly a project names by a hint path that is not in the tree
             // lacks that file, whatever framework note the tree also carries (issue #181):
             // name the hint path instead of letting one cause speak for every site.
-            message += string.Create(CultureInfo.InvariantCulture, $" {missingHintPaths.Count} project reference(s) name an assembly by a hint path whose file is absent (for example {missingHintPaths[0].HintPath}); restoring that packages folder provides the assembly, and a sibling project's restore output of the same assembly is offered to the binding.");
+            // The sibling clause is said only for a hint path whose assembly name a sibling's
+            // restore output holds: a package that ships the assembly under another name offers
+            // the binding nothing.
+            var offered = offeredHintNames is { Count: > 0 } && missingHintPaths.Any(missing => offeredHintNames.Contains(missing.SimpleName));
+            var siblingClause = offered ? ", and a sibling project's restore output of the same assembly is offered to the binding" : string.Empty;
+            message += string.Create(CultureInfo.InvariantCulture, $" {missingHintPaths.Count} project reference(s) name an assembly by a hint path whose file is absent (for example {missingHintPaths[0].HintPath}); restoring that packages folder provides the assembly{siblingClause}.");
         }
 
         return message;
+    }
+
+    /// <summary>The simple names of the missing hint-path assemblies that another project's restore output ships under the same assembly name, which is what <see cref="SourceFamilies.PartitionPlan.RestoreOffersFor" /> offers to a binding.</summary>
+    private static IReadOnlySet<string> SiblingOfferedHintNames(string path)
+    {
+        var missing = PackageUrlResolver.MissingHintPathReferences(path);
+        var offered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (missing.Count == 0)
+        {
+            return offered;
+        }
+
+        foreach (var project in NuGetRestoreCache.GetReferenceOffersByProject(path))
+        {
+            var shipped = project.Paths.Select(offer => Path.GetFileNameWithoutExtension(offer)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in missing.Where(reference => !string.Equals(reference.ProjectDirectory, project.ProjectDirectory, StringComparison.Ordinal) && shipped.Contains(reference.SimpleName)))
+            {
+                offered.Add(reference.SimpleName);
+            }
+        }
+
+        return offered;
     }
 
     private static List<ProjectGuardTarget> ProjectGuardTargets(string path)

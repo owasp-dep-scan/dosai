@@ -157,13 +157,13 @@ public sealed class Issue181CrossFamilyHintPathTests
         File.WriteAllText(Path.Combine(legacy, "LegacyChecks.cs"), LegacyChecks);
     }
 
-    private static void WriteSibling(string root)
+    private static void WriteSibling(string root, string version = "3.8.3", string assemblyName = "Microsoft.VisualStudio.TestPlatform.TestFramework")
     {
         var sibling = Path.Combine(root, "sibling");
         Directory.CreateDirectory(sibling);
         File.WriteAllText(Path.Combine(sibling, "Sibling.Tests.csproj"), SiblingProject);
         File.WriteAllText(Path.Combine(sibling, "SiblingChecks.cs"), SiblingChecks);
-        WriteRestoreOutput(root, Path.Combine(sibling, "Sibling.Tests.csproj"), "net10.0", "3.8.3", "lib/net8.0", StubSource);
+        WriteRestoreOutput(root, Path.Combine(sibling, "Sibling.Tests.csproj"), "net10.0", version, "lib/net8.0", StubSource, assemblyName);
     }
 
     private static void WriteOwnCopyProject(string root, string reference)
@@ -183,19 +183,19 @@ public sealed class Issue181CrossFamilyHintPathTests
         File.WriteAllText(Path.Combine(project, "OwnCopyChecks.cs"), OwnCopyChecks);
     }
 
-    private static void EmitStub(string directory, string version, string stubSource)
+    private static void EmitStub(string directory, string version, string stubSource, string assemblyName = "Microsoft.VisualStudio.TestPlatform.TestFramework")
     {
         Directory.CreateDirectory(directory);
-        EmitFixture.Emit(directory, "Microsoft.VisualStudio.TestPlatform.TestFramework", $"[assembly: System.Reflection.AssemblyVersion(\"{version}\")]\n{stubSource}", Path.Combine(directory, "Stub.cs"));
+        EmitFixture.Emit(directory, assemblyName, $"[assembly: System.Reflection.AssemblyVersion(\"{version}\")]\n{stubSource}", Path.Combine(directory, "Stub.cs"));
     }
 
     // Hand-laid-out the way the package-version scope tests lay it out, in a package folder
     // inside the tree. NuGet's marker file keeps the folder out of the build output, so a
     // family gets the assembly through restore offers alone.
-    private static void WriteRestoreOutput(string root, string projectFile, string target, string version, string library, string stubSource)
+    private static void WriteRestoreOutput(string root, string projectFile, string target, string version, string library, string stubSource, string assemblyName = "Microsoft.VisualStudio.TestPlatform.TestFramework")
     {
         var package = Path.Combine(root, "cache", "mstest.testframework", version);
-        EmitStub(Path.Combine(package, library.Replace('/', Path.DirectorySeparatorChar)), version, stubSource);
+        EmitStub(Path.Combine(package, library.Replace('/', Path.DirectorySeparatorChar)), version, stubSource, assemblyName);
         File.WriteAllText(Path.Combine(package, ".nupkg.metadata"), "{}");
 
         var obj = Path.Combine(Path.GetDirectoryName(projectFile)!, "obj");
@@ -210,7 +210,7 @@ public sealed class Issue181CrossFamilyHintPathTests
                     [$"MSTest.TestFramework/{version}"] = new Dictionary<string, object>
                     {
                         ["type"] = "package",
-                        ["compile"] = new Dictionary<string, object> { [$"{library}/Microsoft.VisualStudio.TestPlatform.TestFramework.dll"] = new Dictionary<string, object>() },
+                        ["compile"] = new Dictionary<string, object> { [$"{library}/{assemblyName}.dll"] = new Dictionary<string, object>() },
                     },
                 },
             },
@@ -241,6 +241,37 @@ public sealed class Issue181CrossFamilyHintPathTests
         var entry = Assert.Single(missing);
         Assert.Equal("Microsoft.VisualStudio.TestPlatform.TestFramework", entry.SimpleName);
         Assert.Contains("MSTest.TestFramework.2.2.10", entry.HintPath, StringComparison.Ordinal);
+    }
+
+    // MSTest 4 ships MSTest.TestFramework.dll, not the assembly the legacy project names:
+    // no sibling copy of that name exists, so the diagnostic must not promise one.
+    [Fact]
+    public void Methods_SiblingShippingAnotherAssemblyName_IsNotSaidToBeOffered()
+    {
+        using var fixture = new TempTree("issue181");
+        WriteLegacy(fixture.Root);
+        WriteSibling(fixture.Root, "4.0.1", "MSTest.TestFramework");
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        Assert.Equal(AnalysisEvidenceKind.SourceUnresolved, AreEqualCall(slice, "LegacyChecks").EvidenceKind);
+        var diagnostic = Assert.Single(slice.Diagnostics!, note => note.Contains("hint path whose file is absent", StringComparison.Ordinal));
+        Assert.Contains("restoring that packages folder provides the assembly.", diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain("sibling", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Methods_SiblingShippingTheSameAssemblyName_IsSaidToBeOffered()
+    {
+        using var fixture = new TempTree("issue181");
+        WriteLegacy(fixture.Root);
+        WriteSibling(fixture.Root);
+        File.WriteAllText(Path.Combine(fixture.Root, "legacy", "LegacyChecks.cs"), LegacyChecks.Replace("Assert.AreEqual(4, 2 + 2);", "Assert.AreEqual(4, 2 + 2); Missing.Call();"));
+
+        var slice = Depscan.Dosai.GetMethodsSlice(fixture.Root);
+
+        var diagnostic = Assert.Single(slice.Diagnostics!, note => note.Contains("hint path whose file is absent", StringComparison.Ordinal));
+        Assert.Contains("a sibling project's restore output of the same assembly is offered to the binding", diagnostic, StringComparison.Ordinal);
     }
 
     [Fact]
