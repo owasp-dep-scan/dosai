@@ -80,7 +80,14 @@ internal static class AssemblyEndpointAnalyzer
         var (readers, assemblyPaths, relativePaths, fileNames) = OpenSet(files, root, diagnostics.Add);
         foreach (var peReader in readers)
         {
-            result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader);
+            try
+            {
+                result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader);
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
         }
 
         try
@@ -88,7 +95,14 @@ internal static class AssemblyEndpointAnalyzer
             var scan = BuildScanContext(readers, assemblyPaths, relativePaths, fileNames);
             for (var index = 0; index < readers.Count; index++)
             {
-                AnalyzeAssembly(scan, index, knownMethods, result);
+                try
+                {
+                    AnalyzeAssembly(scan, index, knownMethods, result);
+                }
+                catch (BadImageFormatException ex)
+                {
+                    diagnostics.Add($"Could not read endpoints from {relativePaths[index]}: {ex.Message}");
+                }
             }
         }
         finally
@@ -119,7 +133,13 @@ internal static class AssemblyEndpointAnalyzer
             var scan = BuildScanContext(readers, paths, relative, names);
             for (var index = 0; index < readers.Count; index++)
             {
-                AnalyzeAssembly(scan, index, null, result);
+                try
+                {
+                    AnalyzeAssembly(scan, index, null, result);
+                }
+                catch (BadImageFormatException)
+                {
+                }
             }
 
             return result.Handlers;
@@ -204,12 +224,18 @@ internal static class AssemblyEndpointAnalyzer
             // Each registration names the assembly that made it, so a controller is expanded
             // only under the registrations of its own assembly and of the assemblies that load
             // it (issue #173); identical registrations of two apps are two registrations.
-            foreach (var template in ConventionalTemplatesWithDefaults(readers[index]).Select(template => template with { SourceFile = index }))
+            try
             {
-                if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
+                foreach (var template in ConventionalTemplatesWithDefaults(readers[index]).Select(template => template with { SourceFile = index }))
                 {
-                    templates.Add(template);
+                    if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
+                    {
+                        templates.Add(template);
+                    }
                 }
+            }
+            catch (BadImageFormatException)
+            {
             }
 
             foreach (var typeHandle in reader.TypeDefinitions)
@@ -326,7 +352,16 @@ internal static class AssemblyEndpointAnalyzer
     /// </summary>
     private static void AnalyzeMapCalls(MetadataReader reader, PEReader peReader, MethodDefinitionHandle owner, MethodDefinition method, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result)
     {
-        var instructions = AssemblyCallGraphAnalyzer.Decode(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()).ToList();
+        MethodBodyBlock body;
+        try
+        {
+            body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+        }
+        catch (BadImageFormatException)
+        {
+            return;
+        }
+        var instructions = AssemblyCallGraphAnalyzer.Decode(body.GetILReader()).ToList();
         string? route = null;
         MethodDefinitionHandle? handler = null;
         for (var index = 0; index < instructions.Count; index++)
@@ -441,9 +476,19 @@ internal static class AssemblyEndpointAnalyzer
                 continue;
             }
 
+            MethodBodyBlock body;
+            try
+            {
+                body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
             var strings = new List<string>();
             var defaultProperties = new List<string>();
-            foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+            foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(body.GetILReader()))
             {
                 if (opCode == OpCodes.Ldstr && operand is int stringToken)
                 {
@@ -1553,7 +1598,17 @@ internal static class AssemblyEndpointAnalyzer
                 continue;
             }
 
-            foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+            MethodBodyBlock body;
+            try
+            {
+                body = peReader.GetMethodBody(method.RelativeVirtualAddress);
+            }
+            catch (BadImageFormatException)
+            {
+                continue;
+            }
+
+            foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(body.GetILReader()))
             {
                 if (opCode == OpCodes.Newobj && operand is int token && MetadataTokens.EntityHandle(token) is { Kind: HandleKind.MemberReference } reference &&
                     reader.GetMemberReference((MemberReferenceHandle)reference).Parent is { Kind: HandleKind.TypeReference } parent &&
