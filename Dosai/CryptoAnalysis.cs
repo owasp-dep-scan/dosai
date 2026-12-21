@@ -1656,6 +1656,33 @@ public static partial class CryptoAnalyzer
                IsNamespaceOrInside(nsName, "System.IdentityModel");
     }
 
+    /// <summary>Whether a symbol is a native import: a <c>[DllImport]</c> extern method or a <c>[LibraryImport]</c> partial method. Its name is the native function's (<c>EVP_md5</c>), so the text classifier judges it as it always has.</summary>
+    private static bool IsNativeImport(ISymbol symbol) =>
+        symbol is IMethodSymbol method &&
+        (method.GetDllImportData() is not null ||
+         method.GetAttributes().Any(attribute => attribute.AttributeClass is { Name: "LibraryImportAttribute", ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }));
+
+    /// <summary>Whether a symbol is a member declared outside the analyzed tree (metadata) whose signature takes or returns a crypto framework type, such as <c>X509Certificate2</c>: it is a use of that type however the member is named. A plain outside member whose name alone carries a crypto word does not qualify (issue #182).</summary>
+    private static bool IsOutsideMemberWithCryptoSignature(ISymbol symbol)
+    {
+        if (symbol is not IMethodSymbol method || method.Locations.Any(location => location.IsInSource))
+        {
+            return false;
+        }
+
+        return IsCryptoSignatureType(method.ReturnType) || method.Parameters.Any(parameter => IsCryptoSignatureType(parameter.Type));
+    }
+
+    private static bool IsCryptoSignatureType(ITypeSymbol type)
+    {
+        while (type is IArrayTypeSymbol array)
+        {
+            type = array.ElementType;
+        }
+
+        return type.TypeKind != TypeKind.Error && IsCryptoFrameworkType(type);
+    }
+
     /// <summary>Whether a namespace name is <paramref name="ns" /> or inside it, on a segment boundary.</summary>
     private static bool IsNamespaceOrInside(string nsName, string ns) =>
         nsName.Equals(ns, StringComparison.Ordinal) || nsName.StartsWith(ns + ".", StringComparison.Ordinal);
@@ -1689,7 +1716,9 @@ public static partial class CryptoAnalyzer
         if (boundSymbol?.ContainingType is { } containingType &&
             containingType.TypeKind != TypeKind.Error &&
             !HasCryptoFrameworkPrefix(symbol) &&
-            !IsCryptoFrameworkType(containingType))
+            !IsCryptoFrameworkType(containingType) &&
+            !IsNativeImport(boundSymbol) &&
+            !IsOutsideMemberWithCryptoSignature(boundSymbol))
         {
             return null;
         }
