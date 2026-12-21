@@ -74,7 +74,7 @@ public sealed class Issue155IlInventoryPathTests
         // The entry point of an async-Main image is the compiler's <Main> wrapper, which the
         // assembly itself names (issue #166); the row read from the dll carries the same
         // root-relative path as the inventory rows the entry point was copied from.
-        var entry = Assert.Single((slice.EntryPoints ?? []).Where(ep => ep.Path?.EndsWith("App.dll", StringComparison.Ordinal) == true));
+        var entry = Assert.Single(slice.EntryPoints ?? [], ep => ep.Path?.EndsWith("App.dll", StringComparison.Ordinal) == true);
         Assert.Equal("out/App.dll", entry.Path);
         Assert.Equal("<Main>", entry.MethodName);
         Assert.NotNull(entry.MethodId);
@@ -131,7 +131,7 @@ public sealed class Issue155IlInventoryPathTests
         {
             var nodes = (slice.CallGraph?.Nodes ?? []).Where(node => node.Id?.Contains($".{member}(", StringComparison.Ordinal) == true).ToList();
             Assert.Single(nodes);
-            var reach = Assert.Single((slice.Reachability ?? []).Where(reach => reach.NodeId?.Contains($".{member}(", StringComparison.Ordinal) == true));
+            var reach = Assert.Single(slice.Reachability ?? [], reach => reach.NodeId?.Contains($".{member}(", StringComparison.Ordinal) == true);
             Assert.True(reach.Reachable, $"{member} must be reachable from Main");
         }
 

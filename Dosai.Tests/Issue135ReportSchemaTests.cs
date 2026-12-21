@@ -102,7 +102,7 @@ public sealed class Issue135ReportSchemaTests
                 // A corpus report can hold more characters than File.ReadAllText can return
                 // (its StringBuilder overflows past int.MaxValue), so parse the stream.
                 using var stream = File.OpenRead(file);
-                Assert.True(Validate(kind, JsonNode.Parse(stream)), $"{variable}={file}");
+                Assert.True(Validate(kind, ParseReport(stream)), $"{variable}={file}");
             }
         }
     }
@@ -118,7 +118,11 @@ public sealed class Issue135ReportSchemaTests
         Assert.False(results.IsValid);
     }
 
-    private static bool Validate(ReportSchemaKind kind, string reportJson) => Validate(kind, JsonNode.Parse(reportJson));
+    private static JsonNode ParseReport(string json) => JsonNode.Parse(json) ?? throw new Xunit.Sdk.XunitException("The report parsed to JSON null.");
+
+    private static JsonNode ParseReport(Stream stream) => JsonNode.Parse(stream) ?? throw new Xunit.Sdk.XunitException("The report parsed to JSON null.");
+
+    private static bool Validate(ReportSchemaKind kind, string reportJson) => Validate(kind, ParseReport(reportJson));
 
     private static bool Validate(ReportSchemaKind kind, JsonNode report)
     {

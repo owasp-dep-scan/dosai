@@ -164,7 +164,7 @@ public class Plain
     }
 
     private static void AssertNoDuplicateNodes(DataFlowResult result) =>
-        Assert.Empty(result.Nodes.GroupBy(node => (node.Kind, node.Name, node.Path, node.LineNumber, node.ColumnNumber)).Where(group => group.Count() > 1));
+        Assert.DoesNotContain(result.Nodes.GroupBy(node => (node.Kind, node.Name, node.Path, node.LineNumber, node.ColumnNumber)), group => group.Count() > 1);
 
     [Fact]
     public void LocalFunctionWithItsOwnSource_IsReportedOnce()

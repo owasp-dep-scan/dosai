@@ -163,13 +163,13 @@ public class AppRequest { public string Host { get; } = string.Empty; }
     }
 
     /// <summary>The source categories (and forwarded-header properties) of a method's source nodes.</summary>
-    private static Dictionary<string, List<(string? Category, string? Kind, string? Header)>> SourcesByMethod(DataFlowResult result) =>
+    private static Dictionary<string, List<(string? Category, string Kind, string? Header)>> SourcesByMethod(DataFlowResult result) =>
         result.Nodes
             .Where(node => node.IsSource)
             .GroupBy(node => node.MethodName ?? string.Empty)
             .ToDictionary(group => group.Key, group => group.Select(node => (node.Category, node.Kind, node.Properties.GetValueOrDefault("header"))).ToList(), StringComparer.Ordinal);
 
-    private static bool IsProxyDerived(Dictionary<string, List<(string? Category, string? Kind, string? Header)>> sources, string method) =>
+    private static bool IsProxyDerived(Dictionary<string, List<(string? Category, string Kind, string? Header)>> sources, string method) =>
         sources.TryGetValue(method, out var entries) && entries.Any(entry => entry.Category == "proxy-derived");
 
     private static void AssertSlice(DataFlowResult result, string method, string sinkCategory, string kind)

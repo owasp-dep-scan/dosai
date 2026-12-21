@@ -419,7 +419,7 @@ public class CorpusTests
         Assert.Contains("FixedClock.GetCurrentInstant", core);
         Assert.Contains("FixedClock..ctor", core);
         Assert.Contains("Greeting.Hello", core);
-        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId.StartsWith("Core.FixedClock.GetCurrentInstant", StringComparison.Ordinal));
+        Assert.Contains(slice.SourceAssemblyMapping!, mapping => mapping.SourceId?.StartsWith("Core.FixedClock.GetCurrentInstant", StringComparison.Ordinal) == true);
     }
 
     // Issue #111 on a real tree: renaming src/API to src/ZAPI moved the app after its libraries
@@ -456,7 +456,7 @@ public class CorpusTests
         var path = CorpusLocation.PathOrSkip("modular-monolith-with-ddd/src");
         var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
 
-        var serilogCalls = slice.MethodCalls!.Count(call => call.CalledMethod.StartsWith("Serilog.ILogger.", StringComparison.Ordinal));
+        var serilogCalls = slice.MethodCalls!.Count(call => call.CalledMethod?.StartsWith("Serilog.ILogger.", StringComparison.Ordinal) == true);
         Assert.True(serilogCalls >= 90, $"expected the Serilog calls to bind, got {serilogCalls}");
         Assert.DoesNotContain(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved && call.CalledMethod is "Information" or "Warning" or "Error" or "Debug");
         Assert.Contains(slice.Diagnostics!, line => line.StartsWith("Global usings differ between projects", StringComparison.Ordinal));
@@ -473,7 +473,7 @@ public class CorpusTests
 
         // (path, line, column, name, family, strength, source) of every asset, and every
         // weak-hash finding line, exactly as measured after the fix.
-        (string Path, int Line, int Column, string Name, string Family, string Strength, string Source)[] expectedAssets =
+        (string Path, int Line, int Column, string Name, string Family, string Strength, string? Source)[] expectedAssets =
         [
             ("Hashing.cs", 5, 81, "MD5", "hash", "weak", "roslyn"),
             ("Hashing.cs", 9, 49, "MD5", "hash", "weak", "roslyn"),
@@ -790,7 +790,7 @@ public class CorpusTests
 
         string Greet(string scanned) => Assert.Single(
             JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(scanned), JsonOptions)!.MethodCalls!,
-            call => call.Path.EndsWith("Greeter.cs", StringComparison.Ordinal) && call.CalledMethod.Contains("Information", StringComparison.Ordinal)).CalledMethod;
+            call => call.Path?.EndsWith("Greeter.cs", StringComparison.Ordinal) == true && call.CalledMethod?.Contains("Information", StringComparison.Ordinal) == true).CalledMethod ?? string.Empty;
 
         Assert.Equal("Serilog.ILogger.Information<string>(string, string)", Greet(path));
         Assert.Equal(Greet(Path.Combine(path, "Lib")), Greet(path));

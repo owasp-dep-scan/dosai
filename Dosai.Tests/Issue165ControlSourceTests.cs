@@ -451,14 +451,14 @@ public sealed class Issue165ControlSourceTests
         var nodes = result.Nodes.ToDictionary(node => node.Id, node => node, StringComparer.Ordinal);
         var inputReads = new[] { "SelectedValue", "Slider().Value", "DatePicker().Text", "ToolStripTextBox().Text", "HiddenField().Value", "ListItem().Text", "ServerValidateEventArgs().Value", "HtmlInputHidden().Value", "HtmlInputFile().Value" };
         var missing = inputReads
-            .Where(read => !result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
+            .Where(read => !result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code?.Contains(read, StringComparison.Ordinal) == true))
             .ToList();
         Assert.True(missing.Count == 0,
             "input-taking control reads did not become sources:\n" + string.Join("\n", missing));
 
         var displayReads = new[] { "label1.Text", "button1.Text", "progressBar1.Value", "TextBlock().Text", "Controls.ProgressBar().Value", "ScrollBar().Value", "ShownProgress(", "ToolStripLabel().Text", "HtmlInputSubmit().Value", "HtmlInputImage().Value", "HtmlInputCheckBox().Value" };
         var unexpected = displayReads
-            .Where(read => result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code.Contains(read, StringComparison.Ordinal)))
+            .Where(read => result.Slices.Any(slice => slice.SourceCategory == "webforms" && nodes[slice.SourceId].Code?.Contains(read, StringComparison.Ordinal) == true))
             .ToList();
         Assert.True(unexpected.Count == 0,
             "display-only control reads became webforms sources:\n" + string.Join("\n", unexpected));

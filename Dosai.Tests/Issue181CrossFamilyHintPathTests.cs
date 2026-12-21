@@ -228,7 +228,7 @@ public sealed class Issue181CrossFamilyHintPathTests
     }
 
     private static MethodCalls AreEqualCall(MethodsSlice slice, string file) =>
-        Assert.Single(slice.MethodCalls!, row => row.Path.Contains(file, StringComparison.Ordinal) && (row.TargetId ?? "").Contains("AreEqual", StringComparison.Ordinal));
+        Assert.Single(slice.MethodCalls!, row => row.Path?.Contains(file, StringComparison.Ordinal) == true && (row.TargetId ?? "").Contains("AreEqual", StringComparison.Ordinal));
 
     [Fact]
     public void MissingHintPathReferences_FindsTheUnrestoredPackagesFolderReference()

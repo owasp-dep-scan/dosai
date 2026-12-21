@@ -122,7 +122,7 @@ public static class Ivs
 
         var slice = Dosai.GetMethodsSlice(root.Path);
 
-        Assert.Contains(slice.MethodCalls, call => call.CalledMethod == "Unqualified" && call.TargetId == "Unresolved:Helper.Unqualified");
+        Assert.Contains((slice.MethodCalls ?? []), call => call.CalledMethod == "Unqualified" && call.TargetId == "Unresolved:Helper.Unqualified");
         Assert.DoesNotContain(slice.Diagnostics ?? [], diagnostic => diagnostic.Contains("past the per-file cap", StringComparison.Ordinal));
     }
 
@@ -144,7 +144,7 @@ public static class Chain
 
         var slice = Dosai.GetMethodsSlice(root.Path);
 
-        Assert.Contains(slice.MethodCalls, call => call.CalledMethod == "AddMissingFeature" && call.Namespace is null);
+        Assert.Contains((slice.MethodCalls ?? []), call => call.CalledMethod == "AddMissingFeature" && call.Namespace is null);
     }
 
     [Fact]
@@ -237,7 +237,7 @@ public class Page
 
         var slice = Dosai.GetMethodsSlice(root.Path);
 
-        var endpoint = Assert.Single(slice.ApiEndpoints, endpoint => endpoint.Path == "/open");
+        var endpoint = Assert.Single((slice.ApiEndpoints ?? []), endpoint => endpoint.Path == "/open");
         Assert.DoesNotContain("NotARole", endpoint.Roles);
         Assert.Equal("[]", JsonSerializer.Serialize(endpoint.Roles));
     }
