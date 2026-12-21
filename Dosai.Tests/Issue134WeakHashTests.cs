@@ -165,7 +165,7 @@ public static class HasProbe
 """;
         var result = Analyze(source);
         Assert.DoesNotContain(result.Assets, asset => asset.Location.LineNumber == LineOf(source, "m:has"));
-        Assert.Empty(result.Findings.Where(finding => finding.Location.LineNumber == LineOf(source, "m:has")));
+        Assert.DoesNotContain(result.Findings, finding => finding.Location.LineNumber == LineOf(source, "m:has"));
         var line = LineOf(source, "m:block");
         Assert.Contains(AssetsOnLine(result, "Fixture.cs", line), row => row.Name == "MD5");
         Assert.Contains(line, Lines(result, "DOSAI-CRYPTO-WEAK-HASH-MD5"));
