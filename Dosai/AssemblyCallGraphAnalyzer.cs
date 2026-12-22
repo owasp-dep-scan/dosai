@@ -117,6 +117,18 @@ internal static partial class AssemblyCallGraphAnalyzer
         return fragment;
     }
 
+    internal static string DiagnosticMethodName(MetadataReader reader, MethodDefinitionHandle handle)
+    {
+        try
+        {
+            return BuildMethodSymbol(reader, handle, reader.GetMethodDefinition(handle), assemblyPath: string.Empty).Symbol;
+        }
+        catch (BadImageFormatException)
+        {
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0x{MetadataTokens.GetToken(handle):X8}");
+        }
+    }
+
     private static void AnalyzeMethodBody(PEReader peReader, AssemblyScan scan, AssemblyFragment fragment, DispatchResolver.AssemblyIndex dispatchIndex, Dictionary<int, AssemblyStateMachineOwner> stateMachineMethods, MethodDefinitionHandle methodHandle)
     {
         var reader = scan.Reader;

@@ -296,6 +296,36 @@ public sealed class MixedModeAssemblyTests
     }
 
     [Fact]
+    public void Endpoints_AnInvalidIlBody_IsReportedOnceWithItsAssemblyAndMethod()
+    {
+        using var fixture = new TempDir();
+        var api = EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
+        BreakMethodBodyHeader(api, typeName: "Startup", methodName: "BrokenBody");
+        var diagnostics = new List<string>();
+
+        AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, diagnostics);
+
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("BrokenBody", StringComparison.Ordinal));
+        Assert.Contains("Api.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Endpoints_AnInvalidIlBodyWithAnUnreadableName_IsReportedByItsToken()
+    {
+        using var fixture = new TempDir();
+        var api = EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
+        BreakMethodBodyHeader(api, typeName: "Startup", methodName: "BrokenBody");
+        BreakMethodName(api, typeName: "Startup", methodName: "BrokenBody");
+        var diagnostics = new List<string>();
+
+        var result = AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, diagnostics);
+
+        Assert.Contains("/handler", result.Endpoints.Select(endpoint => endpoint.Route));
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("0x06", StringComparison.Ordinal));
+        Assert.Contains("Api.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DataFlows_AnAssemblyWithAnInvalidIlBody_KeepsTheRoutesOfTheOtherAssemblies()
     {
         using var fixture = new TempDir();

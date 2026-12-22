@@ -78,11 +78,12 @@ internal static class AssemblyEndpointAnalyzer
         // Every file opens once and stays open for the whole pass: the controller pass follows
         // base types across assemblies (issue #142's M2), so one reader per file is shared.
         var (readers, assemblyPaths, relativePaths, fileNames) = OpenSet(files, root, diagnostics.Add);
+        var unreadableBodies = new UnreadableMethodBodies();
         foreach (var peReader in readers)
         {
             try
             {
-                result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader);
+                result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader, unreadableBodies);
             }
             catch (BadImageFormatException)
             {
@@ -92,7 +93,7 @@ internal static class AssemblyEndpointAnalyzer
 
         try
         {
-            var scan = BuildScanContext(readers, assemblyPaths, relativePaths, fileNames);
+            var scan = BuildScanContext(readers, assemblyPaths, relativePaths, fileNames, unreadableBodies);
             for (var index = 0; index < readers.Count; index++)
             {
                 try
@@ -103,6 +104,11 @@ internal static class AssemblyEndpointAnalyzer
                 {
                     diagnostics.Add($"Could not read endpoints from {relativePaths[index]}: {ex.Message}");
                 }
+            }
+
+            foreach (var description in unreadableBodies.Describe(readers, relativePaths))
+            {
+                diagnostics.Add(description);
             }
         }
         finally
@@ -130,7 +136,9 @@ internal static class AssemblyEndpointAnalyzer
         try
         {
             var result = new Result([], [], []);
-            var scan = BuildScanContext(readers, paths, relative, names);
+            // Not reported here: Analyze names the bodies of the files it reads, and the data-flow IL pass those of the dependencies it analyzes.
+            var unreadableBodies = new UnreadableMethodBodies();
+            var scan = BuildScanContext(readers, paths, relative, names, unreadableBodies);
             for (var index = 0; index < readers.Count; index++)
             {
                 try
@@ -203,7 +211,13 @@ internal static class AssemblyEndpointAnalyzer
     }
 
     /// <summary>Builds the shared scan context: conventional registrations, the host flag, and the name-keyed type index.</summary>
-    private static IlScanContext BuildScanContext(IReadOnlyList<PEReader> readers, IReadOnlyList<string> assemblyPaths, IReadOnlyList<string> relativePaths, IReadOnlyList<string> fileNames)
+    private static IlScanContext BuildScanContext(
+        IReadOnlyList<PEReader> readers
+        , IReadOnlyList<string> assemblyPaths
+        , IReadOnlyList<string> relativePaths
+        , IReadOnlyList<string> fileNames
+        , UnreadableMethodBodies unreadableBodies
+    )
     {
         var templates = new List<IlConventionalTemplate>();
         var typesByName = new Dictionary<string, (int File, TypeDefinitionHandle Type)>(StringComparer.Ordinal);
@@ -226,7 +240,7 @@ internal static class AssemblyEndpointAnalyzer
             // it (issue #173); identical registrations of two apps are two registrations.
             try
             {
-                foreach (var template in ConventionalTemplatesWithDefaults(readers[index]).Select(template => template with { SourceFile = index }))
+                foreach (var template in ConventionalTemplatesWithDefaults(readers[index], unreadableBodies).Select(template => template with { SourceFile = index }))
                 {
                     if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
                     {
@@ -285,7 +299,8 @@ internal static class AssemblyEndpointAnalyzer
             AssemblyPaths = assemblyPaths,
             RelativePaths = relativePaths,
             FileNames = fileNames,
-            ReferencedFiles = referencedFiles
+            ReferencedFiles = referencedFiles,
+            UnreadableBodies = unreadableBodies,
         };
     }
 
@@ -314,7 +329,7 @@ internal static class AssemblyEndpointAnalyzer
             var method = reader.GetMethodDefinition(methodHandle);
             if (method.RelativeVirtualAddress != 0)
             {
-                AnalyzeMapCalls(reader, peReader, methodHandle, method, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result);
+                AnalyzeMapCalls(reader, peReader, methodHandle, method, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result, scan.UnreadableBodies);
             }
         }
     }
@@ -350,7 +365,7 @@ internal static class AssemblyEndpointAnalyzer
     ///     reading in instruction order), then the fluent <c>RequireAuthorization</c> /
     ///     <c>AllowAnonymous</c> calls that follow it.
     /// </summary>
-    private static void AnalyzeMapCalls(MetadataReader reader, PEReader peReader, MethodDefinitionHandle owner, MethodDefinition method, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result)
+    private static void AnalyzeMapCalls(MetadataReader reader, PEReader peReader, MethodDefinitionHandle owner, MethodDefinition method, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result, UnreadableMethodBodies unreadableBodies)
     {
         MethodBodyBlock? body;
         try
@@ -361,8 +376,9 @@ internal static class AssemblyEndpointAnalyzer
                 return;
             }
         }
-        catch (BadImageFormatException)
+        catch (BadImageFormatException ex)
         {
+            unreadableBodies.Record(peReader, owner, ex);
             return;
         }
         var instructions = AssemblyCallGraphAnalyzer.Decode(body.GetILReader()).ToList();
@@ -468,7 +484,7 @@ internal static class AssemblyEndpointAnalyzer
     ///     the anonymous type the <c>newobj</c> before the <c>Map*</c> call constructs, paired
     ///     positionally with the string arguments loaded after the template.
     /// </summary>
-    internal static List<IlConventionalTemplate> ConventionalTemplatesWithDefaults(PEReader peReader)
+    internal static List<IlConventionalTemplate> ConventionalTemplatesWithDefaults(PEReader peReader, UnreadableMethodBodies unreadableBodies)
     {
         var reader = peReader.GetMetadataReader();
         var templates = new List<IlConventionalTemplate>();
@@ -484,8 +500,9 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
             }
-            catch (BadImageFormatException)
+            catch (BadImageFormatException ex)
             {
+                unreadableBodies.Record(peReader, methodHandle, ex);
                 continue;
             }
 
@@ -607,6 +624,29 @@ internal static class AssemblyEndpointAnalyzer
     private static bool AnyHostAssembly(IEnumerable<PEReader> readers) =>
         readers.Any(peReader => peReader.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress is > 0);
 
+    internal sealed class UnreadableMethodBodies
+    {
+        private readonly HashSet<(PEReader Reader, MethodDefinitionHandle Method)> recorded = [];
+        private readonly List<(PEReader Reader, string MethodName, string Message)> bodies = [];
+
+        public void Record(PEReader peReader, MethodDefinitionHandle method, BadImageFormatException exception)
+        {
+            if (recorded.Add((peReader, method)))
+            {
+                bodies.Add((peReader, AssemblyCallGraphAnalyzer.DiagnosticMethodName(peReader.GetMetadataReader(), method), exception.Message));
+            }
+        }
+
+        public IEnumerable<string> Describe(IReadOnlyList<PEReader> readers, IReadOnlyList<string> relativePaths)
+        {
+            foreach (var (peReader, methodName, message) in bodies)
+            {
+                var file = Enumerable.Range(0, readers.Count).First(index => ReferenceEquals(readers[index], peReader));
+                yield return $"Could not read the IL body of {methodName} in {relativePaths[file]} for endpoints: {message}";
+            }
+        }
+    }
+
     /// <summary>
     ///     Everything the controller pass of one scan shares: the conventional registrations of
     ///     the whole set (with their defaults), whether a host assembly is present, and a
@@ -629,6 +669,7 @@ internal static class AssemblyEndpointAnalyzer
 
         /// <summary>Forward reference edges of the scanned set: assembly index → the assemblies it references, by simple name.</summary>
         public required Dictionary<int, HashSet<int>> ReferencedFiles { get; init; }
+        public required UnreadableMethodBodies UnreadableBodies { get; init; }
 
         private readonly Dictionary<int, HashSet<int>> reachByFile = new();
 
@@ -1574,7 +1615,7 @@ internal static class AssemblyEndpointAnalyzer
     ///     instantiation naming it) or <c>Filters.Add(new AutoValidateAntiforgeryTokenAttribute())</c>
     ///     (a <c>newobj</c> of it in a method body, never an attribute application).
     /// </summary>
-    internal static bool RegistersGlobalAntiforgery(PEReader peReader)
+    internal static bool RegistersGlobalAntiforgery(PEReader peReader, UnreadableMethodBodies unreadableBodies)
     {
         const string Filter = "Microsoft.AspNetCore.Mvc.AutoValidateAntiforgeryTokenAttribute";
         var reader = peReader.GetMetadataReader();
@@ -1610,8 +1651,9 @@ internal static class AssemblyEndpointAnalyzer
                     continue;
                 }
             }
-            catch (BadImageFormatException)
+            catch (BadImageFormatException ex)
             {
+                unreadableBodies.Record(peReader, methodHandle, ex);
                 continue;
             }
 

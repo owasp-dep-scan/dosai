@@ -37,31 +37,52 @@ internal static class MixedModeAssemblyFixture
 
     public static FixtureMethod IlMethodWithInvalidBody(string name) => new InvalidIlFixtureMethod { Name = name };
 
-    public static void BreakMethodBodyHeader(string assemblyPath, string typeName, string methodName)
-    {
-        var brokenHeader = IndirectJump[..2];
-        var image = File.ReadAllBytes(assemblyPath);
-        using (var peReader = new PEReader(new MemoryStream(image)))
+    public static void BreakMethodBodyHeader(string assemblyPath, string typeName, string methodName) =>
+        PatchMethod(assemblyPath, typeName, methodName, (peReader, method, image) =>
         {
-            var reader = peReader.GetMetadataReader();
-            var method = reader.MethodDefinitions
-                .Select(reader.GetMethodDefinition)
-                .Single(candidate =>
-                    reader.GetString(candidate.Name) == methodName
-                    && reader.GetString(reader.GetTypeDefinition(candidate.GetDeclaringType()).Name) == typeName
-                );
-            var section = peReader.PEHeaders.SectionHeaders.Single(candidate =>
-                method.RelativeVirtualAddress >= candidate.VirtualAddress
-                && method.RelativeVirtualAddress < candidate.VirtualAddress + candidate.VirtualSize
-            );
-            var originalBody = peReader.GetMethodBody(method.RelativeVirtualAddress);
-            if (originalBody.Size < brokenHeader.Length)
+            var brokenHeader = IndirectJump[..2];
+            if (peReader.GetMethodBody(method.Definition.RelativeVirtualAddress).Size < brokenHeader.Length)
             {
                 throw new InvalidOperationException($"{typeName}.{methodName} is too short to overwrite its header.");
             }
 
+            brokenHeader.CopyTo(image.AsSpan(method.BodyOffset));
+        });
+
+    public static void BreakMethodName(string assemblyPath, string typeName, string methodName) =>
+        PatchMethod(assemblyPath, typeName, methodName, (peReader, method, image) =>
+        {
+            var reader = peReader.GetMetadataReader();
+            var stringIndexSize = reader.GetHeapSize(HeapIndex.String) < 0x10000 ? 2 : 4;
+            var nameColumn = sizeof(int) + sizeof(short) + sizeof(short);
+            var nameOffset = peReader.PEHeaders.MetadataStartOffset
+                + reader.GetTableMetadataOffset(TableIndex.MethodDef)
+                + (MetadataTokens.GetRowNumber(method.Handle) - 1) * reader.GetTableRowSize(TableIndex.MethodDef)
+                + nameColumn;
+            image.AsSpan(nameOffset, stringIndexSize).Fill(0xFF);
+        });
+
+    private readonly record struct PatchedMethod(MethodDefinitionHandle Handle, MethodDefinition Definition, int BodyOffset);
+
+    private static void PatchMethod(string assemblyPath, string typeName, string methodName, Action<PEReader, PatchedMethod, byte[]> patch)
+    {
+        var image = File.ReadAllBytes(assemblyPath);
+        using (var peReader = new PEReader(new MemoryStream(image)))
+        {
+            var reader = peReader.GetMetadataReader();
+            var handle = reader.MethodDefinitions.Single(candidate =>
+            {
+                var definition = reader.GetMethodDefinition(candidate);
+                return reader.GetString(definition.Name) == methodName
+                    && reader.GetString(reader.GetTypeDefinition(definition.GetDeclaringType()).Name) == typeName;
+            });
+            var method = reader.GetMethodDefinition(handle);
+            var section = peReader.PEHeaders.SectionHeaders.Single(candidate =>
+                method.RelativeVirtualAddress >= candidate.VirtualAddress
+                && method.RelativeVirtualAddress < candidate.VirtualAddress + candidate.VirtualSize
+            );
             var bodyOffset = method.RelativeVirtualAddress - section.VirtualAddress + section.PointerToRawData;
-            brokenHeader.CopyTo(image.AsSpan(bodyOffset));
+            patch(peReader, new PatchedMethod(handle, method, bodyOffset), image);
         }
 
         File.WriteAllBytes(assemblyPath, image);
