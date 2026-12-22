@@ -81,14 +81,7 @@ internal static class AssemblyEndpointAnalyzer
         var unreadableBodies = new UnreadableMethodBodies();
         foreach (var peReader in readers)
         {
-            try
-            {
-                result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader, unreadableBodies);
-            }
-            catch (BadImageFormatException)
-            {
-                continue;
-            }
+            result.GlobalAntiforgery |= RegistersGlobalAntiforgery(peReader, unreadableBodies);
         }
 
         try
@@ -238,18 +231,12 @@ internal static class AssemblyEndpointAnalyzer
             // Each registration names the assembly that made it, so a controller is expanded
             // only under the registrations of its own assembly and of the assemblies that load
             // it (issue #173); identical registrations of two apps are two registrations.
-            try
+            foreach (var template in ConventionalTemplatesWithDefaults(readers[index], unreadableBodies).Select(template => template with { SourceFile = index }))
             {
-                foreach (var template in ConventionalTemplatesWithDefaults(readers[index], unreadableBodies).Select(template => template with { SourceFile = index }))
+                if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
                 {
-                    if (!templates.Any(existing => existing.SourceFile == index && existing.SameRegistration(template)))
-                    {
-                        templates.Add(template);
-                    }
+                    templates.Add(template);
                 }
-            }
-            catch (BadImageFormatException)
-            {
             }
 
             foreach (var typeHandle in reader.TypeDefinitions)
@@ -324,14 +311,11 @@ internal static class AssemblyEndpointAnalyzer
 
         AnalyzeCompiledRazorPages(reader, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result);
 
-        foreach (var methodHandle in reader.MethodDefinitions)
+        VisitIlBodies(peReader, scan.UnreadableBodies, (_, body) =>
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            if (method.RelativeVirtualAddress != 0)
-            {
-                AnalyzeMapCalls(reader, peReader, methodHandle, method, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result, scan.UnreadableBodies);
-            }
-        }
+            AnalyzeMapCalls(reader, body, scan.AssemblyPaths[file], scan.FileNames[file], scan.RelativePaths[file], knownMethods, result);
+            return BodyVisit.Continue;
+        });
     }
 
     /// <summary>
@@ -365,22 +349,8 @@ internal static class AssemblyEndpointAnalyzer
     ///     reading in instruction order), then the fluent <c>RequireAuthorization</c> /
     ///     <c>AllowAnonymous</c> calls that follow it.
     /// </summary>
-    private static void AnalyzeMapCalls(MetadataReader reader, PEReader peReader, MethodDefinitionHandle owner, MethodDefinition method, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result, UnreadableMethodBodies unreadableBodies)
+    private static void AnalyzeMapCalls(MetadataReader reader, MethodBodyBlock body, string assemblyPath, string fileName, string relativePath, IReadOnlyList<Method>? knownMethods, Result result)
     {
-        MethodBodyBlock? body;
-        try
-        {
-            body = IlMethodBody.Read(peReader, method);
-            if (body is null)
-            {
-                return;
-            }
-        }
-        catch (BadImageFormatException ex)
-        {
-            unreadableBodies.Record(peReader, owner, ex);
-            return;
-        }
         var instructions = AssemblyCallGraphAnalyzer.Decode(body.GetILReader()).ToList();
         string? route = null;
         MethodDefinitionHandle? handler = null;
@@ -488,24 +458,8 @@ internal static class AssemblyEndpointAnalyzer
     {
         var reader = peReader.GetMetadataReader();
         var templates = new List<IlConventionalTemplate>();
-        foreach (var methodHandle in reader.MethodDefinitions)
+        VisitIlBodies(peReader, unreadableBodies, (_, body) =>
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            MethodBodyBlock? body;
-            try
-            {
-                body = IlMethodBody.Read(peReader, method);
-                if (body is null)
-                {
-                    continue;
-                }
-            }
-            catch (BadImageFormatException ex)
-            {
-                unreadableBodies.Record(peReader, methodHandle, ex);
-                continue;
-            }
-
             var strings = new List<string>();
             var defaultProperties = new List<string>();
             foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(body.GetILReader()))
@@ -563,7 +517,9 @@ internal static class AssemblyEndpointAnalyzer
                 strings.Clear();
                 defaultProperties.Clear();
             }
-        }
+
+            return BodyVisit.Continue;
+        });
 
         return templates;
     }
@@ -624,6 +580,38 @@ internal static class AssemblyEndpointAnalyzer
     private static bool AnyHostAssembly(IEnumerable<PEReader> readers) =>
         readers.Any(peReader => peReader.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress is > 0);
 
+    private enum BodyVisit
+    {
+        Continue,
+        Stop,
+    }
+
+    private static BodyVisit VisitIlBodies(
+        PEReader peReader
+        , UnreadableMethodBodies unreadableBodies
+        , Func<MethodDefinitionHandle, MethodBodyBlock, BodyVisit> visit
+    )
+    {
+        var reader = peReader.GetMetadataReader();
+        foreach (var methodHandle in reader.MethodDefinitions)
+        {
+            try
+            {
+                if (IlMethodBody.Read(peReader, reader.GetMethodDefinition(methodHandle)) is { } body
+                    && visit(methodHandle, body) == BodyVisit.Stop)
+                {
+                    return BodyVisit.Stop;
+                }
+            }
+            catch (BadImageFormatException exception)
+            {
+                unreadableBodies.Record(peReader, methodHandle, exception);
+            }
+        }
+
+        return BodyVisit.Continue;
+    }
+
     internal sealed class UnreadableMethodBodies
     {
         private readonly HashSet<(PEReader Reader, MethodDefinitionHandle Method)> recorded = [];
@@ -642,7 +630,7 @@ internal static class AssemblyEndpointAnalyzer
             foreach (var (peReader, methodName, message) in bodies)
             {
                 var file = Enumerable.Range(0, readers.Count).First(index => ReferenceEquals(readers[index], peReader));
-                yield return $"Could not read the IL body of {methodName} in {relativePaths[file]} for endpoints: {message}";
+                yield return $"Could not analyze the IL body of {methodName} in {relativePaths[file]} for endpoints: {message}";
             }
         }
     }
@@ -1634,41 +1622,20 @@ internal static class AssemblyEndpointAnalyzer
             }
         }
 
-        foreach (var methodHandle in reader.MethodDefinitions)
+        return VisitIlBodies(peReader, unreadableBodies, (_, body) =>
         {
-            var method = reader.GetMethodDefinition(methodHandle);
-            if (method.RelativeVirtualAddress == 0)
-            {
-                continue;
-            }
-
-            MethodBodyBlock? body;
-            try
-            {
-                body = IlMethodBody.Read(peReader, method);
-                if (body is null)
-                {
-                    continue;
-                }
-            }
-            catch (BadImageFormatException ex)
-            {
-                unreadableBodies.Record(peReader, methodHandle, ex);
-                continue;
-            }
-
             foreach (var (_, opCode, operand) in AssemblyCallGraphAnalyzer.Decode(body.GetILReader()))
             {
                 if (opCode == OpCodes.Newobj && operand is int token && MetadataTokens.EntityHandle(token) is { Kind: HandleKind.MemberReference } reference &&
                     reader.GetMemberReference((MemberReferenceHandle)reference).Parent is { Kind: HandleKind.TypeReference } parent &&
                     TypeNameProvider.RowTokens.GetTypeFromReference(reader, (TypeReferenceHandle)parent, 0) == Filter)
                 {
-                    return true;
+                    return BodyVisit.Stop;
                 }
             }
-        }
 
-        return false;
+            return BodyVisit.Continue;
+        }) == BodyVisit.Stop;
     }
 
     /// <summary>

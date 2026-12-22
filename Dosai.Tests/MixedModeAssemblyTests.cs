@@ -1,3 +1,4 @@
+using System.Reflection.Metadata;
 using Depscan;
 using Xunit;
 using static Dosai.Tests.MixedModeAssemblyFixture;
@@ -257,6 +258,43 @@ public sealed class MixedModeAssemblyTests
     }
 
     [Fact]
+    public void CallGraph_AnIlMethodAfterAnUnresolvableToken_KeepsItsCall()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , IlMethodCallingAMissingMember("BrokenBody")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
+
+        Assert.Contains(
+            ("<Module>.Caller()", "<Module>.Callee()")
+            , graph.Edges.Select(edge => (edge.SourceId, edge.TargetId))
+        );
+    }
+
+    [Fact]
+    public void CallGraph_AnUnresolvableToken_IsReportedOnceWithItsAssemblyAndMethod()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , IlMethodCallingAMissingMember("BrokenBody")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+        var diagnostics = new List<string>();
+
+        AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], diagnostics);
+
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("BrokenBody", StringComparison.Ordinal));
+        Assert.Contains("Mixed.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CallGraph_AnInvalidIlBodyWithAnUnreadableName_KeepsTheCallAfterItAndReportsItsToken()
     {
         using var fixture = new TempDir();
@@ -410,6 +448,58 @@ public sealed class MixedModeAssemblyTests
         using var fixture = new TempDir();
         var api = EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
         BreakMethodBodyHeader(api, typeName: "Startup", methodName: "BrokenBody");
+        var diagnostics = new List<string>();
+
+        AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, diagnostics);
+
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("BrokenBody", StringComparison.Ordinal));
+        Assert.Contains("Api.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Endpoints_AnUnresolvableTokenInTheAssemblyThatMapsTheConventionalRoute_KeepsTheRouteOfTheControllerItLoads()
+    {
+        using var fixture = new TempDir();
+        var controllers = EmitFixture.Emit(fixture.Path, "Controllers", ControllersSource, "Controllers.cs");
+        var host = EmitFixture.EmitHost(fixture.Path, "Host", HostSource, "Host.cs", controllers);
+        PointFirstInstructionAtMissingMetadata(host, typeName: "Startup", methodName: "BrokenBody", ILOpCode.Ldstr);
+
+        var result = AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, new List<string>());
+
+        Assert.Contains("/Home/Index/{id}", result.Endpoints.Select(endpoint => endpoint.Path));
+    }
+
+    [Fact]
+    public void Endpoints_AnUnresolvableTokenBeforeTheAntiforgeryRegistration_KeepsGlobalAntiforgery()
+    {
+        using var fixture = new TempDir();
+        var mvc = EmitFixture.Emit(fixture.Path, "Mvc", MvcSource, "Mvc.cs");
+        var web = EmitFixture.Emit(fixture.Path, "Web", FiltersSource, "Web.cs", mvc);
+        PointFirstInstructionAtMissingMetadata(web, typeName: "Filters", methodName: "BrokenBody", ILOpCode.Newobj);
+
+        var result = AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, new List<string>());
+
+        Assert.True(result.GlobalAntiforgery);
+    }
+
+    [Fact]
+    public void Endpoints_AnUnresolvableTokenBeforeAMapCall_KeepsTheMinimalApiEndpoint()
+    {
+        using var fixture = new TempDir();
+        var api = EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
+        PointFirstInstructionAtMissingMetadata(api, typeName: "Startup", methodName: "BrokenBody", ILOpCode.Ldstr);
+
+        var result = AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, new List<string>());
+
+        Assert.Contains("/handler", result.Endpoints.Select(endpoint => endpoint.Route));
+    }
+
+    [Fact]
+    public void Endpoints_AnUnresolvableToken_IsReportedOnceWithItsAssemblyAndMethod()
+    {
+        using var fixture = new TempDir();
+        var api = EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
+        PointFirstInstructionAtMissingMetadata(api, typeName: "Startup", methodName: "BrokenBody", ILOpCode.Ldstr);
         var diagnostics = new List<string>();
 
         AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, diagnostics);

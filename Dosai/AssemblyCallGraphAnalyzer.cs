@@ -94,7 +94,15 @@ internal static partial class AssemblyCallGraphAnalyzer
             var dispatchIndex = DispatchResolver.AssemblyIndex.Create(context.MethodsOf(scan.AssemblyFullPath), instantiatedTypes);
             foreach (var methodHandle in reader.MethodDefinitions)
             {
-                AnalyzeMethodBody(peReader, scan, fragment, dispatchIndex, stateMachineMethods, methodHandle);
+                try
+                {
+                    AnalyzeMethodBody(peReader, scan, fragment, dispatchIndex, stateMachineMethods, methodHandle);
+                }
+                catch (BadImageFormatException ex)
+                {
+                    fragment.Diagnostics.Add(UnreadableBodyDiagnostic(scan, methodHandle, ex));
+                    continue;
+                }
             }
         }
         catch
@@ -132,7 +140,7 @@ internal static partial class AssemblyCallGraphAnalyzer
     private static string UnreadableBodyDiagnostic(AssemblyScan scan, MethodDefinitionHandle methodHandle, BadImageFormatException exception)
     {
         var file = scan.Context.RelativeRoot is { } root ? SourceDocumentPaths.RelativePath(root, scan.AssemblyPath) : Path.GetFileName(scan.AssemblyPath);
-        return $"Could not read the IL body of {DiagnosticMethodName(scan.Reader, methodHandle)} in {file} for the call graph: {exception.Message}";
+        return $"Could not analyze the IL body of {DiagnosticMethodName(scan.Reader, methodHandle)} in {file} for the call graph: {exception.Message}";
     }
 
     private static void AnalyzeMethodBody(PEReader peReader, AssemblyScan scan, AssemblyFragment fragment, DispatchResolver.AssemblyIndex dispatchIndex, Dictionary<int, AssemblyStateMachineOwner> stateMachineMethods, MethodDefinitionHandle methodHandle)
@@ -141,17 +149,10 @@ internal static partial class AssemblyCallGraphAnalyzer
         var assemblyPath = scan.AssemblyPath;
         var methodDefinition = reader.GetMethodDefinition(methodHandle);
         MethodBodyBlock? body;
-        try
+
+        body = IlMethodBody.Read(peReader, methodDefinition);
+        if (body is null)
         {
-            body = IlMethodBody.Read(peReader, methodDefinition);
-            if (body is null)
-            {
-                return;
-            }
-        }
-        catch (BadImageFormatException ex)
-        {
-            fragment.Diagnostics.Add(UnreadableBodyDiagnostic(scan, methodHandle, ex));
             return;
         }
 
