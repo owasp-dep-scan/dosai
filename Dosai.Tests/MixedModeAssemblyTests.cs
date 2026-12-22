@@ -162,6 +162,15 @@ public sealed class MixedModeAssemblyTests
         }
         """;
 
+    private const string ContractsSource = """
+        namespace Contracts;
+
+        public interface IContract
+        {
+            void Bodiless();
+        }
+        """;
+
     private sealed class TempDir : IDisposable
     {
         public TempDir()
@@ -211,6 +220,67 @@ public sealed class MixedModeAssemblyTests
     }
 
     [Fact]
+    public void CallGraph_AnIlMethodAfterAnInvalidIlBody_KeepsItsCall()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Broken.dll")
+            , IlMethodWithInvalidBody("Broken")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
+
+        Assert.Contains(
+            ("<Module>.Caller()", "<Module>.Callee()")
+            , graph.Edges.Select(edge => (edge.SourceId, edge.TargetId))
+        );
+    }
+
+    [Fact]
+    public void CallGraph_AnInvalidIlBody_IsReportedOnceWithItsAssemblyAndMethod()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , IlMethodWithInvalidBody("BrokenBody")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+        var diagnostics = new List<string>();
+
+        AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], diagnostics);
+
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("BrokenBody", StringComparison.Ordinal));
+        Assert.Contains("Mixed.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CallGraph_AnInvalidIlBodyWithAnUnreadableName_KeepsTheCallAfterItAndReportsItsToken()
+    {
+        using var fixture = new TempDir();
+        var mixed = Path.Combine(fixture.Path, "Mixed.dll");
+        WriteMixedModeAssembly(
+            mixed
+            , IlMethodWithInvalidBody("BrokenBody")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+        BreakMethodName(mixed, typeName: "<Module>", methodName: "BrokenBody");
+        var diagnostics = new List<string>();
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], diagnostics);
+
+        Assert.Contains(
+            ("<Module>.Caller()", "<Module>.Callee()")
+            , graph.Edges.Select(edge => (edge.SourceId, edge.TargetId))
+        );
+        var report = Assert.Single(diagnostics, diagnostic => diagnostic.Contains("0x06000001", StringComparison.Ordinal));
+        Assert.Contains("Mixed.dll", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CallGraph_ANativeMethodBody_GetsNoNode()
     {
         using var fixture = new TempDir();
@@ -241,6 +311,45 @@ public sealed class MixedModeAssemblyTests
         var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], new List<string>());
 
         Assert.DoesNotContain("<Module>.Jump()", graph.Edges.Select(edge => edge.SourceId));
+    }
+
+    [Fact]
+    public void CallGraph_MethodsWithoutAnIlBody_AreNotReported()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(
+            Path.Combine(fixture.Path, "Mixed.dll")
+            , NativeMethod("NativeBody")
+            , IlMethod("Caller", calls: "Callee")
+            , IlMethod("Callee")
+        );
+        EmitFixture.Emit(fixture.Path, "Contracts", ContractsSource, "Contracts.cs");
+        var diagnostics = new List<string>();
+
+        var (_, graph) = AssemblyCallGraphAnalyzer.Analyze(fixture.Path, [], diagnostics);
+
+        Assert.Contains(
+            ("<Module>.Caller()", "<Module>.Callee()")
+            , graph.Edges.Select(edge => (edge.SourceId, edge.TargetId))
+        );
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Contains("NativeBody", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Contains("Bodiless", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Endpoints_MethodsWithoutAnIlBody_AreNotReported()
+    {
+        using var fixture = new TempDir();
+        WriteMixedModeAssembly(Path.Combine(fixture.Path, "Mixed.dll"), NativeMethod("NativeBody"));
+        EmitFixture.Emit(fixture.Path, "Contracts", ContractsSource, "Contracts.cs");
+        EmitFixture.Emit(fixture.Path, "Api", MinimalApiSource, "Api.cs");
+        var diagnostics = new List<string>();
+
+        var result = AssemblyEndpointAnalyzer.Analyze(fixture.Path, null, diagnostics);
+
+        Assert.Contains("/handler", result.Endpoints.Select(endpoint => endpoint.Route));
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Contains("NativeBody", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Contains("Bodiless", StringComparison.Ordinal));
     }
 
     [Fact]

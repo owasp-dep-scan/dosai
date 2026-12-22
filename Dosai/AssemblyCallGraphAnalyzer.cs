@@ -62,7 +62,7 @@ internal static partial class AssemblyCallGraphAnalyzer
         // produced them, for every worker count.
         DedicatedStack.ForEachInOrder("Dosai assembly call graph", Math.Max(1, Dosai.MaxSymbolAnalysisWorkers), assemblyPaths.Count,
             index => AnalyzeAssembly(assemblyPaths[index], context, readWhole.Contains(Path.GetFullPath(assemblyPaths[index])) ? CallSites.All : CallSites.InRazorFiles),
-            fragment => fragment.MergeInto(calls, nodes, edges, edgeKeys));
+            fragment => fragment.MergeInto(calls, nodes, edges, edgeKeys, diagnostics));
 
         GraphAssembly.SortEdgesInPlace(edges);
         GraphAssembly.AssignEdgeIds(edges, "ae");
@@ -129,13 +129,29 @@ internal static partial class AssemblyCallGraphAnalyzer
         }
     }
 
+    private static string UnreadableBodyDiagnostic(AssemblyScan scan, MethodDefinitionHandle methodHandle, BadImageFormatException exception)
+    {
+        var file = scan.Context.RelativeRoot is { } root ? SourceDocumentPaths.RelativePath(root, scan.AssemblyPath) : Path.GetFileName(scan.AssemblyPath);
+        return $"Could not read the IL body of {DiagnosticMethodName(scan.Reader, methodHandle)} in {file} for the call graph: {exception.Message}";
+    }
+
     private static void AnalyzeMethodBody(PEReader peReader, AssemblyScan scan, AssemblyFragment fragment, DispatchResolver.AssemblyIndex dispatchIndex, Dictionary<int, AssemblyStateMachineOwner> stateMachineMethods, MethodDefinitionHandle methodHandle)
     {
         var reader = scan.Reader;
         var assemblyPath = scan.AssemblyPath;
         var methodDefinition = reader.GetMethodDefinition(methodHandle);
-        if (IlMethodBody.Read(peReader, methodDefinition) is not { } body)
+        MethodBodyBlock? body;
+        try
         {
+            body = IlMethodBody.Read(peReader, methodDefinition);
+            if (body is null)
+            {
+                return;
+            }
+        }
+        catch (BadImageFormatException ex)
+        {
+            fragment.Diagnostics.Add(UnreadableBodyDiagnostic(scan, methodHandle, ex));
             return;
         }
 
@@ -1607,6 +1623,8 @@ internal static partial class AssemblyCallGraphAnalyzer
         /// </summary>
         public bool TemplateSites { get; init; }
 
+        public List<string> Diagnostics { get; } = [];
+
         /// <summary>The id a call-site key holds for <paramref name="id" />.</summary>
         public string SiteId(string id) => TemplateSites ? GraphIdNormalizer.SignatureKey(id) : id;
 
@@ -1658,7 +1676,7 @@ internal static partial class AssemblyCallGraphAnalyzer
             }
         }
 
-        public void MergeInto(List<MethodCalls> calls, Dictionary<string, MethodNode> nodes, List<MethodCallEdge> edges, GraphAssembly.EdgeSiteIndex edgeKeys)
+        public void MergeInto(List<MethodCalls> calls, Dictionary<string, MethodNode> nodes, List<MethodCallEdge> edges, GraphAssembly.EdgeSiteIndex edgeKeys, ICollection<string> diagnostics)
         {
             foreach (var (id, node) in Nodes)
             {
@@ -1684,6 +1702,11 @@ internal static partial class AssemblyCallGraphAnalyzer
                 {
                     edges.Add(emission.Edge!);
                 }
+            }
+
+            foreach (var diagnostic in Diagnostics)
+            {
+                diagnostics.Add(diagnostic);
             }
         }
 
