@@ -1662,7 +1662,7 @@ public static partial class CryptoAnalyzer
         (method.GetDllImportData() is not null ||
          method.GetAttributes().Any(attribute => attribute.AttributeClass is { Name: "LibraryImportAttribute", ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }));
 
-    /// <summary>Whether a symbol is a member declared outside the analyzed tree (metadata) whose signature takes or returns a crypto framework type, such as <c>X509Certificate2</c>: it is a use of that type however the member is named. A plain outside member whose name alone carries a crypto word does not qualify (issue #182).</summary>
+    /// <summary>Whether a symbol is a member declared outside the analyzed tree (metadata) whose declared signature names a crypto framework type, such as <c>X509Certificate2</c>: it is a use of that type however the member is named. A plain outside member whose name alone carries a crypto word does not qualify (issue #182).</summary>
     private static bool IsOutsideMemberWithCryptoSignature(ISymbol symbol)
     {
         if (symbol is not IMethodSymbol method || method.Locations.Any(location => location.IsInSource))
@@ -1670,17 +1670,108 @@ public static partial class CryptoAnalyzer
             return false;
         }
 
-        return IsCryptoSignatureType(method.ReturnType) || method.Parameters.Any(parameter => IsCryptoSignatureType(parameter.Type));
+        var declared = method.OriginalDefinition;
+        return IsCryptoSignatureType(declared.ReturnType) ||
+               declared.Parameters.Any(parameter => IsCryptoSignatureType(parameter.Type)) ||
+               (declared.ContainingType is { IsExtension: true, ExtensionParameter: { } receiver } && IsCryptoSignatureType(receiver.Type));
     }
 
-    private static bool IsCryptoSignatureType(ITypeSymbol type)
-    {
-        while (type is IArrayTypeSymbol array)
-        {
-            type = array.ElementType;
-        }
+    private static bool IsCryptoSignatureType(ITypeSymbol type) => CryptoTypesIn(type).Any();
 
-        return type.TypeKind != TypeKind.Error && IsCryptoFrameworkType(type);
+    private const int MaxTypePartDepth = 64;
+
+    private static IEnumerable<ITypeSymbol> CryptoTypesIn(ITypeSymbol type)
+    {
+        var pending = new Stack<(ITypeSymbol Part, int Depth)>();
+        var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        pending.Push((type, 0));
+        while (pending.TryPop(out var entry))
+        {
+            var (part, depth) = entry;
+            if (!visited.Add(part) || part.TypeKind == TypeKind.Error)
+            {
+                continue;
+            }
+
+            if (IsCryptoFrameworkType(part))
+            {
+                yield return part;
+                continue;
+            }
+
+            if (depth == MaxTypePartDepth)
+            {
+                continue;
+            }
+
+            foreach (var inner in PartsOf(part))
+            {
+                pending.Push((inner, depth + 1));
+            }
+        }
+    }
+
+    private static IEnumerable<ITypeSymbol> PartsOf(ITypeSymbol type) => type switch
+    {
+        IArrayTypeSymbol array => [array.ElementType],
+        ITypeParameterSymbol parameter => parameter.ConstraintTypes,
+        IFunctionPointerTypeSymbol pointer =>
+        [
+            pointer.Signature.ReturnType,
+            .. pointer.Signature.Parameters.Select(parameter => parameter.Type),
+        ],
+        INamedTypeSymbol named => [.. named.TypeArguments, .. ContainingTypeOf(named)],
+        _ => [],
+    };
+
+    private static IEnumerable<ITypeSymbol> ContainingTypeOf(INamedTypeSymbol type) =>
+        type.ContainingType is { } containing ? [containing] : [];
+
+    private static readonly SymbolDisplayFormat DeclaredSignatureFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.ExpandValueTuple);
+
+    /// <summary>The text a call to a member from outside the tree is classified by: the member's declared text with tuple element names left out, so that neither the caller's type arguments nor a tuple's element names add a crypto word. A member that takes or returns a crypto framework type and whose own text names a crypto namespace keeps that text, so a crypto type argument of its containing type still labels it.</summary>
+    private static string CryptoClassificationText(string symbol, IMethodSymbol method)
+    {
+        var isClassifiedByItsOwnText = TakesOrReturnsCryptoFrameworkType(method) && IsFrameworkQualified(symbol);
+        var text = isClassifiedByItsOwnText ? symbol : DeclaredText(method.OriginalDefinition);
+        IEnumerable<ITypeSymbol> searched = isClassifiedByItsOwnText
+            ? [method.ReturnType]
+            : [method.ReturnType, .. method.Parameters.Select(parameter => parameter.Type), .. ExtensionReceiverTypes(method)];
+        var cryptoTypes = searched
+            .SelectMany(CryptoTypesIn)
+            .Select(type => Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return cryptoTypes.Count == 0 ? text : text + ":" + string.Join(",", cryptoTypes);
+    }
+
+    private static bool TakesOrReturnsCryptoFrameworkType(IMethodSymbol method) =>
+        method.Parameters.Select(parameter => parameter.Type).Append(method.ReturnType).Any(type =>
+        {
+            while (type is IArrayTypeSymbol array)
+            {
+                type = array.ElementType;
+            }
+
+            return type.TypeKind != TypeKind.Error && IsCryptoFrameworkType(type);
+        });
+
+    private static bool IsFrameworkQualified(string symbol) =>
+        symbol.Contains("System.Security.Cryptography", StringComparison.OrdinalIgnoreCase) ||
+        symbol.Contains("System.Security.Authentication", StringComparison.OrdinalIgnoreCase) ||
+        symbol.Contains("System.Net.Security", StringComparison.OrdinalIgnoreCase) ||
+        symbol.Contains("Microsoft.IdentityModel", StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<ITypeSymbol> ExtensionReceiverTypes(IMethodSymbol method) =>
+        method.ContainingType is { IsExtension: true, ExtensionParameter: { } receiver } ? [receiver.Type] : [];
+
+    private static string DeclaredText(IMethodSymbol declared)
+    {
+        var containingType = Normalize(declared.ContainingType?.ToDisplayString(DeclaredSignatureFormat) ?? string.Empty);
+        var name = declared.MethodKind == MethodKind.Constructor ? ".ctor" : declared.Name;
+        var parameters = string.Join(",", declared.Parameters.Select(parameter => Normalize(parameter.Type.ToDisplayString(DeclaredSignatureFormat))));
+        return $"{containingType}.{name}({parameters})";
     }
 
     /// <summary>Whether a namespace name is <paramref name="ns" /> or inside it, on a segment boundary.</summary>
@@ -1708,22 +1799,29 @@ public static partial class CryptoAnalyzer
     ///     its text: an enum member named <c>Random</c>, a source class named <c>Random</c>,
     ///     a call into a namespace <c>Rand.Core</c> and a method whose parameter type merely
     ///     mentions <c>System.Security.Cryptography</c> carry crypto words in their rendered
-    ///     text, and none of them is a crypto API (issue #182). A symbol that binds to nothing
-    ///     (an error type) keeps the text classification the line fallback relies on.
+    ///     text, and none of them is a crypto API (issue #182). A native import, and a member
+    ///     from outside the tree whose declared signature names a crypto type, are judged by
+    ///     their text, such a member by the text <see cref="CryptoClassificationText" />
+    ///     gives it. A symbol that binds to nothing (an error type) keeps the text
+    ///     classification the line fallback relies on.
     /// </summary>
     private static CryptoClassification? ClassifyCryptoSymbol(ISymbol? boundSymbol, string symbol, string code, string source)
     {
+        var symbolText = symbol;
         if (boundSymbol?.ContainingType is { } containingType &&
             containingType.TypeKind != TypeKind.Error &&
             !HasCryptoFrameworkPrefix(symbol) &&
             !IsCryptoFrameworkType(containingType) &&
-            !IsNativeImport(boundSymbol) &&
-            !IsOutsideMemberWithCryptoSignature(boundSymbol))
+            !IsNativeImport(boundSymbol))
         {
-            return null;
+            if (boundSymbol is not IMethodSymbol method || !IsOutsideMemberWithCryptoSignature(method))
+            {
+                return null;
+            }
+
+            symbolText = CryptoClassificationText(symbol, method);
         }
 
-        var symbolText = symbol;
         var codeText = code;
 
         // MACs and KDFs name the hash they are built on (HMACSHA256, HMACMD5, SP800108HmacCounterKdf),
@@ -1746,7 +1844,7 @@ public static partial class CryptoAnalyzer
             return Classify("SHA-1", "hash", "weak", rule: "DOSAI-CRYPTO-WEAK-HASH-SHA1", severity: "Medium", summary: "SHA-1 hashing was detected.", recommendation: "Use SHA-256 or stronger, unless required only for legacy non-security identifiers.");
         if (HasCryptoToken(symbolText, "Rijndael", "RijndaelManaged")) return Classify("AES", "symmetric", "acceptable", "encrypt/decrypt", "NIST");
         if (HasCryptoToken(symbolText, "DES", "TripleDES", "RC2", "EVP_des", "EVP_rc4"))
-            return Classify(symbol.Contains("Triple", StringComparison.OrdinalIgnoreCase) ? "3DES" : "DES/RC2/RC4", "symmetric", "weak", rule: "DOSAI-CRYPTO-WEAK-CIPHER", severity: "High", summary: "Weak or legacy symmetric cipher was detected.", recommendation: "Use AES-GCM or another approved authenticated encryption mode.");
+            return Classify(symbolText.Contains("Triple", StringComparison.OrdinalIgnoreCase) ? "3DES" : "DES/RC2/RC4", "symmetric", "weak", rule: "DOSAI-CRYPTO-WEAK-CIPHER", severity: "High", summary: "Weak or legacy symmetric cipher was detected.", recommendation: "Use AES-GCM or another approved authenticated encryption mode.");
         if (HasCryptoToken(symbolText, "AesGcm", "AES_gcm", "EVP_aes_256_gcm")) return Classify("AES-GCM", "symmetric", "strong", "encrypt/decrypt", "NIST");
         if (HasCryptoToken(symbolText, "AesCcm", "AES_ccm")) return Classify("AES-CCM", "symmetric", "strong", "encrypt/decrypt", "NIST");
         if (HasCryptoToken(symbolText, "ChaCha20Poly1305", "EVP_chacha20_poly1305")) return Classify("ChaCha20-Poly1305", "symmetric", "strong", "encrypt/decrypt", "RFC 8439");
@@ -1763,9 +1861,6 @@ public static partial class CryptoAnalyzer
         // CmsRecipient.CreateForKeyEncapsulation, pure ML-KEM only in .NET 11 RC2. The decrypt
         // overloads take the MLKem or CompositeMLKem key and classify by its type.
         if (HasCryptoToken(symbolText, "CreateForKeyEncapsulation")) return Classify("ML-KEM", "key-agreement", "strong", "key-agreement/encapsulate", "RFC 9629");
-        // .NET's post-quantum algorithms (FIPS 203/204/205) - ML-KEM and ML-DSA are part of the
-        // .NET 11 baseline, SLH-DSA is still experimental (SYSLIB5006) - are strong primitives
-        // and belong in the CBOM like any other.
         if (HasCryptoToken(symbolText, "MLKem")) return Classify("ML-KEM", "key-agreement", "strong", "key-agreement/encapsulate", "FIPS 203");
         if (HasCryptoToken(symbolText, "MLDsa")) return Classify("ML-DSA", "signature", "strong", "sign", "FIPS 204");
         if (HasCryptoToken(symbolText, "SlhDsa")) return Classify("SLH-DSA", "signature", "strong", "sign", "FIPS 205");
@@ -1780,10 +1875,8 @@ public static partial class CryptoAnalyzer
         if (HasCryptoToken(symbolText, "ECDsa", "ECDSA")) return Classify("ECDSA", "asymmetric", "strong", "sign", "FIPS 186");
         if (HasCryptoToken(symbolText, "DSA", "DSACryptoServiceProvider")) return Classify("DSA", "asymmetric", "weak", "sign", "FIPS 186", rule: "DOSAI-CRYPTO-WEAK-SIGNATURE", severity: "Medium", summary: "DSA signing was detected; FIPS 186-5 no longer approves DSA for signature generation.", recommendation: "Use ECDSA, Ed25519 or ML-DSA.");
         if (HasCryptoToken(symbolText, "ECDiffieHellman", "ECDH")) return Classify("ECDH", "key-agreement", "strong", "key-agreement");
-        // X25519 Diffie-Hellman (.NET 11): the TLS 1.3/SSH/Signal curve; strong and CBOM-worthy
-        // like ECDH, with RFC 7748 as its defining standard.
         if (HasCryptoToken(symbolText, "X25519DiffieHellman", "X25519")) return Classify("X25519", "key-agreement", "strong", "key-agreement", "RFC 7748");
-        if (HasCryptoToken(symbolText, "SHA256", "SHA384", "SHA512", "EVP_sha256", "EVP_sha512")) return Classify(symbol.Contains("512", StringComparison.Ordinal) ? "SHA-512" : "SHA-2", "hash", "strong");
+        if (HasCryptoToken(symbolText, "SHA256", "SHA384", "SHA512", "EVP_sha256", "EVP_sha512")) return Classify(symbolText.Contains("512", StringComparison.Ordinal) ? "SHA-512" : "SHA-2", "hash", "strong");
         if (HasCryptoToken(symbolText, "RandomNumberGenerator", "RNGCryptoServiceProvider", "RAND_bytes")) return Classify("CSPRNG", "random", "strong", "random");
         if (HasCryptoToken(symbolText, "System.Random", "Random", "rand", "srand")) return Classify("Non-cryptographic RNG", "random", "weak", "random", rule: "DOSAI-CRYPTO-INSECURE-RNG", severity: "Medium", summary: "Non-cryptographic random number generator was detected.", recommendation: "Use RandomNumberGenerator for security-sensitive randomness.");
         if (HasCryptoToken(symbolText, "X509Certificate2", "X509CertificateLoader", "X509_STORE", "CertificateRequest")) return Classify("X.509", "certificate", "unknown", "certificate");
@@ -1868,10 +1961,7 @@ public static partial class CryptoAnalyzer
 
     private static bool HasCryptoToken(string symbol, params string[] candidates)
     {
-        var frameworkQualified = symbol.Contains("System.Security.Cryptography", StringComparison.OrdinalIgnoreCase) ||
-                                 symbol.Contains("System.Security.Authentication", StringComparison.OrdinalIgnoreCase) ||
-                                 symbol.Contains("System.Net.Security", StringComparison.OrdinalIgnoreCase) ||
-                                 symbol.Contains("Microsoft.IdentityModel", StringComparison.OrdinalIgnoreCase);
+        var frameworkQualified = IsFrameworkQualified(symbol);
         foreach (var candidate in candidates)
         {
             // `rand`/`srand` are C free functions: they match as the called name itself, never

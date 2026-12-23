@@ -16,6 +16,15 @@ internal static class EmitFixture
         Compile(Path.Combine(outputDirectory, $"{assemblyName}.dll"), assemblyName, [(document, source)], referencePaths,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
 
+    public static string EmitWithUnsafeCode(string outputDirectory, string assemblyName, string source, string document) =>
+        Compile(
+            Path.Combine(outputDirectory, $"{assemblyName}.dll")
+            , assemblyName
+            , [(document, source)]
+            , []
+            , new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, allowUnsafe: true)
+        );
+
     /// <summary>
     ///     Compiles C# source trees into the build of an application at <paramref name="dllPath" />,
     ///     with its portable PDB beside it, and returns that path: a Release console application,
