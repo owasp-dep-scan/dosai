@@ -2105,6 +2105,7 @@ public static partial class DataFlowAnalyzer
         }
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var initialState = new AssemblyMethodState([], [], SeedAssemblyParameters(reader, method, methodInfo, isStatic, context));
+        var flow = new IlControlFlow<AssemblyMethodState, AssemblyTaint>(instructions, instructionIndexByOffset, exceptionRegions);
         var worklist = new Queue<(int Index, AssemblyMethodState State)>();
         var visitCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var budgetReported = false;
@@ -2135,26 +2136,26 @@ public static partial class DataFlowAnalyzer
             }
             visitCounts[visitKey] = visitCount + 1;
 
-            // No copy: the queued state is this step's alone (see EnqueueSuccessors).
+            // No copy: the queued state is this step's alone (see IlControlFlow.Enqueue).
             var instruction = instructions[instructionIndex];
             var opCode = instruction.OpCode;
             if (opCode == OpCodes.Nop)
             {
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (opCode == OpCodes.Throw || opCode == OpCodes.Rethrow)
             {
-                var thrownTaint = opCode == OpCodes.Throw ? state.Pop() : null;
-                EnqueueExceptionSuccessors(instruction, instructionIndexByOffset, exceptionRegions, state, worklist, thrownTaint);
+                var thrownTaint = opCode == OpCodes.Throw ? state.Pop() : flow.Rethrown(instructionIndex, state);
+                flow.Enqueue(instructionIndex, state, worklist, thrownTaint);
                 continue;
             }
 
             if (TryGetLdargIndex(opCode, instruction.Operand, out var ldargIndex))
             {
                 state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null, state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2163,14 +2164,14 @@ public static partial class DataFlowAnalyzer
                 var (storedArgument, storedOrigin) = state.PopWithOrigin();
                 state.Arguments[stargIndex] = storedArgument;
                 SetOrigin(state.ArgumentOrigins, stargIndex, storedOrigin);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (TryGetLdlocIndex(opCode, instruction.Operand, out var ldlocIndex))
             {
                 state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null, state.LocalOrigins.TryGetValue(ldlocIndex, out var localOrigin) ? localOrigin : null);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2186,7 +2187,7 @@ public static partial class DataFlowAnalyzer
                     localTaint = localTaint.Append(assignmentNode.Id);
                 }
                 state.Locals[stlocIndex] = localTaint;
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2203,7 +2204,7 @@ public static partial class DataFlowAnalyzer
                 {
                     state.Push(null);
                 }
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2220,7 +2221,7 @@ public static partial class DataFlowAnalyzer
                         ? storedTaint
                         : instanceTaint;
                 state.Push(fieldTaint);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2243,7 +2244,7 @@ public static partial class DataFlowAnalyzer
                         context.RecordFieldTaint(FieldTaintKey(reader, fieldToken, member.Symbol, summaries), valueTaint);
                     }
                 }
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2251,7 +2252,7 @@ public static partial class DataFlowAnalyzer
             {
                 _ = state.Pop(); // index
                 state.Push(state.Pop()); // array/reference
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2260,7 +2261,7 @@ public static partial class DataFlowAnalyzer
                 FlushInstance(state, context, state.PopWithOrigin().Origin); // value
                 _ = state.Pop(); // index
                 _ = state.Pop(); // array
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2277,10 +2278,13 @@ public static partial class DataFlowAnalyzer
                 // SanitizesCategories marks the values sanitized for its categories instead.
                 var guardBranch = FindSanitizerGuardBranch(instructions, instructionIndex);
                 var guard = guardBranch is not null ? TryDetectSanitizerGuard(reader, instruction, instructions, instructionIndex, context, state) : null;
+                // Read before the call pops its operands.
+                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state) : null;
                 ProcessAssemblyCall(reader, instruction, opCode, methodInfo, origins, assemblyPath, context, state, summaries, instructions, instructionIndex, functionPointerTargets);
 
                 if (guard is not null && guardBranch is var (branchIndex, inverted))
                 {
+                    flow.Raise(instructionIndex, state, worklist, raised);
                     _ = state.Pop(); // the validator's result feeds the branch (directly or via a local)
                     var branchInstruction = instructions[branchIndex];
                     var branchOnTrue = branchInstruction.OpCode == OpCodes.Brtrue || branchInstruction.OpCode == OpCodes.Brtrue_S;
@@ -2289,43 +2293,32 @@ public static partial class DataFlowAnalyzer
                         branchOnTrue = !branchOnTrue;
                     }
 
-                    foreach (var successor in GetSuccessorIndexes(branchIndex, branchInstruction, instructions, instructionIndexByOffset, exceptionRegions))
+                    flow.Enqueue(branchIndex, state, worklist, refine: (successor, successorState) =>
                     {
-                        if (successor.IsExceptionHandler)
-                        {
-                            worklist.Enqueue((successor.Index, state.Clone()));
-                            continue;
-                        }
-
-                        var fallsThrough = successor.Index == branchIndex + 1;
-                        var isValidatedPath = branchOnTrue ? !fallsThrough : fallsThrough;
-                        var successorState = state.Clone();
-                        if (isValidatedPath)
+                        var fallsThrough = successor == branchIndex + 1;
+                        if (branchOnTrue ? !fallsThrough : fallsThrough)
                         {
                             guard.Apply(successorState);
                         }
-
-                        worklist.Enqueue((successor.Index, successorState));
-                    }
-
+                    });
                     continue;
                 }
 
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist, raised);
                 continue;
             }
 
             if (TryGetLdlocaIndex(opCode, instruction.Operand, out var ldlocaIndex))
             {
                 state.Push(AssemblyTaint.LocalAddress(ldlocaIndex));
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (TryGetLdargaIndex(opCode, instruction.Operand, out var ldargaIndex))
             {
                 state.Push(AssemblyTaint.ArgumentAddress(ldargaIndex));
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2336,7 +2329,7 @@ public static partial class DataFlowAnalyzer
             if (IsIndirectLoad(opCode))
             {
                 state.Push(ResolveAddressTaint(state.Pop(), state));
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2355,14 +2348,14 @@ public static partial class DataFlowAnalyzer
                         state.Arguments[indirectArgumentSlot] = storedTaint;
                     }
                 }
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (opCode == OpCodes.Dup)
             {
                 state.Push(state.Stack.Count > 0 ? state.Stack[^1] : null, state.TopOrigin);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2377,14 +2370,14 @@ public static partial class DataFlowAnalyzer
                 }
 
                 state.Push(null, instruction.Offset);
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (opCode == OpCodes.Pop)
             {
                 _ = state.Pop();
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2403,7 +2396,7 @@ public static partial class DataFlowAnalyzer
             if (IsTaintPreservingConversion(opCode))
             {
                 state.Push(state.Pop());
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -2413,14 +2406,27 @@ public static partial class DataFlowAnalyzer
                 var left = state.Pop();
                 var operands = new[] { left, right }.Where(taint => taint is { IsAddress: false }).Cast<AssemblyTaint>().ToList();
                 state.Push(CombineAssemblyTaints(operands));
-                EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state) : null;
             ApplyDefaultStackBehaviour(reader, instruction, state);
-            EnqueueSuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+            flow.Enqueue(instructionIndex, state, worklist, handed);
         }
     }
+
+    /// <summary>The taint a call may put into an exception it raises, read before the call pops its operands.</summary>
+    private static AssemblyTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblyMethodState state) =>
+        OperandsHandedToHandlers(reader, instruction) is var count and > 0
+            ? CombineAssemblyTaints(state.Stack.TakeLast(count).Select(taint => ResolveAddressTaint(taint, state)).OfType<AssemblyTaint>())
+            : null;
+
+    /// <summary>The summary interpreter's <see cref="HandedToHandlers(MetadataReader, AssemblyInstruction, AssemblyMethodState)" />.</summary>
+    private static AssemblySummaryTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblySummaryState state) =>
+        OperandsHandedToHandlers(reader, instruction) is var count and > 0
+            ? CombineSummaryTaints(state.Stack.TakeLast(count).OfType<AssemblySummaryTaint>())
+            : null;
 
     /// <summary>
     ///     One-to-one opcodes that re-package the same value on the evaluation stack: downcasts
@@ -3150,6 +3156,7 @@ public static partial class DataFlowAnalyzer
 
         var returnsDecisionOnly = methodInfo.ReturnType == "bool";
 
+        var flow = new IlControlFlow<AssemblySummaryState, AssemblySummaryTaint>(instructions, instructionIndexByOffset, exceptionRegions);
         var worklist = new Queue<(int Index, AssemblySummaryState State)>();
         var visits = new Dictionary<string, int>(StringComparer.Ordinal);
         var budgetReported = false;
@@ -3180,14 +3187,14 @@ public static partial class DataFlowAnalyzer
             if (visitCount >= 2 || visits.Count > budget) continue;
             visits[visitKey] = visitCount + 1;
 
-            // No copy: the queued state is this step's alone (see EnqueueSummarySuccessors).
+            // No copy: the queued state is this step's alone (see IlControlFlow.Enqueue).
             var instruction = instructions[instructionIndex];
             var opCode = instruction.OpCode;
 
             if (opCode == OpCodes.Throw || opCode == OpCodes.Rethrow)
             {
-                var thrownTaint = opCode == OpCodes.Throw ? state.Pop() : null;
-                EnqueueSummaryExceptionSuccessors(instruction, instructionIndexByOffset, exceptionRegions, state, worklist, thrownTaint);
+                var thrownTaint = opCode == OpCodes.Throw ? state.Pop() : flow.Rethrown(instructionIndex, state);
+                flow.Enqueue(instructionIndex, state, worklist, thrownTaint);
                 continue;
             }
 
@@ -3195,7 +3202,7 @@ public static partial class DataFlowAnalyzer
             {
                 state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null,
                     state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3204,7 +3211,7 @@ public static partial class DataFlowAnalyzer
                 var (storedArgument, storedArgumentOrigin) = state.PopWithOrigin();
                 state.Arguments[stargIndex] = storedArgument;
                 SetOrigin(state.ArgumentOrigins, stargIndex, storedArgumentOrigin);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3212,7 +3219,7 @@ public static partial class DataFlowAnalyzer
             {
                 state.Push(state.Locals.TryGetValue(ldlocIndex, out var taint) ? taint : null,
                     state.LocalOrigins.TryGetValue(ldlocIndex, out var localOrigin) ? localOrigin : null);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3221,7 +3228,7 @@ public static partial class DataFlowAnalyzer
                 var (storedLocal, storedLocalOrigin) = state.PopWithOrigin();
                 SetOrigin(state.LocalOrigins, stlocIndex, storedLocalOrigin);
                 state.Locals[stlocIndex] = storedLocal;
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3235,7 +3242,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 state.Push(null, instruction.Offset);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3243,7 +3250,7 @@ public static partial class DataFlowAnalyzer
             {
                 _ = state.Pop();
                 state.Push(state.Pop());
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3256,7 +3263,7 @@ public static partial class DataFlowAnalyzer
             {
                 _ = state.Pop(); // length
                 state.Push(new AssemblySummaryTaint([]));
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3269,7 +3276,7 @@ public static partial class DataFlowAnalyzer
                 {
                     state.Replace(array, stored);
                 }
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3283,7 +3290,7 @@ public static partial class DataFlowAnalyzer
                     ? new AssemblySummaryTaint([], [new AssemblyFieldRef(FieldTaintKey(reader, readToken, readField.Symbol, summaries), readField.Symbol, instance?.ParameterIndexes.Contains(ReceiverIndex) == true)])
                     : null;
                 state.Push(CombineSummaryTaints(new[] { instance, read }.OfType<AssemblySummaryTaint>()));
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3301,28 +3308,29 @@ public static partial class DataFlowAnalyzer
                     }
                 }
 
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
+                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state) : null;
                 ProcessAssemblySummaryCall(reader, instruction, opCode, origins, context, state, summaries, summary, ownDelegate, instructions, instructionIndex);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist, raised);
                 continue;
             }
 
             if (opCode == OpCodes.Dup)
             {
                 state.Push(state.Stack.Count > 0 ? state.Stack[^1] : null, state.TopOrigin);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
             if (opCode == OpCodes.Pop)
             {
                 _ = state.Pop();
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3357,7 +3365,7 @@ public static partial class DataFlowAnalyzer
                 // The same object: a cast keeps the delegate this method built.
                 var (converted, convertedOrigin) = state.PopWithOrigin();
                 state.Push(converted, convertedOrigin);
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
@@ -3366,12 +3374,13 @@ public static partial class DataFlowAnalyzer
                 var right = state.Pop();
                 var left = state.Pop();
                 state.Push(CombineSummaryTaints(new[] { left, right }.OfType<AssemblySummaryTaint>()));
-                EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+                flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state) : null;
             ApplyDefaultSummaryStackBehaviour(reader, instruction, state);
-            EnqueueSummarySuccessors(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions, state, worklist);
+            flow.Enqueue(instructionIndex, state, worklist, handed);
         }
 
         return summary;
@@ -3706,7 +3715,7 @@ public static partial class DataFlowAnalyzer
         /// <summary>The instructions control arrives from at the instruction at <paramref name="index" />, exception handling aside.</summary>
         private List<int> ArrivalsAt(int index) =>
             (_arrivals ??= instructions
-                .SelectMany((instruction, from) => GetSuccessorIndexes(from, instruction, instructions, instructionIndexByOffset, []).Select(successor => (successor.Index, From: from)))
+                .SelectMany((instruction, from) => NormalSuccessors(from, instructions, instructionIndexByOffset).Select(successor => (Index: successor, From: from)))
                 .ToLookup(arrival => arrival.Index, arrival => arrival.From))[index].ToList();
 
         /// <summary>
@@ -4520,38 +4529,6 @@ public static partial class DataFlowAnalyzer
         return targets;
     }
 
-    /// <summary>
-    ///     Queues the successors of a processed instruction. The dequeued state belongs to this step
-    ///     alone (every queued state is a distinct object), so each successor but the last gets a
-    ///     copy and the last one takes the state over, so straight-line code copies nothing. The
-    ///     queued states and their order are exactly the copy-per-successor ones.
-    /// </summary>
-    private static void EnqueueSuccessors(int instructionIndex, AssemblyInstruction instruction, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions, AssemblyMethodState state, Queue<(int Index, AssemblyMethodState State)> worklist)
-    {
-        AssemblySuccessor? pending = null;
-        foreach (var successor in GetSuccessorIndexes(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions))
-        {
-            if (pending is not null) EnqueueSuccessor(pending, state, state.Clone(), worklist);
-            pending = successor;
-        }
-
-        if (pending is not null) EnqueueSuccessor(pending, state, state, worklist);
-    }
-
-    /// <summary>
-    ///     Queues one successor. The handler taint is read from <paramref name="state" /> before
-    ///     <paramref name="successorState" /> (possibly the same object) is prepared.
-    /// </summary>
-    private static void EnqueueSuccessor(AssemblySuccessor successor, AssemblyMethodState state, AssemblyMethodState successorState, Queue<(int Index, AssemblyMethodState State)> worklist)
-    {
-        if (successor.IsExceptionHandler)
-        {
-            PrepareExceptionHandlerState(successorState, successor.RegionKind, CombineAssemblyTaints(state.Stack.Where(taint => taint is not null).Cast<AssemblyTaint>()));
-        }
-        worklist.Enqueue((successor.Index, successorState));
-    }
-
-
     private static bool IsConditionalBranch(OpCode opCode) =>
         opCode == OpCodes.Brtrue || opCode == OpCodes.Brtrue_S || opCode == OpCodes.Brfalse || opCode == OpCodes.Brfalse_S;
 
@@ -4747,142 +4724,6 @@ public static partial class DataFlowAnalyzer
             {
                 stack.RemoveAt(0); // bounded: the guard path is short; deep stacks are ambiguous
             }
-        }
-    }
-
-    /// <summary>Like <see cref="EnqueueSuccessors" />, the last handler takes the dequeued state over.</summary>
-    private static void EnqueueExceptionSuccessors(AssemblyInstruction instruction, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions, AssemblyMethodState state, Queue<(int Index, AssemblyMethodState State)> worklist, AssemblyTaint? thrownTaint)
-    {
-        AssemblySuccessor? pending = null;
-        foreach (var successor in GetExceptionSuccessorIndexes(instruction, instructionIndexByOffset, exceptionRegions))
-        {
-            if (pending is not null) EnqueueHandler(pending, state.Clone());
-            pending = successor;
-        }
-
-        if (pending is not null) EnqueueHandler(pending, state);
-
-        void EnqueueHandler(AssemblySuccessor successor, AssemblyMethodState successorState)
-        {
-            PrepareExceptionHandlerState(successorState, successor.RegionKind, thrownTaint);
-            worklist.Enqueue((successor.Index, successorState));
-        }
-    }
-
-    /// <summary>The summary interpreter's <see cref="EnqueueSuccessors" />: copies for all successors but the last.</summary>
-    private static void EnqueueSummarySuccessors(int instructionIndex, AssemblyInstruction instruction, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions, AssemblySummaryState state, Queue<(int Index, AssemblySummaryState State)> worklist)
-    {
-        AssemblySuccessor? pending = null;
-        foreach (var successor in GetSuccessorIndexes(instructionIndex, instruction, instructions, instructionIndexByOffset, exceptionRegions))
-        {
-            if (pending is not null) EnqueueSummarySuccessor(pending, state, state.Clone(), worklist);
-            pending = successor;
-        }
-
-        if (pending is not null) EnqueueSummarySuccessor(pending, state, state, worklist);
-    }
-
-    private static void EnqueueSummarySuccessor(AssemblySuccessor successor, AssemblySummaryState state, AssemblySummaryState successorState, Queue<(int Index, AssemblySummaryState State)> worklist)
-    {
-        if (successor.IsExceptionHandler)
-        {
-            PrepareSummaryExceptionHandlerState(successorState, successor.RegionKind, CombineSummaryTaints(state.Stack.Where(taint => taint is not null).Cast<AssemblySummaryTaint>()));
-        }
-        worklist.Enqueue((successor.Index, successorState));
-    }
-
-    private static void EnqueueSummaryExceptionSuccessors(AssemblyInstruction instruction, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions, AssemblySummaryState state, Queue<(int Index, AssemblySummaryState State)> worklist, AssemblySummaryTaint? thrownTaint)
-    {
-        AssemblySuccessor? pending = null;
-        foreach (var successor in GetExceptionSuccessorIndexes(instruction, instructionIndexByOffset, exceptionRegions))
-        {
-            if (pending is not null) EnqueueHandler(pending, state.Clone());
-            pending = successor;
-        }
-
-        if (pending is not null) EnqueueHandler(pending, state);
-
-        void EnqueueHandler(AssemblySuccessor successor, AssemblySummaryState successorState)
-        {
-            PrepareSummaryExceptionHandlerState(successorState, successor.RegionKind, thrownTaint);
-            worklist.Enqueue((successor.Index, successorState));
-        }
-    }
-
-    private static IEnumerable<AssemblySuccessor> GetSuccessorIndexes(int instructionIndex, AssemblyInstruction instruction, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions)
-    {
-        foreach (var exceptionSuccessor in GetExceptionSuccessorIndexes(instruction, instructionIndexByOffset, exceptionRegions))
-        {
-            yield return exceptionSuccessor;
-        }
-
-        if (instruction.OpCode.FlowControl == FlowControl.Return || instruction.OpCode.FlowControl == FlowControl.Throw)
-        {
-            yield break;
-        }
-
-        if (instruction.OpCode.FlowControl == FlowControl.Branch)
-        {
-            if (TryGetBranchTargetIndex(instruction, instructionIndexByOffset, out var branchIndex)) yield return new AssemblySuccessor(branchIndex, false, default);
-            yield break;
-        }
-
-        if (instruction.OpCode.FlowControl == FlowControl.Cond_Branch)
-        {
-            if (instruction.OpCode == OpCodes.Switch && instruction.Operand is int[] switchTargets)
-            {
-                foreach (var target in switchTargets)
-                {
-                    if (instructionIndexByOffset.TryGetValue(instruction.NextOffset + target, out var switchIndex)) yield return new AssemblySuccessor(switchIndex, false, default);
-                }
-            }
-            else if (TryGetBranchTargetIndex(instruction, instructionIndexByOffset, out var branchIndex))
-            {
-                yield return new AssemblySuccessor(branchIndex, false, default);
-            }
-        }
-
-        if (instructionIndex + 1 < instructions.Count)
-        {
-            yield return new AssemblySuccessor(instructionIndex + 1, false, default);
-        }
-    }
-
-    private static IEnumerable<AssemblySuccessor> GetExceptionSuccessorIndexes(AssemblyInstruction instruction, IReadOnlyDictionary<int, int> instructionIndexByOffset, IReadOnlyList<ExceptionRegion> exceptionRegions)
-    {
-        foreach (var region in exceptionRegions)
-        {
-            if (instruction.Offset < region.TryOffset || instruction.Offset >= region.TryOffset + region.TryLength)
-            {
-                continue;
-            }
-
-            if (region.Kind == ExceptionRegionKind.Filter && instructionIndexByOffset.TryGetValue(region.FilterOffset, out var filterIndex))
-            {
-                yield return new AssemblySuccessor(filterIndex, true, region.Kind);
-            }
-            else if (instructionIndexByOffset.TryGetValue(region.HandlerOffset, out var handlerIndex))
-            {
-                yield return new AssemblySuccessor(handlerIndex, true, region.Kind);
-            }
-        }
-    }
-
-    private static void PrepareExceptionHandlerState(AssemblyMethodState state, ExceptionRegionKind kind, AssemblyTaint? exceptionTaint)
-    {
-        state.Stack.Clear();
-        if (kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter)
-        {
-            state.Push(exceptionTaint);
-        }
-    }
-
-    private static void PrepareSummaryExceptionHandlerState(AssemblySummaryState state, ExceptionRegionKind kind, AssemblySummaryTaint? exceptionTaint)
-    {
-        state.Stack.Clear();
-        if (kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter)
-        {
-            state.Push(exceptionTaint);
         }
     }
 
@@ -6070,7 +5911,6 @@ public static partial class DataFlowAnalyzer
     }
 
     private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand);
-    private sealed record AssemblySuccessor(int Index, bool IsExceptionHandler, ExceptionRegionKind RegionKind);
     private sealed record AssemblySignatureInfo(int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string> ParameterTypes);
     internal sealed record AssemblyMemberInfo(string Symbol, string Name, string ContainingType, int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string>? ParameterTypes = null, string? ReferencedAssembly = null, string? DeclaringAssembly = null)
     {
@@ -6446,8 +6286,10 @@ public static partial class DataFlowAnalyzer
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((System.Collections.IEnumerable)summaries).GetEnumerator();
     }
 
-    private sealed class AssemblyMethodState(List<AssemblyTaint?> stack, Dictionary<int, AssemblyTaint?> locals, Dictionary<int, AssemblyTaint?> arguments)
+    private sealed class AssemblyMethodState(List<AssemblyTaint?> stack, Dictionary<int, AssemblyTaint?> locals, Dictionary<int, AssemblyTaint?> arguments) : IFlowState<AssemblyMethodState, AssemblyTaint>
     {
+        public IlRegionState<AssemblyTaint> Regions { get; private init; } = new();
+
         public List<AssemblyTaint?> Stack { get; } = stack;
         public Dictionary<int, AssemblyTaint?> Locals { get; } = locals;
         public Dictionary<int, AssemblyTaint?> Arguments { get; } = arguments;
@@ -6478,6 +6320,12 @@ public static partial class DataFlowAnalyzer
 
         public AssemblyTaint? Pop() => PopWithOrigin().Taint;
 
+        public void ClearStack()
+        {
+            Stack.Clear();
+            Origins.Clear();
+        }
+
         public (AssemblyTaint? Taint, int? Origin) PopWithOrigin()
         {
             if (Stack.Count == 0) return (null, null);
@@ -6499,6 +6347,7 @@ public static partial class DataFlowAnalyzer
         {
             var clone = new AssemblyMethodState([.. Stack], new Dictionary<int, AssemblyTaint?>(Locals), new Dictionary<int, AssemblyTaint?>(Arguments))
             {
+                Regions = Regions.Clone(),
                 Origins = [.. Origins],
                 LocalOrigins = new Dictionary<int, int>(LocalOrigins),
                 ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
@@ -6508,11 +6357,13 @@ public static partial class DataFlowAnalyzer
             foreach (var (key, value) in Fields) clone.Fields[key] = value;
             return clone;
         }
-        public string Signature() => string.Join('|', Stack.Select(TaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{TaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{TaintSignature(kvp.Value)}"));
+        public string Signature() => string.Join('|', Stack.Select(TaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{TaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{TaintSignature(kvp.Value)}")) + Regions.Signature(TaintSignature);
     }
 
-    private sealed class AssemblySummaryState(List<AssemblySummaryTaint?> stack, Dictionary<int, AssemblySummaryTaint?> locals, Dictionary<int, AssemblySummaryTaint?> arguments)
+    private sealed class AssemblySummaryState(List<AssemblySummaryTaint?> stack, Dictionary<int, AssemblySummaryTaint?> locals, Dictionary<int, AssemblySummaryTaint?> arguments) : IFlowState<AssemblySummaryState, AssemblySummaryTaint>
     {
+        public IlRegionState<AssemblySummaryTaint> Regions { get; private init; } = new();
+
         public List<AssemblySummaryTaint?> Stack { get; } = stack;
         public Dictionary<int, AssemblySummaryTaint?> Locals { get; } = locals;
         public Dictionary<int, AssemblySummaryTaint?> Arguments { get; } = arguments;
@@ -6539,6 +6390,12 @@ public static partial class DataFlowAnalyzer
 
         public AssemblySummaryTaint? Pop() => PopWithOrigin().Taint;
 
+        public void ClearStack()
+        {
+            Stack.Clear();
+            Origins.Clear();
+        }
+
         public int? TopOrigin => Origins.Count > 0 ? Origins[^1] : null;
 
         public (AssemblySummaryTaint? Taint, int? Origin) PopWithOrigin()
@@ -6558,6 +6415,7 @@ public static partial class DataFlowAnalyzer
 
         public AssemblySummaryState Clone() => new([.. Stack], new Dictionary<int, AssemblySummaryTaint?>(Locals), new Dictionary<int, AssemblySummaryTaint?>(Arguments))
         {
+            Regions = Regions.Clone(),
             Origins = [.. Origins],
             LocalOrigins = new Dictionary<int, int>(LocalOrigins),
             ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
@@ -6575,7 +6433,7 @@ public static partial class DataFlowAnalyzer
             foreach (var slot in Arguments.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Arguments[slot] = replacement;
         }
 
-        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) +
+        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + string.Join(',', Locals.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + ";A=" + string.Join(',', Arguments.OrderBy(kvp => kvp.Key).Select(kvp => $"{kvp.Key}:{SummaryTaintSignature(kvp.Value)}")) + Regions.Signature(SummaryTaintSignature) +
             // Two paths whose delegate-construction sites differ, or that hold such a delegate
             // in different places, must not share a state: the Invoke rewrite reads both, so a
             // collapsed pair would answer by visit order. Other origins decide nothing in a
