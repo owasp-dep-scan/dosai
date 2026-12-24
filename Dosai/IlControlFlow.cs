@@ -392,8 +392,9 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>
     ///     How many values on top of the stack the instruction may put into an exception it raises:
-    ///     a call's arguments and receiver, and nothing for any other instruction or for the
-    ///     <c>System.String</c> members that raise no exception carrying their operands.
+    ///     a call's arguments and receiver, and nothing for any other instruction, for a getter
+    ///     without parameters that throws nothing stored, for an implicit conversion, or for the <c>System.String</c>
+    ///     members that raise no exception carrying their operands.
     /// </summary>
     private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction)
     {
@@ -404,7 +405,10 @@ public static partial class DataFlowAnalyzer
 
         if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt && instruction.OpCode != OpCodes.Newobj ||
             instruction.Operand is not int token || ResolveMember(reader, token) is not { } member ||
-            member is { ContainingType: "System.String", Name: "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "get_Length" or "Concat" })
+            member is { ContainingType: "System.String", Name: "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "get_Chars" or "Concat" } ||
+            // The conversion of a string or an array to a span.
+            member is { ContainingType: "System.MemoryExtensions", Name: "AsSpan", ParameterCount: 1 } ||
+            member.Name == "op_Implicit" || member.ParameterCount == 0 && member.Name.StartsWith("get_", StringComparison.Ordinal) && !RethrowsStoredException(member.ContainingType, member.Name))
         {
             return 0;
         }

@@ -7,17 +7,27 @@ namespace Depscan;
 
 // Exception flow of the source pass. A try hands its catch clauses the taint of what can raise an
 // exception inside it, by two rules that stand apart: a `throw` hands over the thrown value, and a
-// call or object creation hands over its arguments and receiver. What a nested try collects reaches
+// call or object creation hands over its arguments and receiver. An indexer, a property setter, a
+// user-defined operator, a `foreach` and an `await` are calls too. What a nested try collects reaches
 // the enclosing tries as well, since exception types are not compared, and that covers `throw;`.
 public static partial class DataFlowAnalyzer
 {
     /// <summary>
-    ///     The <see cref="string" /> members that cannot raise an exception carrying their operands.
-    ///     The IL pass applies the same list.
+    ///     The <see cref="string" /> members, and the span over a whole string or array, that cannot
+    ///     raise an exception carrying their operands. The IL pass applies the same list.
     /// </summary>
     private static bool CannotRaiseItsOperands(ISymbol member) =>
         member.ContainingType?.SpecialType == SpecialType.System_String &&
-        member.Name is "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "Length" or "Concat";
+        member.Name is "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "Length" or "Concat" ||
+        member is IMethodSymbol { Name: "AsSpan", ContainingType: { Name: "MemoryExtensions", ContainingNamespace.Name: "System" } } span && (span.ReducedFrom ?? span).Parameters.Length == 1;
+
+    /// <summary>
+    ///     The getters that throw what the work behind them threw: <c>Task.Result</c> and
+    ///     <c>Lazy.Value</c>. Both passes ask, the IL pass with a type name that has an arity.
+    /// </summary>
+    private static bool RethrowsStoredException(string containingType, string getter) =>
+        getter == "get_Result" && containingType.StartsWith("System.Threading.Tasks.", StringComparison.Ordinal) ||
+        getter == "get_Value" && (containingType == "System.Lazy" || containingType.StartsWith("System.Lazy`", StringComparison.Ordinal) || containingType.StartsWith("System.Lazy<", StringComparison.Ordinal));
 
     /// <summary>Whether a call that did not bind is written as a call or an object creation and may raise its operands.</summary>
     private static bool IsUnboundCallThatMayRaise(SemanticModel model, IOperation operation)
@@ -49,6 +59,53 @@ public static partial class DataFlowAnalyzer
     ///     the square of the chain's length.
     /// </summary>
     private static bool IsReadAsReceiver(IOperation receiver) => receiver is not IInvocationOperation { Instance: IInvocationOperation };
+
+    /// <summary>
+    ///     What an operation that calls a method without being written as a call hands to the
+    ///     handlers. A getter without parameters and an implicit conversion hand over nothing,
+    ///     as in the IL pass (<see cref="OperandsHandedToHandlers" />). The left end of a chain
+    ///     of indexers or operators is left to its inner links, as <see cref="IsReadAsReceiver" />
+    ///     leaves that of a chain of calls.
+    /// </summary>
+    private static IEnumerable<IOperation> OperandsOfUnwrittenCall(IOperation operation)
+    {
+        switch (operation)
+        {
+            case IPropertyReferenceOperation property when property.Property.ContainingType?.SpecialType != SpecialType.System_String:
+                var written = ImplicitCalls.Access(property).Writes && property.Property.SetMethod is not null;
+                if (property.Arguments.IsEmpty && !written &&
+                    !(property.Property.GetMethod is { } getter && RethrowsStoredException(getter.ContainingType.OriginalDefinition.ToDisplayString(), getter.Name)))
+                {
+                    return [];
+                }
+
+                var operands = property.Arguments.Select(argument => argument.Value);
+                if (property.Instance is { } instance && instance is not IPropertyReferenceOperation { Instance: IPropertyReferenceOperation { Arguments.IsEmpty: false } })
+                {
+                    operands = operands.Append(instance);
+                }
+
+                return written && property.Parent is IAssignmentOperation assignment ? operands.Append(assignment.Value) : operands;
+            case IBinaryOperation { OperatorMethod: { } method } binary when !CannotRaiseItsOperands(method):
+                return binary.LeftOperand is IBinaryOperation { OperatorMethod: not null, LeftOperand: IBinaryOperation { OperatorMethod: not null } }
+                    ? [binary.RightOperand]
+                    : [binary.LeftOperand, binary.RightOperand];
+            case IUnaryOperation { OperatorMethod: not null } unary:
+                return [unary.Operand];
+            case IConversionOperation { OperatorMethod: { Name: not "op_Implicit" } } conversion:
+                return [conversion.Operand];
+            case IIncrementOrDecrementOperation { OperatorMethod: not null } step:
+                return [step.Target];
+            case ICompoundAssignmentOperation { OperatorMethod: { } method } compound when !CannotRaiseItsOperands(method):
+                return [compound.Target, compound.Value];
+            case IForEachLoopOperation loop when loop.Collection is not { Type: IArrayTypeSymbol } and not IConversionOperation { IsImplicit: true, Operand.Type: IArrayTypeSymbol or { SpecialType: SpecialType.System_String } }:
+                return [loop.Collection];
+            case IAwaitOperation awaited:
+                return [awaited.Operation];
+            default:
+                return [];
+        }
+    }
 
     private sealed partial class DataFlowOperationWalker
     {
@@ -203,6 +260,19 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        private void HandOverUnwrittenCallTaint(IOperation operation)
+        {
+            if (_thrown is null)
+            {
+                return;
+            }
+
+            foreach (var operand in OperandsOfUnwrittenCall(operation))
+            {
+                _thrown.Add(GetTaint(operand));
+            }
+        }
+
         private void HandOverUnboundCallTaint(IOperation operation)
         {
             if (_thrown is null || !IsUnboundCallThatMayRaise(model, operation))
@@ -222,6 +292,19 @@ public static partial class DataFlowAnalyzer
         // What the innermost try around the walk has collected; null outside every try and
         // inside a function body.
         private Derivation? _thrown;
+
+        public override void Visit(IOperation? operation)
+        {
+            if (_thrown is not null && operation is not null)
+            {
+                foreach (var operand in OperandsOfUnwrittenCall(operation))
+                {
+                    _thrown.UnionWith(Derive(operand));
+                }
+            }
+
+            base.Visit(operation);
+        }
 
         public override void VisitTry(ITryOperation operation)
         {

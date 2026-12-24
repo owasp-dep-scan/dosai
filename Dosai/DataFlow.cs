@@ -3702,6 +3702,7 @@ public static partial class DataFlowAnalyzer
             if (operation is not null)
             {
                 graph.ReachSeeds?.Add(operation);
+                HandOverUnwrittenCallTaint(operation);
             }
 
             base.Visit(operation);
