@@ -1,0 +1,16 @@
+Dosai.Tests/CryptoFallbackBindingTests.cs
+  h_6a4cc5cdf68def 1-313
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 9,14-15,844,858,860,862,864-869,871-882,884,886-889,891-898,901-909,914-915,917-923,925-953,958-961,963-966,968-988,991,993-994,996-1015,1018-1119,1843-1847,1849
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6275a22558f4fbf5217a75a893e709ab9587c797",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
