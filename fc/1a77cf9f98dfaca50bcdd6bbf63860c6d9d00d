@@ -1,0 +1,21 @@
+.github/workflows/test.yml
+  s_4159c46a6ab2e7::t_e35686952df15e 51-77,403
+AGENTS.md
+  s_4159c46a6ab2e7::t_3bc3f3a19be973 622-623
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fc1a77cf9f98dfaca50bcdd6bbf63860c6d9d00d",
+  "prompts": {},
+  "sessions": {
+    "s_4159c46a6ab2e7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0558424f-01a5-467a-bbd8-bdb428f371ee",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
