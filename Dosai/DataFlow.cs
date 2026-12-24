@@ -1267,6 +1267,25 @@ public static partial class DataFlowAnalyzer
         return value?.Type;
     }
 
+    /// <summary>
+    ///     An operation the compiler evaluates: <c>nameof</c>, <c>typeof</c> and <c>sizeof</c>
+    ///     read none of their operand, so they are no source and carry no taint.
+    /// </summary>
+    private static bool IsCompileTimeOnly(IOperation operation) => operation is INameOfOperation or ITypeOfOperation or ISizeOfOperation;
+
+    /// <summary>
+    ///     The text a source <c>Code</c> pattern judges: the names inside <c>nameof</c> are not
+    ///     read, so <c>$"{nameof(Request.QueryString)}"</c> matches no read of the query string.
+    /// </summary>
+    private static string WithoutNameOf(string code) =>
+        code.Contains("nameof", StringComparison.OrdinalIgnoreCase) ? DataFlowLineRegexes.NameOfExpression().Replace(code, "nameof()") : code;
+
+    /// <summary>
+    ///     Whether <paramref name="pattern" /> judges a symbol by its name. A symbol without one,
+    ///     such as the return local of a Visual Basic lambda, matches no such pattern.
+    /// </summary>
+    private static bool MatchesByName(DataFlowPattern pattern) => pattern.Kind is DataFlowPatternKind.Name or DataFlowPatternKind.Method or DataFlowPatternKind.Symbol;
+
     /// <summary>The destination argument's static type of a stream/upload copy call, if the call passes one.</summary>
     private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments) =>
         UnwrappedArgumentType(arguments.FirstOrDefault(argument => IsCopyDestination(argument.Parameter?.Name)).Value);
@@ -2614,7 +2633,7 @@ public static partial class DataFlowAnalyzer
     ///     index of callee summary key → enclosing caller methods and each visited method's root
     ///     operation, so subsequent rounds only re-walk callers of summaries that changed.
     /// </summary>
-    private sealed class DataFlowSummaryCollector(SemanticModel model, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
+    private sealed partial class DataFlowSummaryCollector(SemanticModel model, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
     {
         // A local function is a root of its own (SelectDataFlowRoots); the walk of the
         // declaration that encloses it, or of top-level statements, must not enter it a second
@@ -2990,6 +3009,11 @@ public static partial class DataFlowAnalyzer
             while (pending.Count > 0)
             {
                 var current = Strip(pending.Pop());
+                if (IsCompileTimeOnly(current))
+                {
+                    continue;
+                }
+
                 switch (current)
                 {
                     case IParameterReferenceOperation parameterReference:
@@ -3156,6 +3180,7 @@ public static partial class DataFlowAnalyzer
         public override void VisitInvocation(IInvocationOperation operation)
         {
             RecordSinkSummary(operation, operation.TargetMethod, operation.Arguments, operation.Instance);
+            HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
             PropagateCalleeSummary(operation, operation.TargetMethod, operation.Arguments);
             IndexCaller(operation.TargetMethod);
             base.VisitInvocation(operation);
@@ -3196,6 +3221,7 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordSinkSummary(operation, operation.Constructor, operation.Arguments, null);
+            HandOverCallDerivation(operation.Constructor, operation.Arguments, null);
             IndexCaller(operation.Constructor);
             base.VisitObjectCreation(operation);
         }
@@ -3242,8 +3268,18 @@ public static partial class DataFlowAnalyzer
             base.VisitSimpleAssignment(operation);
         }
 
+        public override void VisitNameOf(INameOfOperation operation)
+        {
+            // The operand names a symbol; nothing reads it.
+        }
+
         private IEnumerable<DataFlowPattern> MatchSourceExpression(IOperation value)
         {
+            if (IsCompileTimeOnly(Strip(value)))
+            {
+                yield break;
+            }
+
             if (ForwardedHeaders.MatchSource(value) is { } forwardedHeaderPattern)
             {
                 yield return forwardedHeaderPattern;
@@ -3520,7 +3556,7 @@ public static partial class DataFlowAnalyzer
         private static IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
-            var name = symbol.Name;
+            var name = symbol.Name ?? string.Empty;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
             // The same bound rule the walker's matcher applies: a summary is only derived for an
@@ -3532,7 +3568,7 @@ public static partial class DataFlowAnalyzer
 
             foreach (var pattern in candidatePatterns)
             {
-                if (pattern.UnboundOnly && !bindsNothing)
+                if ((pattern.UnboundOnly && !bindsNothing) || (name.Length == 0 && MatchesByName(pattern)))
                 {
                     continue;
                 }
@@ -3594,7 +3630,7 @@ public static partial class DataFlowAnalyzer
             if (symbol is IMethodSymbol methodSymbol)
             {
                 var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name;
+                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
                 var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
                 return $"{containingType}.{methodName}({parameters})";
             }
@@ -3603,7 +3639,7 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private sealed class DataFlowOperationWalker(SemanticModel model, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
+    private sealed partial class DataFlowOperationWalker(SemanticModel model, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
     {
         // A local function is a root of its own (SelectDataFlowRoots); the walk of the
         // declaration that encloses it, or of top-level statements, must not enter it a second
@@ -3675,6 +3711,11 @@ public static partial class DataFlowAnalyzer
             ? "an unattributed member"
             : $"{method.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "<unknown>"}.{method.Name}";
 
+        public override void VisitNameOf(INameOfOperation operation)
+        {
+            // The operand names a symbol; nothing reads it.
+        }
+
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation)
         {
             var previousMethod = _currentMethod;
@@ -3703,6 +3744,9 @@ public static partial class DataFlowAnalyzer
         {
             var lambda = operation.Symbol;
             var previousFunction = graph.CurrentFunction;
+            // The body runs when the function is invoked, so nothing it throws is thrown here.
+            var enclosingThrown = _thrown;
+            _thrown = null;
             if (lambda is not null)
             {
                 graph.CurrentFunction = lambda;
@@ -3738,6 +3782,7 @@ public static partial class DataFlowAnalyzer
             finally
             {
                 graph.CurrentFunction = previousFunction;
+                _thrown = enclosingThrown;
             }
         }
 
@@ -4127,7 +4172,8 @@ public static partial class DataFlowAnalyzer
             PropagateCollectionMutation(operation);
             PropagateCopyIntoMemory(operation);
             PropagateOutArgumentTaint(operation);
-            ProcessSink(operation, operation.TargetMethod, operation.Arguments);
+            var argumentTaints = ProcessSink(operation, operation.TargetMethod, operation.Arguments);
+            HandOverCallTaint(operation.TargetMethod, operation.Arguments, argumentTaints, operation.Instance);
             ProcessReceiverMemberSink(operation);
             ProcessCodeSink(operation, operation.Arguments);
             if (operation.Instance is not null)
@@ -4272,7 +4318,8 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordMethodEdge(operation.Constructor);
-            ProcessSink(operation, operation.Constructor, operation.Arguments);
+            var argumentTaints = ProcessSink(operation, operation.Constructor, operation.Arguments);
+            HandOverCallTaint(operation.Constructor, operation.Arguments, argumentTaints, null);
             ProcessCodeSink(operation, operation.Arguments);
             base.VisitObjectCreation(operation);
         }
@@ -4385,18 +4432,21 @@ public static partial class DataFlowAnalyzer
                 ProcessInvalidCodeSink(operation);
             }
 
+            HandOverUnboundCallTaint(operation);
             base.VisitInvalid(operation);
         }
 
         public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
         {
             ProcessCandidateSink(operation, lateBound: true);
+            HandOverUnboundCallTaint(operation);
             base.VisitDynamicInvocation(operation);
         }
 
         public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
         {
             ProcessCandidateSink(operation, lateBound: true);
+            HandOverUnboundCallTaint(operation);
             base.VisitDynamicObjectCreation(operation);
         }
 
@@ -5388,11 +5438,11 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        private void ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IEnumerable<IArgumentOperation> arguments)
+        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IEnumerable<IArgumentOperation> arguments)
         {
             if (targetMethod is null)
             {
-                return;
+                return [];
             }
 
             var argumentList = arguments.ToList();
@@ -5404,7 +5454,7 @@ public static partial class DataFlowAnalyzer
                 CopyDestinationType(argumentList.Select(argument => (argument.Value, argument.Parameter))));
             if (matchedSinkPatterns.Count == 0)
             {
-                return;
+                return argumentTaints;
             }
 
             var operationText = SyntaxText(operation.Syntax);
@@ -5418,7 +5468,7 @@ public static partial class DataFlowAnalyzer
                     graph.RecordSanitizedFlow("SanitizerMatch", taint, [hardening!], operation.Syntax, sourceFilePath);
                 }
 
-                return;
+                return argumentTaints;
             }
 
             var sinkCategory = matchedSinkPatterns.FirstOrDefault()?.Category;
@@ -5456,6 +5506,8 @@ public static partial class DataFlowAnalyzer
                 graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(argument.Syntax), index);
             }
+
+            return argumentTaints;
         }
 
         private void ProcessInterproceduralSink(IOperation operation, IMethodSymbol targetMethod, IReadOnlyList<IArgumentOperation> argumentList, IReadOnlyList<TaintTrace?> argumentTaints)
@@ -5958,6 +6010,11 @@ public static partial class DataFlowAnalyzer
         private TaintTrace? GetTaintCore(IOperation operation)
         {
             operation = Strip(operation);
+            if (IsCompileTimeOnly(operation))
+            {
+                return null;
+            }
+
             if (_awaitTaintBySyntax.TryGetValue(operation.Syntax, out var awaitTaint))
             {
                 return awaitTaint;
@@ -6133,7 +6190,7 @@ public static partial class DataFlowAnalyzer
             List<DataFlowPattern>? nameFallbacks = null;
             if (_patternIndex.SourceCode.Count > 0)
             {
-                var operationText = SyntaxText(operation.Syntax);
+                var operationText = WithoutNameOf(SyntaxText(operation.Syntax));
                 foreach (var pattern in _patternIndex.SourceCode.Where(p => (!p.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation)) && PatternMatches(operationText, p)))
                 {
                     if (pattern.ReceiverNameOnly)
@@ -6206,7 +6263,7 @@ public static partial class DataFlowAnalyzer
                 DataFlowPatternKind.Symbol => symbolName,
                 DataFlowPatternKind.Type => containingType,
                 DataFlowPatternKind.Namespace => namespaceName,
-                DataFlowPatternKind.Name => methodSymbol.Name,
+                DataFlowPatternKind.Name => methodSymbol.Name ?? string.Empty,
                 _ => symbolName
             }, pattern));
             return matchedPassthrough || methodSymbol.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) == true || !methodSymbol.Locations.Any(location => location.IsInMetadata);
@@ -6223,7 +6280,7 @@ public static partial class DataFlowAnalyzer
         private static bool ShouldPropagateReceiverThrough(IMethodSymbol methodSymbol)
         {
             var type = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-            var name = methodSymbol.Name;
+            var name = methodSymbol.Name ?? string.Empty;
             return type.StartsWith("System.Collections", StringComparison.Ordinal) ||
                    type.StartsWith("System.Linq", StringComparison.Ordinal) ||
                    // A reader over a tainted stream (`new StreamReader(Request.Body).ReadToEndAsync()`,
@@ -6254,7 +6311,7 @@ public static partial class DataFlowAnalyzer
         private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
-            var name = symbol.Name;
+            var name = symbol.Name ?? string.Empty;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
             // Only the unbound-only fallbacks may match a call that binds nothing, where the
@@ -6265,7 +6322,7 @@ public static partial class DataFlowAnalyzer
 
             foreach (var pattern in candidatePatterns)
             {
-                if (pattern.UnboundOnly && !bindsNothing)
+                if ((pattern.UnboundOnly && !bindsNothing) || (name.Length == 0 && MatchesByName(pattern)))
                 {
                     continue;
                 }
@@ -6484,7 +6541,7 @@ public static partial class DataFlowAnalyzer
             if (symbol is IMethodSymbol methodSymbol)
             {
                 var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name;
+                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
                 var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
                 return $"{containingType}.{methodName}({parameters})";
             }
@@ -7604,6 +7661,9 @@ public sealed class FrameworkTaintSeedIndex
 /// must not buy quadratic matching.</summary>
 internal static partial class DataFlowLineRegexes
 {
+    [GeneratedRegex(@"\bnameof\s*\([^()]*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    public static partial Regex NameOfExpression();
+
     [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     internal static partial Regex FSharpModuleLineRegex();
 
