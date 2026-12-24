@@ -1,0 +1,31 @@
+AGENTS.md
+  s_4159c46a6ab2e7::t_1dad886cbc8943 303-309
+docs/compiler-engineering.md
+  s_4159c46a6ab2e7::t_5c5ec48306f09f 529-530
+docs/migration-5.2.0.md
+  s_9788a004718a02::t_eede6f7230b448 176-214,249-251,274-276,293-297,328-329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a82bd9a4d93a79c6ba97736bebbba4400f323ae0",
+  "prompts": {},
+  "sessions": {
+    "s_4159c46a6ab2e7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0558424f-01a5-467a-bbd8-bdb428f371ee",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_9788a004718a02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a783e512-a94e-4f41-96ab-da973cd5eb79",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
