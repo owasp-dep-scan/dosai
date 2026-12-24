@@ -554,140 +554,188 @@ internal static class UnboundCalls
     ///     (<c>ToList</c> in <c>xs.Where(x =&gt; poisoned).Select(x =&gt; x).ToList()</c>, where
     ///     <c>Select</c> named no candidates because its own receiver failed): the receiver's
     ///     type is an error only because of that inner call. The receiver is walked through the
-    ///     wrappers it may wear (a logical not, a null-forgiving <c>!</c>, <c>await</c>, element
-    ///     access, member access, conditional access, casts, parentheses) down to the nearest invocation or creation.
+    ///     wrappers it may wear (<see cref="ReceiverCalls" />) down to the nearest invocation or
+    ///     creation, or to one in each arm of a <c>?:</c>, where either failing is enough.
     /// </summary>
-    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax, UnboundCallMemo memo) =>
-        ReceiverCall(syntax) is { } receiverCall && IsFailedCall(model, receiverCall, memo);
+    private static bool IsOnFailedInnerCall(SemanticModel model, SyntaxNode syntax, UnboundCallMemo memo)
+    {
+        foreach (var receiverCall in ReceiverCalls(syntax))
+        {
+            if (IsFailedCall(model, receiverCall, memo))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     ///     Whether <paramref name="call" /> carries the failure: it did not bind and either Roslyn
     ///     named its candidates, or it sits on a failed inner call of its own. The chain is walked
     ///     iteratively, call by call, to the first call that has a symbol or candidates, and the
     ///     answer is memoized for every call the walk passed, so the calls of one chain cost one
-    ///     walk together instead of one walk each. A walk longer than
+    ///     walk together instead of one walk each. Each step goes to a call written to the left
+    ///     of or inside the one before it, so no call is visited twice. A walk longer than
     ///     <see cref="MaxReceiverWalk" /> calls answers true: a call that deep in a chain gives no
     ///     row rather than a guess.
     /// </summary>
     private static bool IsFailedCall(SemanticModel model, ExpressionSyntax call, UnboundCallMemo memo)
     {
-        var passed = new List<ExpressionSyntax>();
+        // The calls whose answer waits on a receiver, the innermost on top.
+        var path = new Stack<(ExpressionSyntax Call, IReadOnlyList<ExpressionSyntax> Receivers, int Next)>();
+        var passed = 0;
         ExpressionSyntax? current = call;
-        bool failed;
+        var failed = false;
         while (true)
         {
-            if (current is null)
+            if (current is not null && !memo.FailedCalls.TryGetValue(current, out failed))
             {
-                failed = false;
-                break;
+                if (passed >= MaxReceiverWalk)
+                {
+                    failed = true;
+                }
+                else
+                {
+                    passed++;
+                    memo.WalkSteps++;
+                    var info = model.GetSymbolInfo(current);
+                    failed = info.Symbol is null && info.CandidateSymbols.Length > 0;
+                    if (info.Symbol is null && !failed)
+                    {
+                        path.Push((current, ReceiverCalls(current), 0));
+                    }
+                    else
+                    {
+                        memo.FailedCalls[current] = failed;
+                    }
+                }
             }
 
-            if (memo.FailedCalls.TryGetValue(current, out var known))
+            if (!path.TryPop(out var waiting))
             {
-                failed = known;
-                break;
+                return failed;
             }
 
-            if (passed.Count >= MaxReceiverWalk)
+            if (!failed && waiting.Next < waiting.Receivers.Count)
             {
-                failed = true;
-                break;
+                current = waiting.Receivers[waiting.Next];
+                path.Push((waiting.Call, waiting.Receivers, waiting.Next + 1));
             }
-
-            memo.WalkSteps++;
-            passed.Add(current);
-            var info = model.GetSymbolInfo(current);
-            if (info.Symbol is not null)
+            else
             {
-                failed = false;
-                break;
+                memo.FailedCalls[waiting.Call] = failed;
+                current = null;
             }
-
-            if (info.CandidateSymbols.Length > 0)
-            {
-                failed = true;
-                break;
-            }
-
-            current = ReceiverCall(current);
         }
-
-        foreach (var walked in passed)
-        {
-            memo.FailedCalls[walked] = failed;
-        }
-
-        return failed;
     }
 
     /// <summary>The most calls one receiver walk passes before it stops.</summary>
     private const int MaxReceiverWalk = 1024;
 
-    /// <summary>The call an invocation is made on, stripped to its nearest invocation or creation; null for any other call shape.</summary>
-    private static ExpressionSyntax? ReceiverCall(SyntaxNode syntax)
+    /// <summary>The most wrappers one receiver is stripped of, over all the arms it has.</summary>
+    private const int MaxReceiverWrappers = 64;
+
+    /// <summary>The calls an invocation is made on; none for any other call shape.</summary>
+    private static IReadOnlyList<ExpressionSyntax> ReceiverCalls(SyntaxNode syntax)
     {
         if (syntax is not InvocationExpressionSyntax invocation)
         {
-            return null;
+            return [];
         }
 
         var receiver = invocation.Expression switch
         {
             MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
-            MemberBindingExpressionSyntax => invocation.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression,
+            MemberBindingExpressionSyntax binding => ConditionalReceiver(binding),
             _ => null
         };
-        return receiver is null ? null : StripToCall(receiver);
+        return receiver is null ? [] : StripToCalls(receiver);
     }
 
     /// <summary>
-    ///     The nearest invocation or creation under the wrappers an expression may wear; the
-    ///     walk is bounded, so a hostile chain costs its bound and not the walker.
+    ///     What a <c>?.</c> member or <c>?[</c> element binding reads from: the expression of the
+    ///     conditional access whose <c>WhenNotNull</c> holds it. The nearest conditional access
+    ///     above the binding can be a later one of the chain, whose expression holds the binding.
     /// </summary>
-    private static ExpressionSyntax? StripToCall(ExpressionSyntax expression)
+    private static ExpressionSyntax? ConditionalReceiver(ExpressionSyntax binding)
     {
-        var current = expression;
-        for (var steps = 0; steps < 64; steps++)
+        for (SyntaxNode node = binding; node.Parent is { } parent; node = parent)
         {
-            switch (current)
+            if (parent is ConditionalAccessExpressionSyntax conditional && conditional.WhenNotNull == node)
             {
-                case InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax:
-                    return current;
-                case ParenthesizedExpressionSyntax parenthesized:
-                    current = parenthesized.Expression;
-                    break;
-                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } logicalNot:
-                    current = logicalNot.Operand;
-                    break;
-                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven:
-                    current = forgiven.Operand;
-                    break;
-                case AwaitExpressionSyntax awaited:
-                    current = awaited.Expression;
-                    break;
-                case ElementAccessExpressionSyntax elementAccess:
-                    current = elementAccess.Expression;
-                    break;
-                case MemberAccessExpressionSyntax memberAccess:
-                    current = memberAccess.Expression;
-                    break;
-                case CastExpressionSyntax cast:
-                    current = cast.Expression;
-                    break;
-                case MemberBindingExpressionSyntax:
-                    current = current.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression;
-                    if (current is null)
-                    {
-                        return null;
-                    }
-
-                    break;
-                default:
-                    return null;
+                return conditional.Expression;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    ///     The nearest invocation or creation under the wrappers an expression may wear: a logical
+    ///     not, a null-forgiving <c>!</c>, <c>await</c>, element and member access, conditional
+    ///     access and its bindings, casts, <c>as</c>, parentheses, the left side of <c>??</c>, and
+    ///     both arms of <c>?:</c>. The walk is bounded, so a hostile chain costs its bound and not
+    ///     the walker.
+    /// </summary>
+    private static IReadOnlyList<ExpressionSyntax> StripToCalls(ExpressionSyntax expression)
+    {
+        List<ExpressionSyntax>? calls = null;
+        Stack<ExpressionSyntax>? otherArms = null;
+        var current = expression;
+        for (var steps = 0; steps < MaxReceiverWrappers; steps++)
+        {
+            ExpressionSyntax? next = null;
+            switch (current)
+            {
+                case InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax:
+                    (calls ??= []).Add(current);
+                    break;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    next = parenthesized.Expression;
+                    break;
+                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } logicalNot:
+                    next = logicalNot.Operand;
+                    break;
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven:
+                    next = forgiven.Operand;
+                    break;
+                case AwaitExpressionSyntax awaited:
+                    next = awaited.Expression;
+                    break;
+                case ElementAccessExpressionSyntax elementAccess:
+                    next = elementAccess.Expression;
+                    break;
+                case MemberAccessExpressionSyntax memberAccess:
+                    next = memberAccess.Expression;
+                    break;
+                case CastExpressionSyntax cast:
+                    next = cast.Expression;
+                    break;
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AsExpression or (int)SyntaxKind.CoalesceExpression } binary:
+                    next = binary.Left;
+                    break;
+                case ConditionalExpressionSyntax choice:
+                    (otherArms ??= new Stack<ExpressionSyntax>()).Push(choice.WhenFalse);
+                    next = choice.WhenTrue;
+                    break;
+                case ConditionalAccessExpressionSyntax conditional:
+                    next = conditional.WhenNotNull;
+                    break;
+                case MemberBindingExpressionSyntax or ElementBindingExpressionSyntax:
+                    next = ConditionalReceiver(current);
+                    break;
+            }
+
+            if (next is null && otherArms?.TryPop(out next) != true)
+            {
+                break;
+            }
+
+            current = next!;
+        }
+
+        return calls ?? (IReadOnlyList<ExpressionSyntax>)[];
     }
 
     /// <summary>The member name the call spells: the invoked name, or the created type's name. A dynamic invocation through an element access (<c>handlers[0](value)</c>) names the accessed expression, which no member name spells.</summary>
