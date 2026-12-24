@@ -18,6 +18,22 @@ internal sealed class IlCall
 
     public required int ParameterCount { get; init; }
 
+    /// <summary>The first and last source position of the method body that makes the call.</summary>
+    public required (int Line, int Column) BodyStart { get; init; }
+
+    public required (int Line, int Column) BodyEnd { get; init; }
+
+    /// <summary>The type and name of the method that makes the call.</summary>
+    public required (string Type, string Name) Caller { get; init; }
+
+    /// <summary>Whether the site is inside the body that makes the call.</summary>
+    public bool BodyHolds(CallSite site)
+    {
+        return site.Path == Path
+            && (site.Line, site.Column).CompareTo(BodyStart) >= 0
+            && (site.Line, site.Column).CompareTo(BodyEnd) < 0;
+    }
+
     public bool Holds(CallSite site)
     {
         return site.Path == Path

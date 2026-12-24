@@ -1286,6 +1286,7 @@ public static class ReachabilityAnalyzer
         }
 
         var factsByNodeId = reachability.ToDictionary(facts => facts.NodeId, StringComparer.Ordinal);
+        var runByStaticConstructors = RunByStaticConstructors(callGraph, factsByNodeId);
         var deadCode = new List<DeadCodeEntry>();
         var truncated = false;
         foreach (var node in callGraph.Nodes.OrderBy(node => node.Id, StringComparer.Ordinal))
@@ -1298,6 +1299,9 @@ public static class ReachabilityAnalyzer
                 facts.KeepAlive ||
                 callGraph.UnboundCallCandidates.Contains(node.Id) ||
                 node.IsExternal ||
+                // The runtime runs a static constructor; nothing calls it.
+                node.Name == ".cctor" ||
+                runByStaticConstructors.Contains(node.Id) ||
                 node.Kind is not ("Method" or "Constructor") ||
                 !IsSourceLocation(node.FileName) ||
                 IsCompilerGenerated(node.Name, node.ClassName))
@@ -1347,6 +1351,40 @@ public static class ReachabilityAnalyzer
         static bool IsCompilerGenerated(string? name, string? className) =>
             name is not null && name.StartsWith('<') ||
             className is not null && className.Contains("<>", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    ///     What the static constructors of used types call, directly or through other methods. A
+    ///     type counts as used when another of its members is reachable or kept alive.
+    /// </summary>
+    private static HashSet<string> RunByStaticConstructors(CallGraph callGraph, Dictionary<string, NodeReachability> factsByNodeId)
+    {
+        var usedTypes = callGraph.Nodes
+            .Where(node => node.Name != ".cctor" && factsByNodeId.TryGetValue(node.Id, out var facts) && (facts.Reachable || facts.KeepAlive))
+            .Select(node => (node.Namespace, node.ClassName))
+            .ToHashSet();
+        var pending = new Stack<string>(callGraph.Nodes
+            .Where(node => node.Name == ".cctor" && usedTypes.Contains((node.Namespace, node.ClassName)))
+            .Select(node => node.Id));
+        var run = new HashSet<string>(StringComparer.Ordinal);
+        if (pending.Count == 0)
+        {
+            return run;
+        }
+
+        var callees = callGraph.Edges.ToLookup(edge => edge.SourceId, edge => edge.TargetId, StringComparer.Ordinal);
+        while (pending.Count > 0)
+        {
+            foreach (var callee in callees[pending.Pop()])
+            {
+                if (run.Add(callee))
+                {
+                    pending.Push(callee);
+                }
+            }
+        }
+
+        return run;
     }
 
     /// <summary>Upper bound on DeadCode list entries; larger graphs get a diagnostic + the query alias instead.</summary>

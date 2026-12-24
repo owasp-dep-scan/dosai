@@ -4674,7 +4674,9 @@ public static partial class Dosai
                                 ColumnNumber = columnNumber,
                                 Parameters = constructorSymbol.Parameters.Select(p => new Parameter {
                                     Name = p.Name,
-                                    Type = TitleCase(p.Type.ToString()!)
+                                    Type = TitleCase(p.Type.ToString()!),
+                                    // The constructor's node id is built from this, as its call rows' ids are.
+                                    TypeFullName = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                                 }).ToList(),
                                 CustomAttributes = ExtractCustomAttributes(constructorSymbol, sourceDiagnostics),
                                 IsStatic = constructorSymbol.IsStatic,
@@ -4842,6 +4844,11 @@ public static partial class Dosai
                     {
                         walker.VisitRootOperation(operationNode, operation);
                     }
+                }
+
+                if ((csRoot ?? (SyntaxNode?)vbRoot) is { } declarationRoot)
+                {
+                    walker.AddImplicitBaseCalls(declarationRoot);
                 }
 
                 if (walker.DepthBudgetExceeded)
@@ -5818,6 +5825,7 @@ public static partial class Dosai
 
             if (visitedOperations.Add(operation))
             {
+                AddImplicitCalls(operation);
                 base.Visit(operation);
             }
         }
@@ -5831,6 +5839,11 @@ public static partial class Dosai
             }
 
             return symbol;
+        }
+
+        /// <summary>A <c>nameof</c> operand is never evaluated, so it calls nothing.</summary>
+        public override void VisitNameOf(INameOfOperation operation)
+        {
         }
 
         public override void VisitInvocation(IInvocationOperation operation)
@@ -5879,7 +5892,8 @@ public static partial class Dosai
         /// <summary>
         ///     Ids of the source methods named as a candidate by any call site of this file that
         ///     did not bind cleanly, kept or dropped: DeadCode must not call them unreachable, as
-        ///     the call may well reach them.
+        ///     the call may well reach them. It also holds the generated constructors that
+        ///     <see cref="AddImplicitBaseCalls" /> names as callers.
         /// </summary>
         public IReadOnlyCollection<string> CandidateMethodIds => candidateMethodIds;
 
@@ -6522,10 +6536,156 @@ public static partial class Dosai
 
         public override void VisitPropertyReference(IPropertyReferenceOperation operation)
         {
-            var callType = IsPropertyWrite(operation) ? CallType.PropertySet : CallType.PropertyGet;
-            var accessor = callType == CallType.PropertySet ? operation.Property.SetMethod : operation.Property.GetMethod;
-            AddMethodCall(operation, accessor, callType, []);
+            foreach (var accessor in ImplicitCalls.Accessors(operation, operation.Property))
+            {
+                AddMethodCall(operation, accessor, CallTypeOf(accessor), []);
+            }
+
             base.VisitPropertyReference(operation);
+        }
+
+        private static CallType CallTypeOf(IMethodSymbol method) => method.MethodKind switch
+        {
+            MethodKind.Constructor => CallType.ConstructorCall,
+            MethodKind.PropertyGet => CallType.PropertyGet,
+            MethodKind.PropertySet => CallType.PropertySet,
+            _ => CallType.MethodCall
+        };
+
+        /// <summary>
+        ///     Whether a call the compiler adds gets a row. Operators and pattern members of the
+        ///     framework are left out: nearly every statement has one and none of them says anything
+        ///     about the program.
+        /// </summary>
+        private static bool IsListed(IMethodSymbol method) =>
+            method.Locations.Any(location => location.IsInSource)
+            || (method.ContainingAssembly is { } assembly && !FrameworkReferences.IsFrameworkAssemblyName(assembly.Identity.Name));
+
+        private void AddImplicitCalls(IOperation operation)
+        {
+            foreach (var call in ImplicitCalls.For(operation, model))
+            {
+                if (!IsListed(call.Method))
+                {
+                    continue;
+                }
+
+                var (callers, fromInitializer) = ResolveCallers(operation, call.Syntax.SpanStart);
+                AddCallRows(call.Method, CallTypeOf(call.Method), callers, CompilerAdded(call.Construct, fromInitializer), call.Syntax.GetLocation(), [], []);
+                if (call.Receiver is not null && !call.Receiver.IsValueType && (call.Method.IsVirtual || call.Method.IsAbstract || call.Method.IsOverride))
+                {
+                    AddDispatchCandidates(operation, call.Method, call.Receiver, call.Syntax, []);
+                }
+            }
+        }
+
+        private static string CompilerAdded(string construct, bool fromInitializer)
+        {
+            var description = $"The compiler adds this call ({construct}).";
+            return fromInitializer ? description + " The caller is the constructor the compiler generates from the member initializer." : description;
+        }
+
+        /// <summary>
+        ///     The base constructor calls the compiler adds to the constructors of the classes this
+        ///     file declares: for a written constructor with no initializer at its declaration, for
+        ///     a primary constructor at the class's name, and for a generated one at the class's
+        ///     name in the first part of a partial class.
+        /// </summary>
+        public void AddImplicitBaseCalls(SyntaxNode root)
+        {
+            // Once per type: the parts of a partial class share their constructors.
+            var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var node in root.DescendantNodes(node => node is not (Microsoft.CodeAnalysis.CSharp.Syntax.BlockSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax)))
+            {
+                if (node is not (Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.RecordDeclarationSyntax or Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax)
+                    || model.GetDeclaredSymbol(node) is not INamedTypeSymbol { TypeKind: TypeKind.Class, BaseType: { TypeKind: TypeKind.Class, SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) } baseType } type
+                    || !seen.Add(type))
+                {
+                    continue;
+                }
+
+                var first = type.DeclaringSyntaxReferences.FirstOrDefault();
+                var generatedAt = first is not null && first.SyntaxTree == root.SyntaxTree ? TypeIdentifier(first.GetSyntax()) : null;
+                var copyConstructor = ImplicitCalls.CopyConstructor(type);
+                foreach (var constructor in type.InstanceConstructors)
+                {
+                    var position = constructor.IsImplicitlyDeclared ? generatedAt : WrittenImplicitBaseCall(constructor, root.SyntaxTree);
+                    if (position is null)
+                    {
+                        continue;
+                    }
+
+                    var target = constructor.IsImplicitlyDeclared && SymbolEqualityComparer.Default.Equals(constructor, copyConstructor)
+                        ? ImplicitCalls.CopyConstructor(baseType)
+                        : ImplicitCalls.ImplicitBaseConstructor(baseType, type, model.Compilation);
+                    if (target is null)
+                    {
+                        continue;
+                    }
+
+                    // A generated constructor is no code anyone can delete, so it is not dead code.
+                    if (constructor.IsImplicitlyDeclared)
+                    {
+                        candidateMethodIds.Add(renderCache.Signature(constructor));
+                    }
+
+                    AddCallRows(target, CallType.ConstructorCall, [constructor], CompilerAdded("implicit base constructor call", false), position, [], []);
+                }
+            }
+        }
+
+        private static Location? TypeIdentifier(SyntaxNode declaration) => declaration switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax type => type.Identifier.GetLocation(),
+            Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassStatementSyntax statement => statement.Identifier.GetLocation(),
+            Microsoft.CodeAnalysis.VisualBasic.Syntax.ClassBlockSyntax block => block.ClassStatement.Identifier.GetLocation(),
+            _ => null
+        };
+
+        /// <summary>Where a written constructor declared in <paramref name="tree" /> calls its base without saying so, or null.</summary>
+        private static Location? WrittenImplicitBaseCall(IMethodSymbol constructor, SyntaxTree tree)
+        {
+            var declaration = constructor.DeclaringSyntaxReferences.FirstOrDefault();
+            if (declaration is null || declaration.SyntaxTree != tree)
+            {
+                return null;
+            }
+
+            switch (declaration.GetSyntax())
+            {
+                // A primary constructor, whose base call is written after the base type if at all.
+                case Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax primary:
+                    return primary.BaseList?.Types.Any(type => type is PrimaryConstructorBaseTypeSyntax) == true ? null : primary.Identifier.GetLocation();
+                case Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Initializer: null } written:
+                    return written.GetLocation();
+                case Microsoft.CodeAnalysis.VisualBasic.Syntax.SubNewStatementSyntax statement:
+                    var body = (statement.Parent as Microsoft.CodeAnalysis.VisualBasic.Syntax.ConstructorBlockSyntax)?.Statements.FirstOrDefault();
+                    return IsVisualBasicConstructorChain(body) ? null : statement.GetLocation();
+                default:
+                    return null;
+            }
+        }
+
+        private static bool IsVisualBasicConstructorChain(Microsoft.CodeAnalysis.VisualBasic.Syntax.StatementSyntax? statement)
+        {
+            var expression = statement switch
+            {
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.ExpressionStatementSyntax call => call.Expression,
+                Microsoft.CodeAnalysis.VisualBasic.Syntax.CallStatementSyntax call => call.Invocation,
+                _ => null
+            };
+            if (expression is Microsoft.CodeAnalysis.VisualBasic.Syntax.InvocationExpressionSyntax invocation)
+            {
+                expression = invocation.Expression;
+            }
+
+            return expression is Microsoft.CodeAnalysis.VisualBasic.Syntax.MemberAccessExpressionSyntax
+            {
+                Expression: Microsoft.CodeAnalysis.VisualBasic.Syntax.MyBaseExpressionSyntax
+                    or Microsoft.CodeAnalysis.VisualBasic.Syntax.MeExpressionSyntax
+                    or Microsoft.CodeAnalysis.VisualBasic.Syntax.MyClassExpressionSyntax,
+                Name.Identifier.ValueText: var name
+            } && name.Equals("New", StringComparison.OrdinalIgnoreCase);
         }
 
         public override void VisitDelegateCreation(IDelegateCreationOperation operation)
@@ -6559,20 +6719,28 @@ public static partial class Dosai
             }
 
             var (callers, fromInitializer) = ResolveCallers(operation, callerPosition);
+            var argumentList = arguments.Select(argument => renderCache.NormalizedFullyQualified(argument.Parameter?.Type ?? argument.Value.Type)).ToList();
+            var argumentExpressions = arguments.Select(argument => SafeSyntaxText.Text(argument.Value.Syntax)).ToList();
+            var description = fromInitializer
+                ? "Call discovered from Roslyn semantic operation. The caller is the constructor the compiler generates from the member initializer."
+                : "Call discovered from Roslyn semantic operation.";
+            AddCallRows(targetMethod, callType, callers, description, operation.Syntax.GetLocation(), argumentList, argumentExpressions);
+        }
+
+        private void AddCallRows(IMethodSymbol targetMethod, CallType callType, IReadOnlyList<IMethodSymbol> callers, string description, Location position, List<string> argumentList, List<string> argumentExpressions)
+        {
             if (callers.Count == 0)
             {
                 return;
             }
 
-            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
+            var location = position.GetLineSpan().StartLinePosition;
             var targetId = renderCache.Signature(targetMethod);
             if (string.IsNullOrWhiteSpace(targetId))
             {
                 return;
             }
 
-            var argumentList = arguments.Select(argument => renderCache.NormalizedFullyQualified(argument.Parameter?.Type ?? argument.Value.Type)).ToList();
-            var argumentExpressions = arguments.Select(argument => SafeSyntaxText.Text(argument.Value.Syntax)).ToList();
             var targetLocations = targetMethod.Locations;
             var isInMetadata = targetLocations.Any(locationInfo => locationInfo.IsInMetadata);
             var isInSource = targetLocations.Any(locationInfo => locationInfo.IsInSource);
@@ -6618,9 +6786,7 @@ public static partial class Dosai
                         {
                             Kind = AnalysisEvidenceKind.SourceRoslynDirect,
                             Source = "roslyn-source",
-                            Description = fromInitializer
-                                ? "Call discovered from Roslyn semantic operation. The caller is the constructor the compiler generates from the member initializer."
-                                : "Call discovered from Roslyn semantic operation.",
+                            Description = description,
                             FileName = fileName,
                             LineNumber = location.Line + 1,
                             ColumnNumber = location.Character + 1
@@ -6640,18 +6806,26 @@ public static partial class Dosai
         {
             // A non-virtual invocation of a virtual member - `base.M()`, VB `MyBase.M()` /
             // `MyClass.M()` - runs exactly the bound method, so no override is a candidate.
-            if (!operation.IsVirtual || !ShouldInferDispatchCandidates(operation.TargetMethod))
+            if (operation.IsVirtual)
+            {
+                AddDispatchCandidates(operation, operation.TargetMethod, operation.Instance?.Type, operation.Syntax, operation.Arguments);
+            }
+        }
+
+        private void AddDispatchCandidates(IOperation operation, IMethodSymbol targetMethod, ITypeSymbol? receiverType, SyntaxNode syntax, IEnumerable<IArgumentOperation> arguments)
+        {
+            if (!ShouldInferDispatchCandidates(targetMethod))
             {
                 return;
             }
 
-            var lookup = dispatchIndex.LookupAcross(operation.TargetMethod, operation.Instance?.Type, dispatchSiblings);
+            var lookup = dispatchIndex.LookupAcross(targetMethod, receiverType, dispatchSiblings);
             if (lookup.Failure is { } failure)
             {
                 AbandonedDispatchSites++;
                 if (FirstAbandonedDispatch is null)
                 {
-                    var line = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                    var line = syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
                     FirstAbandonedDispatch = string.Create(CultureInfo.InvariantCulture, $"{sourceFilePath}:{line} ('{failure.MemberName}' on '{failure.TypeName}', {failure.ExceptionType})");
                 }
             }
@@ -6668,14 +6842,15 @@ public static partial class Dosai
                     operation,
                     candidate,
                     CallType.MethodCall,
-                    operation.Arguments,
+                    arguments,
                     [isExact ? "source-dispatch-exact" : "source-dispatch-candidate"],
                     AnalysisEvidenceKind.SourceRoslynVirtualCandidate,
                     isExact
                         ? "Dispatch resolved exactly (sealed receiver); edge synthesized from type hierarchy, not a witnessed call site."
                         : "Virtual/interface dispatch candidate inferred from source type hierarchy.",
                     isExact ? "High" : dispatchConfidence == "rta-candidate" ? "Medium" : "Low",
-                    dispatchConfidence: dispatchConfidence);
+                    dispatchConfidence: dispatchConfidence,
+                    position: syntax);
             }
         }
 
@@ -6855,11 +7030,11 @@ public static partial class Dosai
             AddInferredMethodCall(operation, callback, callType, [], ["source-callback-target"], evidenceKind, description, "Medium");
         }
 
-        private void AddInferredMethodCall(IOperation operation, IMethodSymbol targetMethod, CallType callType, IEnumerable<IArgumentOperation> arguments, List<string> argumentExpressions, AnalysisEvidenceKind evidenceKind, string description, string confidence, IMethodSymbol? callerOverride = null, string? dispatchConfidence = null)
+        private void AddInferredMethodCall(IOperation operation, IMethodSymbol targetMethod, CallType callType, IEnumerable<IArgumentOperation> arguments, List<string> argumentExpressions, AnalysisEvidenceKind evidenceKind, string description, string confidence, IMethodSymbol? callerOverride = null, string? dispatchConfidence = null, SyntaxNode? position = null)
         {
             // An explicit caller override stays single; otherwise a member-initializer root
             // attributes to the constructor owners (issue #130), one row per owner.
-            var (callers, fromInitializer) = callerOverride is not null ? ([callerOverride], false) : ResolveCallers(operation, operation.Syntax.SpanStart);
+            var (callers, fromInitializer) = callerOverride is not null ? ([callerOverride], false) : ResolveCallers(operation, (position ?? operation.Syntax).SpanStart);
             if (callers.Count == 0)
             {
                 return;
@@ -6871,7 +7046,7 @@ public static partial class Dosai
                 return;
             }
 
-            var location = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
+            var location = (position ?? operation.Syntax).GetLocation().GetLineSpan().StartLinePosition;
             var argumentList = arguments.Select(argument => renderCache.NormalizedFullyQualified(argument.Parameter?.Type ?? argument.Value.Type)).ToList();
             var targetLocations = targetMethod.Locations;
             var isInMetadata = targetLocations.Any(locationInfo => locationInfo.IsInMetadata);
@@ -6950,25 +7125,6 @@ public static partial class Dosai
                 IMethodReferenceOperation methodReference => methodReference.Method,
                 IAnonymousFunctionOperation anonymousFunction => anonymousFunction.Symbol,
                 _ => null
-            };
-        }
-
-        private static bool IsPropertyWrite(IPropertyReferenceOperation operation)
-        {
-            var current = (IOperation)operation;
-            var parent = operation.Parent;
-            while (parent is IConversionOperation or IParenthesizedOperation)
-            {
-                current = parent;
-                parent = parent.Parent;
-            }
-
-            return parent switch
-            {
-                IAssignmentOperation assignment when ReferenceEquals(assignment.Target, current) => true,
-                ICompoundAssignmentOperation compound when ReferenceEquals(compound.Target, current) => true,
-                IIncrementOrDecrementOperation => true,
-                _ => false
             };
         }
 

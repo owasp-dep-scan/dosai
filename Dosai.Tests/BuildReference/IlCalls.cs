@@ -37,20 +37,21 @@ internal static class IlCalls
             var points = pdb.GetMethodDebugInformation(methodHandle.ToDebugInformationHandle())
                 .GetSequencePoints()
                 .ToList();
+            var visible = points.Where(point => !point.IsHidden).ToList();
+            var bodyStart = visible.Count == 0 ? default : visible.Min(point => (point.StartLine, point.StartColumn));
+            var bodyEnd = visible.Count == 0 ? default : visible.Max(point => (point.EndLine, point.EndColumn));
             var body = peReader.GetMethodBody(method.RelativeVirtualAddress);
             foreach (var (offset, token) in CallTokens(body.GetILReader()))
             {
+                // A call with no visible sequence point before it (a generated constructor) keeps
+                // its caller and no position.
                 var point = points.LastOrDefault(candidate => candidate.Offset <= offset && !candidate.IsHidden);
-                if (point.Document.IsNil)
-                {
-                    continue;
-                }
-
-                var document = pdb.GetString(pdb.GetDocument(point.Document).Name);
+                var document = point.Document.IsNil ? null : pdb.GetString(pdb.GetDocument(point.Document).Name);
                 var (type, name, parameters) = names.Method(MetadataTokens.EntityHandle(token));
                 calls.Add(new IlCall
                 {
-                    Path = RelativeTo(scanRoot, document),
+                    Path = document is null ? "" : RelativeTo(scanRoot, document),
+                    Caller = (names.GetTypeFromDefinition(metadata, method.GetDeclaringType(), 0), metadata.GetString(method.Name)),
                     StartLine = point.StartLine,
                     StartColumn = point.StartColumn,
                     EndLine = point.EndLine,
@@ -58,6 +59,8 @@ internal static class IlCalls
                     TypeName = type,
                     MethodName = name,
                     ParameterCount = parameters,
+                    BodyStart = bodyStart,
+                    BodyEnd = bodyEnd,
                 });
             }
         }

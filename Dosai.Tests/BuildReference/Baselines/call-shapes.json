@@ -6,12 +6,12 @@
     "App/Program.cs 25:32 System.IO.MemoryStream..ctor() SourceRoslynDirect",
     "App/Program.cs 26:13 System.IO.MemoryStream.WriteByte(byte) SourceRoslynDirect",
     "App/Program.cs 27:23 CallShapes.Box..ctor() SourceRoslynDirect",
+    "App/Program.cs 28:14 CallShapes.Box.set_P(int) SourceRoslynDirect",
+    "App/Program.cs 28:21 CallShapes.Box.set_Q(int) SourceRoslynDirect",
     "App/Program.cs 32:13 CallShapes.Program.LocalTrace(string) SourceRoslynDirect",
     "App/Program.cs 36:13 System.Console.WriteLine(string) SourceRoslynDirect"
   ],
   "RowsNotInTheBuild": [
-    "App/Program.cs 28:14 CallShapes.Box.get_P() SourceRoslynDirect, its statement has no IL call of that name and parameter count",
-    "App/Program.cs 28:21 CallShapes.Box.get_Q() SourceRoslynDirect, its statement has no IL call of that name and parameter count",
     "App/Program.cs 30:13 System.Diagnostics.Debug.WriteLine(string) SourceRoslynDirect, its statement has no IL call of that name and parameter count",
     "App/Program.cs 31:13 System.Diagnostics.Trace.WriteLine(string) SourceRoslynDirect, its statement has no IL call of that name and parameter count"
   ]
