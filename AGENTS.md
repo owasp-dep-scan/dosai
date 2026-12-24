@@ -619,8 +619,8 @@ dotnet test ./Dosai.sln
 ```
 
 Building requires the .NET 11 SDK (11.0.x); a .NET 10 SDK cannot build the current target
-frameworks. Run the suite on Windows as well when touching assembly loading or file I/O: file
-locking and path semantics differ there and CI only covers Linux.
+frameworks. CI runs the suite on Linux and on Windows, where file locking and path semantics
+differ, and does not cover macOS.
 
 For CLI smoke tests:
 
