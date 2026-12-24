@@ -5839,7 +5839,7 @@ public static partial class DataFlowAnalyzer
             // statement's claim covers only the part that holds its sink), because both passes
             // anchor a statement alike; a sink outside every claimed statement and header of
             // the key is another call site of the same sink name, a distinct flow the source
-            // walk did not claim (it reports a chain at its first sink). A file with line
+            // walk did not find. A file with line
             // directives maps the PDB's lines away from the source pass's physical ones, so
             // there the key alone decides.
             // A node whose document did not resolve into the tree carries only a file name, so

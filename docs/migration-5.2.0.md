@@ -113,6 +113,27 @@ categories and the argument index, and each claimed key carries the claimed sink
 span. Reports of built trees carry fewer duplicate `Slices`; a tree that is only parsed is
 unchanged.
 
+## The source pass reports every sink a value reaches (behavioral)
+
+The source pass told two slices apart by their source, sink category, argument index and
+argument text, so one value passed under the same name to several sinks of one category gave a
+single slice, for the first of them. The sink's place in its file is now part of that key: six
+calls give six slices, and a call in a loop still gives one. On a built tree the assembly pass
+already reported those calls; the source pass now does, with source evidence, and each is still
+reported once. The key a suppression file matches (`sourceCategory->sinkCategory:argument`) is
+unchanged, so an existing suppression covers the separate slices too.
+
+A method whose sink call does not bind, because an argument or a parameter has a type the tree
+does not declare, had no summary of that sink, and its callers reported no flow. Summaries now
+read such a call the way the flow walk does: by the qualified names of the methods Roslyn
+offers for it, and by its text only when there is none. A call that does not bind is also
+matched against the summary of the source method it names, so the flow reaches through several
+methods.
+
+An argument passed by name is now matched to the parameter it names. `Run(program: input,
+label: "x")` was judged by the order the arguments were written in, which reported the wrong
+argument or none.
+
 ## File copy sinks match the real copy surface (issue #163, behavioral)
 
 The default pattern pack matched the bare `CopyTo` name against every method and the `CopyTo(`

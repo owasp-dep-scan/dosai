@@ -664,6 +664,14 @@ the graph walk's matcher and the sink text fallback share it, and `ReceiverIsFie
 sits beside it so both matchers apply the receiver rule alike, method summaries included: a
 helper reading `input.Value` off a parameter seeds no `webforms` source across the boundary.
 
+The source pass keys a slice on the sink's file and syntax span (`DataFlowGraphBuilder.AddSlice`),
+never on the sink node's id, which every evaluation in a loop or guard mints anew. A call that
+does not bind is judged alike by the summary collector and the graph walk: both take its
+candidates from `UnboundCalls.Classify`, map its arguments with `CandidateArguments`, and match
+its text only when Roslyn names no candidate, so a sink found directly is also found through a
+helper. Match arguments to a summary by `CallArgument.Index`, the parameter's ordinal, not by the
+order they are written in.
+
 A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
 severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
 lowest confidence of the patterns that made a source node a source in its `SourceConfidenceTable`

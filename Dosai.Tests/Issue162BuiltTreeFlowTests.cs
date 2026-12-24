@@ -13,16 +13,15 @@ namespace Dosai.Tests;
 // survived. docs/commands.md documents the contract: on a built tree each flow is reported
 // once. The corpus fixture issue162-paramlines (Dosai.Tests/Corpus/setup.sh) holds the
 // shapes the issue names, a parameter source and a statement split over two lines, plus two
-// calls of one sink name from one chain, whose second flow only the IL pass claims, and its
+// calls of one sink name from one chain, and its
 // Ask method is the mechanism control whose nodes both passes place on the same lines.
 public sealed class Issue162BuiltTreeFlowTests
 {
     // The issue's tree with three shapes: Main's `args` is the parameter source whose node the
     // passes place on the brace and on the first statement, the ReadAllText statement runs over
     // two lines so the passes place its sink node on the continuation line and on the statement's
-    // start, and Twice feeds two calls of one sink name from one parameter chain, where the
-    // source walk reports the chain at its first sink and the second call's flow exists only in
-    // the IL pass. Both sink calls taint one argument, so the two passes report the same
+    // start, and Twice feeds two calls of one sink name from one parameter chain, each a flow
+    // of its own that both passes find. Both sink calls taint one argument, so the two passes report the same
     // argument index. Ask is the same-line control.
     private const string ProgramSource = """
         namespace FlowApp;
@@ -80,10 +79,9 @@ public sealed class Issue162BuiltTreeFlowTests
         """;
 
     // Compound statements whose headers hold a chain's first sink while an embedded statement
-    // holds its second (an if condition, a using header). The source walk reports each chain
-    // at its first sink, so the claim must cover the header part alone: a claim of the whole
-    // statement would swallow the embedded statement's call site, and the flow only the
-    // assembly pass finds would disappear (one slice where each site owes one).
+    // holds its second (an if condition, a using header). Each site owes one
+    // slice: the header's claim covers the header part alone, and the embedded statement's sink
+    // has a claim of its own.
     private const string CompoundStatementSource = """
         namespace FlowApp;
 
@@ -151,7 +149,7 @@ public sealed class Issue162BuiltTreeFlowTests
     // assembly pass anchors the call on the keyword's line while the source pass anchors it
     // on the call's own line, so the claim must span both. One method per shape, each
     // reporting its flow once, and the if shape also calls from its embedded statement, whose
-    // flow only the assembly pass claims and the keyword-line claim must not swallow.
+    // flow is another call site.
     private const string KeywordLineBreakSource = """
         namespace FlowApp;
 
@@ -305,8 +303,7 @@ public sealed class Issue162BuiltTreeFlowTests
     // The fixture must hold the shapes the issue reproduces with, so the once-per-flow
     // assertion above cannot pass for lack of the defect: the parameter source flowing into a
     // sink both passes find, the flow whose sink statement runs over two lines, and the second
-    // call of one sink name from one chain, whose flow only the assembly pass claims (the
-    // source walk reports a chain at its first sink).
+    // call of one sink name from one chain.
     [SkippableFact]
     public void DataFlows_BuiltTree_ParameterAndSplitStatementFlowsAreFound()
     {
@@ -375,9 +372,8 @@ public sealed class Issue162BuiltTreeFlowTests
     }
 
     // The compound-statement fixture on a build emitted in process: each shape's embedded
-    // statement keeps the flow only the assembly pass claims (lines 15 and 23, whose sink a
-    // whole-statement span would swallow), beside the source pass's slice at the header's
-    // sink, the chain's first (lines 13 and 21).
+    // statement keeps its flow (lines 15 and 23) beside the one at the header's sink (lines 13
+    // and 21), and the assembly pass repeats neither.
     [Fact]
     public void DataFlows_EmittedBuild_CompoundStatementHeadersClaimTheirPartAlone()
     {
@@ -394,7 +390,7 @@ public sealed class Issue162BuiltTreeFlowTests
         // once-per-site assertion does not apply to this fixture and the rows are pinned as
         // they are.
         Assert.Equal(
-            ["13 SourceRoslynDirect", "15 AssemblyIlDirect", "21 SourceRoslynDirect", "21 SourceRoslynDirect", "23 AssemblyIlDirect"],
+            ["13 SourceRoslynDirect", "15 SourceRoslynDirect", "21 SourceRoslynDirect", "21 SourceRoslynDirect", "23 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
@@ -415,7 +411,7 @@ public sealed class Issue162BuiltTreeFlowTests
 
         var flows = AnalyzeFlows(fixture.Root);
         Assert.Equal(
-            ["14 SourceRoslynDirect", "16 AssemblyIlDirect"],
+            ["14 SourceRoslynDirect", "16 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
@@ -447,7 +443,7 @@ public sealed class Issue162BuiltTreeFlowTests
     // The keyword-plus-line-break shapes on a build emitted in process: each header's flow is
     // reported once, by the source pass, at the call's own line, the assembly pass's duplicate
     // on the keyword's line (the if, else if, while, lock, switch and do-while keywords) is
-    // dropped, and the if shape's embedded call keeps its assembly-pass flow at its own line.
+    // dropped, and the if shape's embedded call keeps its flow at its own line.
     [Fact]
     public void DataFlows_EmittedBuild_KeywordLineBreakHeaders_ClaimTheKeywordLineToo()
     {
@@ -460,7 +456,7 @@ public sealed class Issue162BuiltTreeFlowTests
         var flows = AnalyzeFlows(fixture.Root);
         AssertEachFlowReportedOnce(flows);
         Assert.Equal(
-            ["18 SourceRoslynDirect", "20 AssemblyIlDirect", "30 SourceRoslynDirect", "38 SourceRoslynDirect", "47 SourceRoslynDirect", "55 SourceRoslynDirect", "68 SourceRoslynDirect"],
+            ["18 SourceRoslynDirect", "20 SourceRoslynDirect", "30 SourceRoslynDirect", "38 SourceRoslynDirect", "47 SourceRoslynDirect", "55 SourceRoslynDirect", "68 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
@@ -536,7 +532,7 @@ public sealed class Issue162BuiltTreeFlowTests
 
         var flows = AnalyzeFlows(fixture.Root);
         Assert.Equal(
-            ["15 SourceRoslynDirect", "16 AssemblyIlDirect", "23 SourceRoslynDirect", "26 AssemblyIlDirect", "33 SourceRoslynDirect", "35 AssemblyIlDirect", "42 AssemblyIlDirect", "43 SourceRoslynDirect"],
+            ["15 SourceRoslynDirect", "16 SourceRoslynDirect", "23 SourceRoslynDirect", "26 SourceRoslynDirect", "33 SourceRoslynDirect", "35 SourceRoslynDirect", "43 SourceRoslynDirect", "44 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Slice.SinkCategory == "command")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")
@@ -573,7 +569,7 @@ public sealed class Issue162BuiltTreeFlowTests
 
         var flows = AnalyzeFlows(fixture.Root);
         Assert.Equal(
-            ["8 AssemblyIlDirect", "8 SourceRoslynDirect"],
+            ["8 SourceRoslynDirect", "8 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Slice.SinkCategory == "command")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")

@@ -12,7 +12,7 @@ public class Batch1Tests
     // ----- Source-mode slice deduplication -----
 
     [Fact]
-    public void DataFlows_RepeatedSinkMatch_ProducesSingleSlice()
+    public void DataFlows_RepeatedSinkMatch_ProducesOneSlicePerStatement()
     {
         using var directory = new RoadmapTemporaryDirectory();
         directory.WriteSource("Dedup.cs", """
@@ -23,16 +23,18 @@ public static class Dedup
     public static void Run(string input)
     {
         File.WriteAllText(input + ".txt", input);
-        File.WriteAllText(input + ".txt", input);
+        for (var i = 0; i < 2; i++)
+        {
+            File.WriteAllText(input + ".txt", input);
+        }
     }
 }
 """);
         var result = directory.DataFlows();
 
         var fileSlices = result.Slices.Where(slice => slice.SinkCategory == "file").ToList();
-        // The same (source, sink, category, argument index) tuple appended once, not once per
-        // duplicated statement evaluation.
-        Assert.Single(fileSlices, slice => slice.SinkArgumentIndex == 1 && (slice.SinkArgument ?? string.Empty).Contains("input"));
+        // The walk evaluates a loop body more than once; each statement still gives one slice.
+        Assert.Equal(2, fileSlices.Count(slice => slice.SinkArgumentIndex == 1 && (slice.SinkArgument ?? string.Empty).Contains("input")));
     }
 
     // ----- Budget-exhaustion diagnostics -----

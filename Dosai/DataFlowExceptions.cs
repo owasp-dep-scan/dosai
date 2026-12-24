@@ -386,24 +386,6 @@ public static partial class DataFlowAnalyzer
             base.VisitThrow(operation);
         }
 
-        public override void VisitInvalid(IInvalidOperation operation)
-        {
-            HandOverUnboundCallDerivation(operation);
-            base.VisitInvalid(operation);
-        }
-
-        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
-        {
-            HandOverUnboundCallDerivation(operation);
-            base.VisitDynamicInvocation(operation);
-        }
-
-        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
-        {
-            HandOverUnboundCallDerivation(operation);
-            base.VisitDynamicObjectCreation(operation);
-        }
-
         private void HandOverCallDerivation(IMethodSymbol? target, IEnumerable<IArgumentOperation> arguments, IOperation? instance)
         {
             if (_thrown is null || target is null || CannotRaiseItsOperands(target))
