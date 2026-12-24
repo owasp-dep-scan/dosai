@@ -1,0 +1,35 @@
+Dosai/DataFlowAssembly.cs
+  s_5bad3094f7bc65::t_61402623f906a8 2231
+  s_5bad3094f7bc65::t_0de66a64591326 2773
+  s_4159c46a6ab2e7::t_2eea5cdcfb3583 6313,6316,6319,6322,6325,6334,6391-6405,6481,6546-6553
+  s_5bad3094f7bc65::t_9b4e4111710db3 2777,2782
+  s_4159c46a6ab2e7::t_7cdefefb56d182 2237-2238,2242-2243,2246,2947,6308-6312,6314-6315,6317-6318,6320-6321,6323-6324,6326-6333,6335,6385
+Dosai.Tests/IlStateSignatureTests.cs
+  s_4159c46a6ab2e7::t_043a27dce435b6 1-98
+docs/migration-5.2.0.md
+  s_4159c46a6ab2e7::t_0ecec4a364d4e8 192-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "13431ea26d8c915cb53c7448a6c0ae515fc26374",
+  "prompts": {},
+  "sessions": {
+    "s_4159c46a6ab2e7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0558424f-01a5-467a-bbd8-bdb428f371ee",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_5bad3094f7bc65": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c8058ad5-2c38-4556-995e-6d27935e4326",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Prabhu Subramanian <prabhu@appthreat.com>"
+    }
+  }
+}
