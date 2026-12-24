@@ -189,6 +189,11 @@ The same change finds flows that were missed. The body of a `catch ... when` was
 all, a value assigned in a `finally` block did not reach the code after it, and `throw;` handed
 nothing to an outer catch.
 
+The assembly pass also stops telling apart two paths that differ only in whether a local was
+given a clean value, and tells apart two that read a field differently. Far fewer large method
+bodies run into the state budget, so reports carry fewer `state budget` lines in `Diagnostics`,
+and a field that only one of several branches taints keeps its flow.
+
 The source pass, which had no rule for exceptions, now follows the same one in C# and Visual
 Basic, so a tree that is not built reports the flows through a caught exception that its build
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
