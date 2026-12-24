@@ -1,0 +1,51 @@
+Dosai.Tests/BuildReference/Baselines/call-shapes.json
+  s_9788a004718a02::t_ecc6c815938a96 9-10
+Dosai.Tests/BuildReference/Baselines/implicit-calls.json
+  s_9788a004718a02::t_29284e484b2e0b 1-142
+Dosai.Tests/BuildReference/BuildCall.cs
+  s_9788a004718a02::t_d61bdc85283971 9-26
+Dosai.Tests/BuildReference/BuildCalls.cs
+  s_9788a004718a02::t_c655c93e061a80 57-61,63-68,70-152,157-163,165-166,239,255-260,335-336,338-339,341,346,356-357,370-519,552
+Dosai.Tests/BuildReference/BuildReferenceTests.cs
+  s_9788a004718a02::t_ece0b096310a66 23
+Dosai.Tests/BuildReference/CallRowComparison.cs
+  s_9788a004718a02::t_de430afd4aabb5 72,134-157
+Dosai.Tests/BuildReference/Cases/implicit-calls/App/App.csproj
+  s_9788a004718a02::t_7733b3ab0c310b 1-11
+Dosai.Tests/BuildReference/Cases/implicit-calls/App/Program.cs
+  s_9788a004718a02::t_c8959611ec301c 1-98
+Dosai.Tests/BuildReference/Cases/implicit-calls/App/Shapes.cs
+  s_9788a004718a02::t_a086ae6281dcd6 1-68
+Dosai.Tests/BuildReference/IlCall.cs
+  s_9788a004718a02::t_392cde39c52a28 21-36
+Dosai.Tests/BuildReference/IlCalls.cs
+  s_9788a004718a02::t_34fa5d617cc34b 40-42,46-47,49,53-54,62-63
+Dosai.Tests/BuildReference/README.md
+  s_9788a004718a02::t_b1548f7b15bd4d 5-6
+Dosai.Tests/DosaiTests.cs
+  s_9788a004718a02::t_2dab8b59eac813 5884-5886
+Dosai.Tests/ImplicitCallTests.cs
+  s_9788a004718a02::t_e6e934f08e7df8 1-448
+Dosai/Dosai.cs
+  s_9788a004718a02::t_e87a31d30aad53 4677-4679,4849-4853,5828,5844-5848,5895-5896,6539-6543,6547-6690,6722-6731,6737,6789,6809-6817,6822,6828,6845,6852-6853,7033,7037,7049
+Dosai/ImplicitCalls.cs
+  s_9788a004718a02::t_b065d1d6ccf1dc 1-411
+Dosai/Reachability.cs
+  s_9788a004718a02::t_bf1cb84c0f2c77 1289,1302-1304,1356-1389
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fb3b25695f1d971e2788e4f0286316c120b367c3",
+  "prompts": {},
+  "sessions": {
+    "s_9788a004718a02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a783e512-a94e-4f41-96ab-da973cd5eb79",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
