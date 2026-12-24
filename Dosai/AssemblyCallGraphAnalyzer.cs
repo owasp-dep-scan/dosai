@@ -62,7 +62,7 @@ internal static partial class AssemblyCallGraphAnalyzer
         // produced them, for every worker count.
         DedicatedStack.ForEachInOrder("Dosai assembly call graph", Math.Max(1, Dosai.MaxSymbolAnalysisWorkers), assemblyPaths.Count,
             index => AnalyzeAssembly(assemblyPaths[index], context, readWhole.Contains(Path.GetFullPath(assemblyPaths[index])) ? CallSites.All : CallSites.InRazorFiles),
-            fragment => fragment.MergeInto(calls, nodes, edges, edgeKeys));
+            fragment => fragment.MergeInto(calls, nodes, edges, edgeKeys, diagnostics));
 
         GraphAssembly.SortEdgesInPlace(edges);
         GraphAssembly.AssignEdgeIds(edges, "ae");
@@ -94,7 +94,15 @@ internal static partial class AssemblyCallGraphAnalyzer
             var dispatchIndex = DispatchResolver.AssemblyIndex.Create(context.MethodsOf(scan.AssemblyFullPath), instantiatedTypes);
             foreach (var methodHandle in reader.MethodDefinitions)
             {
-                AnalyzeMethodBody(peReader, scan, fragment, dispatchIndex, stateMachineMethods, methodHandle);
+                try
+                {
+                    AnalyzeMethodBody(peReader, scan, fragment, dispatchIndex, stateMachineMethods, methodHandle);
+                }
+                catch (BadImageFormatException ex)
+                {
+                    fragment.Diagnostics.Add(UnreadableBodyDiagnostic(scan, methodHandle, ex));
+                    continue;
+                }
             }
         }
         catch
@@ -117,12 +125,37 @@ internal static partial class AssemblyCallGraphAnalyzer
         return fragment;
     }
 
+    internal static string DiagnosticMethodName(MetadataReader reader, MethodDefinitionHandle handle)
+    {
+        try
+        {
+            return BuildMethodSymbol(reader, handle, reader.GetMethodDefinition(handle), assemblyPath: string.Empty).Symbol;
+        }
+        catch (BadImageFormatException)
+        {
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0x{MetadataTokens.GetToken(handle):X8}");
+        }
+    }
+
+    private static string UnreadableBodyDiagnostic(AssemblyScan scan, MethodDefinitionHandle methodHandle, BadImageFormatException exception)
+    {
+        var file = scan.Context.RelativeRoot is { } root ? SourceDocumentPaths.RelativePath(root, scan.AssemblyPath) : Path.GetFileName(scan.AssemblyPath);
+        return $"Could not analyze the IL body of {DiagnosticMethodName(scan.Reader, methodHandle)} in {file} for the call graph: {exception.Message}";
+    }
+
     private static void AnalyzeMethodBody(PEReader peReader, AssemblyScan scan, AssemblyFragment fragment, DispatchResolver.AssemblyIndex dispatchIndex, Dictionary<int, AssemblyStateMachineOwner> stateMachineMethods, MethodDefinitionHandle methodHandle)
     {
         var reader = scan.Reader;
         var assemblyPath = scan.AssemblyPath;
         var methodDefinition = reader.GetMethodDefinition(methodHandle);
-        if (methodDefinition.RelativeVirtualAddress == 0) return;
+        MethodBodyBlock? body;
+
+        body = IlMethodBody.Read(peReader, methodDefinition);
+        if (body is null)
+        {
+            return;
+        }
+
         var methodToken = MetadataTokens.GetToken(methodHandle);
         var isGeneratedStateMachine = stateMachineMethods.TryGetValue(methodToken, out var stateMachineOwner);
         var sourceMethod = isGeneratedStateMachine && stateMachineOwner is not null
@@ -141,7 +174,6 @@ internal static partial class AssemblyCallGraphAnalyzer
         }
 
         AddNode(fragment.Nodes, sourceId, sourceMethod.Name ?? sourceId, sourceMethod.ClassName, sourceMethod.Namespace, sourceMethod.FileName, sourceMethod.Assembly, sourceMethod.Module, sourceMethod.Name == ".ctor" ? "Constructor" : "Method", lineNumber, columnNumber, isExternal: false, isGeneratedStateMachine ? AnalysisEvidenceKind.AssemblyIlGeneratedState : AnalysisEvidenceKind.AssemblyIlDirect);
-        var body = peReader.GetMethodBody(methodDefinition.RelativeVirtualAddress);
         var delegateState = new AssemblyDelegateState();
         foreach (var instruction in DecodeInstructions(body.GetILReader()))
         {
@@ -724,7 +756,12 @@ internal static partial class AssemblyCallGraphAnalyzer
             if (method.RelativeVirtualAddress == 0) continue;
             try
             {
-                foreach (var instruction in DecodeInstructions(peReader.GetMethodBody(method.RelativeVirtualAddress).GetILReader()))
+                if (IlMethodBody.Read(peReader, method) is not { } body)
+                {
+                    continue;
+                }
+
+                foreach (var instruction in DecodeInstructions(body.GetILReader()))
                 {
                     if (instruction.OpCode == OpCodes.Newobj && instruction.Operand is int token && scan.Resolve(token)?.Member is { } member)
                     {
@@ -1587,6 +1624,8 @@ internal static partial class AssemblyCallGraphAnalyzer
         /// </summary>
         public bool TemplateSites { get; init; }
 
+        public List<string> Diagnostics { get; } = [];
+
         /// <summary>The id a call-site key holds for <paramref name="id" />.</summary>
         public string SiteId(string id) => TemplateSites ? GraphIdNormalizer.SignatureKey(id) : id;
 
@@ -1638,7 +1677,7 @@ internal static partial class AssemblyCallGraphAnalyzer
             }
         }
 
-        public void MergeInto(List<MethodCalls> calls, Dictionary<string, MethodNode> nodes, List<MethodCallEdge> edges, GraphAssembly.EdgeSiteIndex edgeKeys)
+        public void MergeInto(List<MethodCalls> calls, Dictionary<string, MethodNode> nodes, List<MethodCallEdge> edges, GraphAssembly.EdgeSiteIndex edgeKeys, ICollection<string> diagnostics)
         {
             foreach (var (id, node) in Nodes)
             {
@@ -1664,6 +1703,11 @@ internal static partial class AssemblyCallGraphAnalyzer
                 {
                     edges.Add(emission.Edge!);
                 }
+            }
+
+            foreach (var diagnostic in Diagnostics)
+            {
+                diagnostics.Add(diagnostic);
             }
         }
 
