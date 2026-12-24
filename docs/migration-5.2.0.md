@@ -173,6 +173,45 @@ package as the application, and so does a root at the repository folder itself o
 package's id folder of all its versions, when nothing else under the root is application code,
 so `Methods`, `MethodCalls` and `CallGraph` answer that content instead of coming out empty.
 
+## Exceptions carry only what a call or a throw puts in them (issue #186, behavioral)
+
+The assembly pass gave the variable of a catch the taint of every value on the evaluation stack
+at any instruction of its try. Reading a tainted `bool` in an `if` was enough: a log of the
+caught exception became a flow, although the exception held nothing from outside. A catch now
+takes the taint of the thrown value, and of the arguments and the receiver of the calls and
+object creations inside its try. An indexer, a property setter, a user-defined operator, a
+`foreach` and an `await` are calls as well: a missing dictionary key is in the message of its
+`KeyNotFoundException`. A comparison or a concatenation of strings, an implicit conversion and a
+getter without parameters hand over nothing, except `Task.Result` and `Lazy.Value`, which throw
+what the work behind them threw.
+
+The same change finds flows that were missed. The body of a `catch ... when` was not analyzed at
+all, a value assigned in a `finally` block did not reach the code after it, and `throw;` handed
+nothing to an outer catch.
+
+The source pass, which had no rule for exceptions, now follows the same one in C# and Visual
+Basic, so a tree that is not built reports the flows through a caught exception that its build
+reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
+One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
+that overwrites a tainted value with a clean one does not end the flow.
+
+## The call graph lists the calls the compiler adds (issue #176, behavioral)
+
+`MethodCalls` and `CallGraph` left out every call that no expression in the source names. They
+now hold the disposal of a `using`, the enumerator members of a `foreach`, the awaiter members of
+an `await`, user-defined operators and conversions, deconstruction, the members that list, slice
+and positional patterns and implicit indexers read, the copy constructor of a `with` expression,
+the construction of a collection expression, and the base constructor call of a constructor that
+does not write one. The evidence of such a row says which construct made the compiler add it.
+Operators and pattern members of the framework give no row; a framework base constructor does.
+
+The methods these calls reach leave `DeadCode`, and so do static constructors, which the runtime
+runs, and what the static constructor of a used type calls. A `nameof` operand is no longer
+listed as a property read. A compound assignment such as `box.P += 1` lists the getter and the
+setter, and a deconstruction into properties lists the setters, where each listed one accessor
+before. The call-graph node of a Visual Basic constructor with parameters is spelled as its call
+rows spell it, so the constructor has one node where it could have two.
+
 ## Narrower rows in the named shapes
 
 The changes below narrow the rows of the sections above, or fix shapes found in their review.
@@ -207,6 +246,9 @@ plus the diagnostics additions.
   where the stream is written out: `File.WriteAllBytes(path, buffer.ToArray())`, a
   further copy to a file, or `MemoryStream.WriteTo`, which is a file sink like
   `Stream.CopyTo`.
+- A `nameof` operand is no source and carries no taint, and the names inside `nameof` match no
+  source `Code` pattern. `dataflows` no longer ends with an `ArgumentNullException` on the
+  Visual Basic lambdas whose return local has no name.
 - `Slices[].Confidence` prints the canonical spelling (`Low`/`Medium`/`High`) of the
   lower endpoint rank, not a pattern file's own casing (issue #167's review).
 
@@ -229,6 +271,9 @@ plus the diagnostics additions.
   names the absent hint path, and says a sibling's restore output is offered only
   when one holds an assembly of that name (issue #181). A hint path in a file that the project
   imports counts like its own.
+- An unresolved call after `?.` keeps its `SourceUnresolved` row when another `?.` or `?[`
+  follows, as in `s?.Missing()?.Length`, and a call chained on a failed `Select` loses the row
+  whether the chain goes on with `?.`, `as`, `??` or `?:` (issue #174).
 - A scan root at a repository folder holding only a project file beside the
   packages answers the packages: a bare project file is not application code.
 
@@ -245,6 +290,11 @@ plus the diagnostics additions.
   and members from outside the tree whose signature takes or returns a crypto type
   (`X509Certificate2` in `DataProtectionProvider.Create` or `UseHttps`) are still
   reported, as in 5.1.0.
+- The line fallback judges each word where it stands. A namespace, a `using` directive or an
+  alias, a generic class, a `nameof` operand and a word in a longer string give no finding. A
+  string counts when its whole value is an algorithm name, `"MD5"`, or such names joined by
+  hyphens, `"HMAC-SHA1"`. A name that binds to nothing and code in an inactive `#if` block are
+  still judged by their text (issue #182).
 - A call to a method of a referenced type that is not itself a crypto type is a
   crypto operation when the method's declared signature names a crypto type. The
   crypto type its call returns now counts as well: a referenced `RSA Load(string)`
@@ -275,4 +325,5 @@ plus the diagnostics additions.
   stays in whether or not a tainted value passes through the call. F# sources give the
   walk no starting point. When nothing in the source reaches a package the walk keeps
   every dependency body and the report's `Diagnostics` says reachable fell back to
-  analyzing all of them (issue #183).
+  analyzing all of them (issue #183). The calls the compiler adds are starting points too, and a
+  member named in `nameof` is not.

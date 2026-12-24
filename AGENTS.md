@@ -300,6 +300,13 @@ dotnet test ./Dosai.sln
   round a loop, each pass is a new visit key, and the method runs into its state budget with
   a truncated result. A dequeued worklist state belongs to that step alone - successors get
   copies except the last, which takes it over - so never enqueue a state and keep mutating it.
+  Both interpreters queue successors only through `IlControlFlow`, which owns exception regions:
+  handlers, filters, the finally blocks a `leave` exits and what a `rethrow` raises again. Read
+  what a call hands to a handler (`HandedToHandlers`) before the call pops its operands. The
+  source pass keeps the same exception rule in `DataFlowExceptions.cs`; change the two together.
+- A call that the compiler adds comes from `ImplicitCalls`, which the call graph and
+  `SourceReachSeeds` share. Add a new construct there, never in one of them alone, and add it to
+  the `implicit-calls` case of the build reference tests.
 - The methods and data-flow outputs are written by `ParallelJsonWriter`, byte-identical to
   `JsonSerializer.Serialize(stream, value, options)`: the root object and its object-valued
   properties are written from the serializer's contract, and every large `List<T>` is cut into
