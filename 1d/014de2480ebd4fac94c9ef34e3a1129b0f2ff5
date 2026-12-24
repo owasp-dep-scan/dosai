@@ -1,0 +1,27 @@
+Dosai.Tests/NameOfDataFlowTests.cs
+  s_4159c46a6ab2e7::t_d1c649b1df124c 1-96
+Dosai.Tests/SourceExceptionFlowTests.cs
+  s_4159c46a6ab2e7::t_623617405d1d9a 1-231
+Dosai.Tests/VisualBasicLambdaDataFlowTests.cs
+  s_4159c46a6ab2e7::t_4f6c7a3bc2a54b 1-75
+Dosai/DataFlow.cs
+  s_4159c46a6ab2e7::t_63c162a0a90afe 1270-1288,2636,3012-3016,3183,3224,3271-3275,3278-3282,3559,3571,3633,3642,3714-3718,3747-3749,3785,4175-4176,4321-4322,4435,4442,4449,5441,5445,5457,5471,5509-5510,6013-6017,6193,6266,6283,6314,6325,6544,7664-7666
+Dosai/DataFlowExceptions.cs
+  s_4159c46a6ab2e7::t_ecd42de35c308c 1-355
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1d014de2480ebd4fac94c9ef34e3a1129b0f2ff5",
+  "prompts": {},
+  "sessions": {
+    "s_4159c46a6ab2e7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0558424f-01a5-467a-bbd8-bdb428f371ee",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
