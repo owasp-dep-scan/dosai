@@ -672,6 +672,10 @@ its text only when Roslyn names no candidate, so a sink found directly is also f
 helper. Match arguments to a summary by `CallArgument.Index`, the parameter's ordinal, not by the
 order they are written in.
 
+The roots of a Visual Basic file are its `MethodBlockBaseSyntax` nodes, and both walkers resolve the
+method of a block through `DataFlowAnalyzer.MethodOfBlock`: the enclosing symbol at the start of a
+Visual Basic body is the type, not the method. `UnboundCalls` reads C# syntax only.
+
 A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
 severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
 lowest confidence of the patterns that made a source node a source in its `SourceConfidenceTable`

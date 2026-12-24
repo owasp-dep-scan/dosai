@@ -1167,9 +1167,8 @@ public static partial class DataFlowAnalyzer
 
     private static void CollectCompilationUnitSummaries(SemanticModel model, string basePath, VisualBasicCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null)
     {
-        var operationNodes = root.DescendantNodes()
-            .Where(node => node is Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax or Microsoft.CodeAnalysis.VisualBasic.Syntax.AccessorBlockSyntax);
-        foreach (var node in operationNodes)
+        // Every body the language has: methods, constructors, operators and accessors.
+        foreach (var node in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax>())
         {
             var operation = OperationDepthGuard.GetOperation(model, node);
             if (operation is not null)
@@ -1212,9 +1211,8 @@ public static partial class DataFlowAnalyzer
 
     private static void AnalyzeCompilationUnit(SemanticModel model, VisualBasicCompilationUnitSyntax root, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null)
     {
-        var operationNodes = root.DescendantNodes()
-            .Where(node => node is Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax or Microsoft.CodeAnalysis.VisualBasic.Syntax.AccessorBlockSyntax);
-        foreach (var node in operationNodes)
+        // Every body the language has: methods, constructors, operators and accessors.
+        foreach (var node in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax>())
         {
             var operation = OperationDepthGuard.GetOperation(model, node);
             if (operation is not null)
@@ -1250,6 +1248,17 @@ public static partial class DataFlowAnalyzer
         var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
         var end = Math.Min(span.End, start + MaxInvalidSinkTextLength);
         return syntax.SyntaxTree.GetText().ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end));
+    }
+
+    /// <summary>
+    ///     The method a block belongs to. The block of a Visual Basic body starts at its
+    ///     <c>Sub</c> or <c>Function</c> statement, where the enclosing symbol is still the type,
+    ///     so the statement's declared symbol answers there.
+    /// </summary>
+    private static IMethodSymbol? MethodOfBlock(SemanticModel model, IBlockOperation block)
+    {
+        SyntaxNode? statement = (block.Syntax as Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax)?.BlockStatement;
+        return (statement is null ? model.GetEnclosingSymbol(block.Syntax.SpanStart) : model.GetDeclaredSymbol(statement)) as IMethodSymbol;
     }
 
     /// <summary>One argument of a call, under the index method summaries name its parameter by.</summary>
@@ -2806,7 +2815,7 @@ public static partial class DataFlowAnalyzer
             var previousMethod = _currentMethod;
             if (_currentMethod is null)
             {
-                _currentMethod = model.GetEnclosingSymbol(operation.Syntax.SpanStart) as IMethodSymbol;
+                _currentMethod = MethodOfBlock(model, operation);
             }
 
             // The fixpoint re-walks a caller only through its registered root; a root that is
@@ -3968,7 +3977,7 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitBlock(IBlockOperation operation)
         {
-            if (_currentMethod is null && model.GetEnclosingSymbol(operation.Syntax.SpanStart) is IMethodSymbol methodSymbol)
+            if (_currentMethod is null && MethodOfBlock(model, operation) is { } methodSymbol)
             {
                 _currentMethod = methodSymbol;
                 SeedMethodParameters(methodSymbol, operation.Syntax);

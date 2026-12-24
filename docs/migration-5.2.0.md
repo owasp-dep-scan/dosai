@@ -134,6 +134,19 @@ An argument passed by name is now matched to the parameter it names. `Run(progra
 label: "x")` was judged by the order the arguments were written in, which reported the wrong
 argument or none.
 
+## Visual Basic methods hand their flows to their callers (behavioral)
+
+The source pass did not know which method a Visual Basic body belongs to. No Visual Basic method
+had a summary, so a value passed to a helper that runs it, returned from a helper that reads it, or
+kept in a field gave no flow on a tree without a build. Those flows are now reported as they are
+for C#, and the nodes in a body carry `methodId`. The bodies of constructors and operators, which
+the source pass skipped, are read as well.
+
+A parameter that is a source is one node, at the declaration of its method, where each read of it
+used to be a source of its own. `Nodes` holds fewer sources for such a method, and a slice from a
+parameter starts at the line of the declaration. A Visual Basic call that does not bind is still
+judged by its text alone, so it reaches no summary.
+
 ## File copy sinks match the real copy surface (issue #163, behavioral)
 
 The default pattern pack matched the bare `CopyTo` name against every method and the `CopyTo(`
