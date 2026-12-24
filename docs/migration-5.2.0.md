@@ -329,6 +329,9 @@ plus the diagnostics additions.
   and members from outside the tree whose signature takes or returns a crypto type
   (`X509Certificate2` in `DataProtectionProvider.Create` or `UseHttps`) are still
   reported, as in 5.1.0.
+- `DOSAI-CRYPTO-INSECURE-RNG` has severity `Low`, down from `Medium`, for `System.Random` and
+  for `rand` and `srand`. Most uses of a non-cryptographic generator protect nothing, and the
+  rule does not see what the value is for. Its confidence stays `High` (issue #182).
 - The line fallback judges each word where it stands. A namespace, a `using` directive or an
   alias, a generic class, a `nameof` operand and a word in a longer string give no finding. A
   string counts when its whole value is an algorithm name, `"MD5"`, or such names joined by
