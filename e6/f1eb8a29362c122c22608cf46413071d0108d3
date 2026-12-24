@@ -1,0 +1,21 @@
+Dosai.Tests/ImplicitCallSeedTests.cs
+  s_9788a004718a02::t_dc8a2513b34ccc 1-168
+Dosai/SourceReachSeeds.cs
+  s_9788a004718a02::t_96cec6dd5c8fbb 43-45,73-85,88-90,152-165,168,170,173-174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e6f1eb8a29362c122c22608cf46413071d0108d3",
+  "prompts": {},
+  "sessions": {
+    "s_9788a004718a02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a783e512-a94e-4f41-96ab-da973cd5eb79",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
