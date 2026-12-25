@@ -106,7 +106,8 @@ dotnet test ./Dosai.sln
   `Dosai.Tests/Corpus/setup.sh` is skipped there, because no job runs that script.
 - Test what the documentation and the comments promise, with the case most likely to break it
   (issue #162).
-- Correct a comment or a sentence in `docs/` that the change makes false in the same commit.
+- Correct a comment, or a sentence in `docs/` or in this file, that the change makes false in the
+  same commit.
 
 ## Keeping the code easy to change
 
@@ -602,13 +603,16 @@ dotnet test ./Dosai.sln
   runtime's own files in a Blazor WebAssembly or self-contained output never join (issue #113):
   a `System.Private.*` name is skipped, and a copy that references `System.Private.CoreLib`
   never replaces a reference that does not (a second corlib beside a pack is CS0518). One set
-  serves the whole tree, so name the projects whose own closure has another version than the
+  serves a whole family, so name the projects whose own closure has another version than the
   bound copy (`PackageUrlResolver.UnionBindingDiagnostic` over `TreeBindings`), and report
   equal-version build-output files of other content: both are choices, not copies. Within the
   framework set, exactly one reference per assembly simple name survives, claimed in a
   fixed order - target-matched `Microsoft.NETCore.App.Ref` (only when its major differs from
   Dosai's own runtime), the tree's other packs sorted by name, then the process-wide set
-  filling. When a base reference pack owns the corlib, the fallback must not add its
+  filling. For a net4x or netstandard target, the reference assemblies found for it are the
+  whole framework set, except for the `netstandard` facades that some net4x packages lack: a
+  facade of Dosai's own runtime would take the place of a package's assembly (issue #154).
+  When a base reference pack owns the corlib, the fallback must not add its
   `System.Private.*` companions: a second `System.Private.CoreLib` of another major beside a
   pack's core makes every predefined type report CS0518. A missing pack is a diagnostic, never
   a failure, and the binding-failure diagnostic never advises restore/build for a pack problem.
@@ -637,10 +641,12 @@ dotnet test ./Dosai.sln
   file-based app (a C# file outside every project's directory that
   opens with `#!` or `#:` directives, or holds top-level statements) contributes the usings of
   the virtual project the SDK generates for it: `ImplicitUsings` enabled, the SDK's own target
-  framework, its `#:sdk` and `#:property` values (`FileBasedAppTests`). One compilation means
-  one union-merged set; disagreeing projects get
-  a diagnostic naming them, and a using that resolves nowhere errors alone - it never stops
-  other bindings (pinned by test).
+  framework, its `#:sdk` and `#:property` values (`FileBasedAppTests`). When projects disagree,
+  only the usings they all share are global. `CSharpSourceParser.Parse` writes the rest of a
+  project's set into each of its files, because one global set of them all made `ILogger`
+  ambiguous in a library beside a web project (issue #110). A diagnostic names the projects that
+  differ. A using that resolves nowhere errors alone - it never stops other bindings (pinned by
+  test).
 - Partition parsed C# trees through `ReferenceSources.Partition` before creating a
   compilation (methods, data-flow and crypto all do): reference-assembly source (GenAPI
   API-surface stubs, `throw null` bodies or the `aka.ms/api-review` header) loses its
