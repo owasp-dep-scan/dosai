@@ -73,3 +73,4 @@ public partial class PartialExplicit : Sized { public partial PartialExplicit();
 public partial class PartialExplicit { public partial PartialExplicit() : base(1) { } }
 public partial class PartialChained : Base { public partial PartialChained(); public PartialChained(int x) { } }
 public partial class PartialChained { public partial PartialChained() : this(1) { } }
+public class OfExtern : Base { [MethodImpl(MethodImplOptions.InternalCall)] public extern OfExtern(); }

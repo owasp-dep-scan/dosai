@@ -6652,8 +6652,9 @@ public static partial class Dosai
         /// <summary>Where a written constructor declared in <paramref name="tree" /> calls its base without saying so, or null.</summary>
         private static Location? WrittenImplicitBaseCall(IMethodSymbol constructor, SyntaxTree tree)
         {
-            var declaration = InitializerPart(constructor).DeclaringSyntaxReferences.FirstOrDefault();
-            if (declaration is null || declaration.SyntaxTree != tree)
+            var part = InitializerPart(constructor);
+            var declaration = part.DeclaringSyntaxReferences.FirstOrDefault();
+            if (declaration is null || declaration.SyntaxTree != tree || part.IsExtern)
             {
                 return null;
             }

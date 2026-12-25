@@ -364,6 +364,90 @@ public sealed class ImplicitCallTests
         Assert.Equal(new[] { "Chained..ctor(int)" }, Callers(slice, "Counter.Next()"));
     }
 
+    private const string RuntimeImplemented = "[MethodImpl(MethodImplOptions.InternalCall)]";
+
+    [Theory]
+    [InlineData("public Shape() { }", new[] { "Base..ctor()" })]
+    [InlineData(RuntimeImplemented + " public Shape() { }", new[] { "Base..ctor()" })]
+    [InlineData(RuntimeImplemented + " public extern Shape();", new string[0])]
+    [InlineData("public extern Shape();", new string[0])]
+    public void Methods_GiveAConstructorWithoutABodyNoBaseCall(string constructor, string[] calls)
+    {
+        var slice = Slice(
+            ("App.csproj", Project)
+            , ("Shape.cs", $$"""
+                using System.Runtime.CompilerServices;
+
+                namespace Shapes;
+
+                public class Base { public Base() { } }
+                public class Shape : Base { {{constructor}} }
+                """)
+        );
+
+        Assert.Equal(calls, Targets(slice, "Shape..ctor()"));
+    }
+
+    [Fact]
+    public void Methods_GiveAPartialConstructorWhoseImplementingPartIsExternNoBaseCall()
+    {
+        var slice = Slice(
+            ("App.csproj", Project)
+            , ("Declared.cs", """
+                namespace Shapes;
+
+                public class Base { public Base() { } }
+                public partial class Shape : Base { public partial Shape(); }
+                """)
+            , ("Implemented.cs", $$"""
+                using System.Runtime.CompilerServices;
+
+                namespace Shapes;
+
+                public partial class Shape { {{RuntimeImplemented}} public extern partial Shape(); }
+                """)
+        );
+
+        Assert.Empty(Targets(slice, "Shape..ctor()"));
+    }
+
+    [Theory]
+    [InlineData("", new[] { "Base..ctor()" })]
+    [InlineData("<MethodImpl(MethodImplOptions.InternalCall)>", new string[0])]
+    [InlineData("<MethodImpl(MethodCodeType:=MethodCodeType.Runtime)>", new string[0])]
+    public void Methods_GiveAVisualBasicConstructorWithoutABodyNoBaseCall(string attribute, string[] calls)
+    {
+        var slice = Slice(
+            ("App.vbproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Library</OutputType>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <RootNamespace></RootNamespace>
+                  </PropertyGroup>
+                </Project>
+                """)
+            , ("Shape.vb", $$"""
+                Imports System.Runtime.CompilerServices
+
+                Public Class Base
+                    Public Sub New()
+                    End Sub
+                End Class
+
+                Public Class Shape
+                    Inherits Base
+
+                    {{attribute}}
+                    Public Sub New()
+                    End Sub
+                End Class
+                """)
+        );
+
+        Assert.Equal(calls, Targets(slice, "Shape..ctor()"));
+    }
+
     [Fact]
     public void Methods_GiveAVirtualImplicitCallItsDispatchCandidates()
     {

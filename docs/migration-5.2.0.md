@@ -243,6 +243,7 @@ and positional patterns and implicit indexers read, the copy constructor of a `w
 the construction of a collection expression, and the base constructor call of a constructor that
 does not write one. The evidence of such a row says which construct made the compiler add it.
 Operators and pattern members of the framework give no row; a framework base constructor does.
+An `extern` constructor has no body and gets no base constructor call.
 
 The methods these calls reach leave `DeadCode`, and so do static constructors, which the runtime
 runs, and what the static constructor of a used type calls. A `nameof` operand is no longer
