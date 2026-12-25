@@ -34,6 +34,95 @@ dotnet test ./Dosai.sln
 | `Dosai/CSharpSourceParser.cs`        | Single C# parse entry point and language-version policy          |
 | `Dosai/UnionShapes.cs`               | C# 15 union case types and union switch review checks           |
 
+## Changing what a report says
+
+- Fix a decision in every place that makes it. Search first for the other code that decides the
+  same thing: the other commands (`methods`, `dataflows`, `crypto`), the source pass and the
+  assembly passes, C#, Visual Basic and F#, a call record and its edge. Move the decision into one
+  function that they all call, and give the reason in the commit message when one of them has to
+  differ. The data-flow pass lacked the mapping from `MoveNext` to its async method that the call
+  graph already had (issue #84).
+- When a search of the source can find a second copy of such a decision, add a test that fails on
+  one, as `ConfinedReadGuardTests` and `IlMethodBodyGuardTests` do.
+- Decide from what the code binds to: the symbol, its metadata or the file it comes from. Let a
+  name, a prefix or a regex over a line decide only where nothing binds, and give that result a
+  lower confidence. An enum member named `Main` became the entry point (issue #166).
+- Test a new key or id with two members it must keep apart, such as two overloads or two classes
+  with the same name. `Run(int)` and `Run(ref int)` had one id (issue #164).
+- Keep per project what the build decides per project: the target framework, the language version,
+  usings, aliases, package versions and routes. Test with two projects that differ in it, and
+  check that each gets the rows it gets when it is scanned alone. One project's implicit usings
+  made a type name in another project ambiguous, and the calls on that type did not bind
+  (issue #110).
+- The projects of one target family share a compilation. When that gives a project another answer
+  than it has alone, say so in a diagnostic.
+- Run every case an issue names on `main` and on your branch, the variants in its text as well as
+  its reproduction. Then try those of these that the change can affect and the issue leaves out:
+  an unbuilt, a restored and a built tree, the build output alone, a second project with another
+  target framework, C#, Visual Basic, F# and Razor files, both `--dependency-flows` modes, and
+  other ways to write the same code.
+- For each condition a fix adds or changes, run a case that was right before and that the
+  condition now reaches.
+- Compare the reports of `main` and of your branch on a built application, such as one that
+  `Dosai.Tests/Corpus/setup.sh` fetches, and explain in the pull request each kind of row that is
+  gone, new or changed. Ids such as `dfn1` come from a counter, so replace each with the path,
+  line, column and symbol it points at before you compare.
+- Before you remove or narrow a guard, a `catch` or a fallback, find the commit that added it with
+  `git log -S` or `git blame`, and read why.
+- Report what was left out. Code that skips a call, a type, a file or a flow of the scanned
+  application, or stops at a limit, counts it in `Diagnostics` in every command it affects. A
+  limit of 512 unresolved calls per file could hide a vulnerable package, and the diagnostic did
+  not say that calls were dropped (GHSA-wchq-qmxx-w7c6).
+- Before a diagnostic gives advice, follow the advice on the fixture and check that it helps
+  (issue #146).
+- Let a broken input cost only itself. Catch around the smallest part that can fail, such as one
+  call, one method or one file that cannot be parsed. Test with a broken input beside a good one,
+  whose rows must still be there (issue #64).
+
+## Reading an untrusted tree
+
+- Assume that any file in the scanned tree was written to attack or mislead the scan. Read
+  docs/THREAT_MODEL.md before a change that reads a file of the tree, writes a file, starts a
+  program or runs a regex over the tree's text.
+- Start a child process only with a path from `SafeProcess`, and pass it the excluded roots, as
+  `BuildPreparation` does (GHSA-8rm8-w5gm-mfc7, GHSA-vgqx-7wfc-vqv7).
+
+## Testing a change
+
+- See the test of a fix fail on the code without the fix, and read why it fails. A test that keeps
+  a right case right passes there, so break the code it guards once and see it fail.
+- Give a case that expects no row or no flow a twin that has one, in a tree of its own. A call
+  that does not bind can give the same empty answer.
+- Take what a report should say from the build, the running program or the framework's
+  documentation, not from an earlier report.
+- When a change affects which calls `methods` finds in the `.cs` files of a built project, add a
+  case under `Dosai.Tests/BuildReference/Cases`. `Dosai.Tests/BuildReference/README.md` says which
+  rows are compared.
+- Use a file that the real tool wrote as the fixture for `project.assets.json`, `*.deps.json` or
+  any other generated file, or copy its structure from one. A handwritten assets file had
+  `frameworks` at the root, where restore does not write it, and the test passed without the file
+  (issue #116).
+- Give every fix a test that runs in CI. A test that reads the applications from
+  `Dosai.Tests/Corpus/setup.sh` is skipped there, because no job runs that script.
+- Test what the documentation and the comments promise, with the case most likely to break it
+  (issue #162).
+- Correct a comment or a sentence in `docs/` that the change makes false in the same commit.
+
+## Keeping the code easy to change
+
+- Before you write a helper, search for code that already does the same, and share it.
+- Put a new analysis or provider in a file of its own and call it from the pipeline.
+  `DataFlow.cs`, `Dosai.cs` and `DataFlowAssembly.cs` are too long to read whole. Add to them only
+  what cannot stand on its own.
+- Group parameters that belong together in a record when a method would take more than seven.
+- Give each new kind of input one reader that every pass calls, the way method bodies have
+  `IlMethodBody.Read`.
+- Test a pass through its own entry point and assert on what it returns. Run a whole command in a
+  test only when the command is what the test is about.
+- Put a test helper that a second test class needs in a shared file such as `EmitFixture.cs`.
+- Leave the rest of the structure as it is. The static classes stay static, and code that the
+  change does not need stays where it is.
+
 ## Coding expectations
 
 - Prefer Roslyn `IOperation` over syntax-only analysis when semantic accuracy matters.
@@ -583,6 +672,10 @@ dotnet test ./Dosai.sln
 
 ## Data-flow performance notes
 
+- Measure a change to a loop over calls, edges or files on one input and on another twice as large,
+  and compare time and peak memory with `main`.
+- Inside such a loop, do not search a list, build a key string, walk the tree or reopen a file
+  (issue #152).
 - The `dataflows` CI smoke test intentionally analyzes the full `Dosai` source tree (`--path ./Dosai`) rather than a tiny fixture.
 - Preserve the current scaling optimizations in `Dosai/DataFlow.cs`: indexed pattern subsets (`DataFlowPatternIndex`), cached syntax text in the operation walker, edge de-duplication, and source-indexed outgoing edges for slice construction.
 - When adding new source/sink/passthrough/sanitizer matching, route repeated lookups through the pattern index and avoid calling `SyntaxNode.ToString()` unless the selected pattern kind needs code text.
@@ -642,7 +735,10 @@ When adding a new source/sink:
 1. Add a default pattern only if it is broadly useful for .NET security analysis.
 2. Add a focused test showing source-to-sink reachability.
 3. If the pattern compensates for unresolved references, document why.
-4. Prefer `Name` or `Method` pattern kinds for symbol-resolved APIs; use `Code` only as a fallback.
+4. Prefer a `Method` or `Symbol` pattern that names the declaring type for an API that binds. A
+   `Name` sink matches a call to any bound method with that name (issue #163). Test the pattern on a
+   class that implements the interface and on a generic type, whose name the two passes write
+   differently. For a sink whose reference may be missing, add a `Code` pattern with `UnboundOnly`.
 
 Two `DataFlowPattern` flags bound a pattern that stands in for a reference the tree could not
 resolve. `UnboundOnly` (sinks) restricts a pattern to a call whose target binds nothing, a member
