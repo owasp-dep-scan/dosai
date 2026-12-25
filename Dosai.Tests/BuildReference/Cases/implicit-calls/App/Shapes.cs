@@ -66,3 +66,10 @@ public abstract class Stream1 : IDisposable { public abstract void Dispose(); }
 public sealed class Stream2 : Stream1 { public override void Dispose() { } }
 public class Controller : Microsoft.AspNetCore.Mvc.ControllerBase { }
 public record Derived(int Y) : Rec(Y);
+public class Sized { public Sized() { } public Sized(int x) { } }
+public partial class PartialWritten : Base { public partial PartialWritten(); }
+public partial class PartialWritten { public partial PartialWritten() { } }
+public partial class PartialExplicit : Sized { public partial PartialExplicit(); }
+public partial class PartialExplicit { public partial PartialExplicit() : base(1) { } }
+public partial class PartialChained : Base { public partial PartialChained(); public PartialChained(int x) { } }
+public partial class PartialChained { public partial PartialChained() : this(1) { } }

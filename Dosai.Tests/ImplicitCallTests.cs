@@ -205,6 +205,20 @@ public sealed class ImplicitCallTests
     private static bool Calls(MethodsSlice slice, string caller, string target) =>
         slice.MethodCalls!.Any(call => call.EvidenceKind == AnalysisEvidenceKind.SourceRoslynDirect && Short(call.SourceId) == caller && Short(call.TargetId) == target);
 
+    private static string[] Targets(MethodsSlice slice, string caller) =>
+        slice.MethodCalls!
+            .Where(call => Short(call.SourceId) == caller)
+            .Select(call => Short(call.TargetId))
+            .Order()
+            .ToArray();
+
+    private static string[] Callers(MethodsSlice slice, string target) =>
+        slice.MethodCalls!
+            .Where(call => Short(call.TargetId) == target)
+            .Select(call => Short(call.SourceId))
+            .Order()
+            .ToArray();
+
     [Theory]
     [InlineData("Generated..ctor()", "Base..ctor()")]
     [InlineData("OfProtected..ctor()", "Hidden..ctor()")]
@@ -298,6 +312,56 @@ public sealed class ImplicitCallTests
             Assert.StartsWith(declared, line[(row.ColumnNumber - 1)..], StringComparison.Ordinal);
             Assert.Contains("compiler adds", row.Evidence[0].Description, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Methods_ReadAPartialConstructorsBaseCallFromItsImplementingPart()
+    {
+        var slice = Slice(
+            ("App.csproj", Project)
+            , ("Declared.cs", """
+                namespace Shapes;
+
+                public class Sized { public Sized() { } public Sized(int size) { } }
+                public partial class Explicit : Sized { public partial Explicit(); }
+                public partial class Implicit : Sized { public partial Implicit(); }
+                """)
+            , ("Implemented.cs", """
+                namespace Shapes;
+
+                public partial class Explicit { public partial Explicit() : base(5) { } }
+                public partial class Implicit { public partial Implicit() { } }
+                """)
+        );
+
+        Assert.Equal(new[] { "Sized..ctor(int)" }, Targets(slice, "Explicit..ctor()"));
+        Assert.Equal(new[] { "Sized..ctor()" }, Targets(slice, "Implicit..ctor()"));
+    }
+
+    [Fact]
+    public void Methods_GiveAFieldInitializersCallToTheConstructorAPartialConstructorChainsTo()
+    {
+        var slice = Slice(
+            ("App.csproj", Project)
+            , ("Declared.cs", """
+                namespace Shapes;
+
+                public static class Counter { public static int Next() => 1; }
+                public partial class Chained
+                {
+                    private readonly int _number = Counter.Next();
+                    public partial Chained();
+                    public Chained(int number) { }
+                }
+                """)
+            , ("Implemented.cs", """
+                namespace Shapes;
+
+                public partial class Chained { public partial Chained() : this(5) { } }
+                """)
+        );
+
+        Assert.Equal(new[] { "Chained..ctor(int)" }, Callers(slice, "Counter.Next()"));
     }
 
     [Fact]

@@ -136,7 +136,11 @@
     "App/Shapes.cs 66:21 Shapes.Stream1..ctor() SourceRoslynDirect",
     "App/Shapes.cs 67:14 Microsoft.AspNetCore.Mvc.ControllerBase..ctor() SourceRoslynDirect",
     "App/Shapes.cs 68:15 Shapes.Rec..ctor(Shapes.Rec) SourceRoslynDirect",
-    "App/Shapes.cs 68:32 Shapes.Rec..ctor(int) SourceRoslynDirect"
+    "App/Shapes.cs 68:32 Shapes.Rec..ctor(int) SourceRoslynDirect",
+    "App/Shapes.cs 71:39 Shapes.Base..ctor() SourceRoslynDirect",
+    "App/Shapes.cs 73:73 Shapes.Sized..ctor(int) SourceRoslynDirect",
+    "App/Shapes.cs 74:79 Shapes.Base..ctor() SourceRoslynDirect",
+    "App/Shapes.cs 75:71 Shapes.PartialChained..ctor(int) SourceRoslynDirect"
   ],
   "RowsNotInTheBuild": []
 }

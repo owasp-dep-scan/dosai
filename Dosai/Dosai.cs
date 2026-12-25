@@ -225,9 +225,16 @@ public static partial class Dosai
         return type.IsValueType ? [] : type.InstanceConstructors.Where(constructor => constructor.IsImplicitlyDeclared).ToArray();
     }
 
+    /// <summary>
+    ///     The part of a constructor that can hold its initializer: of a partial constructor, the
+    ///     implementing one.
+    /// </summary>
+    private static IMethodSymbol InitializerPart(IMethodSymbol constructor) =>
+        constructor.PartialImplementationPart ?? constructor;
+
     private static bool ChainsToAnotherConstructor(IMethodSymbol constructor, bool thisChainIsImplicit)
     {
-        foreach (var reference in constructor.DeclaringSyntaxReferences)
+        foreach (var reference in InitializerPart(constructor).DeclaringSyntaxReferences)
         {
             if (reference.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Initializer: { } initializer }
                 && initializer.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.ThisConstructorInitializer)
@@ -6645,7 +6652,7 @@ public static partial class Dosai
         /// <summary>Where a written constructor declared in <paramref name="tree" /> calls its base without saying so, or null.</summary>
         private static Location? WrittenImplicitBaseCall(IMethodSymbol constructor, SyntaxTree tree)
         {
-            var declaration = constructor.DeclaringSyntaxReferences.FirstOrDefault();
+            var declaration = InitializerPart(constructor).DeclaringSyntaxReferences.FirstOrDefault();
             if (declaration is null || declaration.SyntaxTree != tree)
             {
                 return null;
