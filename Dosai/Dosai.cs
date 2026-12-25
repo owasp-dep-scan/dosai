@@ -3604,7 +3604,7 @@ public static partial class Dosai
                     continue;
                 }
 
-                set.AddBuildOutput(offer, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
+                set.AddBuildOutput(offer);
             }
 
             if (family is null)

@@ -2326,13 +2326,6 @@ public static partial class CryptoAnalyzer
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
-        PortableExecutableReference? CreateReference(string referencePath)
-        {
-            if (!File.Exists(referencePath)) return null;
-            try { return CompilationReferenceSet.CreateFromTreeFile(referencePath); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException) { diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}"); return null; }
-        }
-
         void AddDiagnostic(string? diagnostic)
         {
             if (diagnostic is not null && !diagnostics.Contains(diagnostic, StringComparer.Ordinal))
@@ -2385,7 +2378,7 @@ public static partial class CryptoAnalyzer
             var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
-                set.AddBuildOutput(offer, CreateReference);
+                set.AddBuildOutput(offer);
             }
 
             var restoreOffers = family is null
@@ -2412,7 +2405,7 @@ public static partial class CryptoAnalyzer
             var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             // Restored-but-unbuilt trees: resolve the same package assemblies the compiler would
@@ -2444,7 +2437,7 @@ public static partial class CryptoAnalyzer
             // A family compiles against the output of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             foreach (var offer in partition.RestoreOffersFor(plan, path, references).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))

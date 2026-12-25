@@ -274,7 +274,7 @@ public sealed class FrameworkContext
         var csharpCompilations = new List<CSharpCompilation>();
         var csharpHomeByPath = new Dictionary<string, CSharpCompilation>(SafeFileRead.PathComparer);
         var compilationTrees = new SourceFamilies.CompilationTrees(keptByPath, implicitUsingsTree);
-        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
+        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition, context.Diagnostics))
         {
             // One compilation per (family, language version, issue #149): a bridged file is a
             // second tree of the same path, so the home map says which one a provider walks.
@@ -318,7 +318,7 @@ public sealed class FrameworkContext
         }
 
         var vbCompilations = new List<VisualBasicCompilation>();
-        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition))
+        foreach (var (plan, set) in FamilyReferenceSets(basePath, partition, context.Diagnostics))
         {
             var trees = new List<VisualBasicSyntaxTree>();
             foreach (var file in plan.VbFiles.Concat(plan.BridgeVbFiles))
@@ -352,7 +352,8 @@ public sealed class FrameworkContext
     ///     and restore-cache offers replayed into it (one reference per assembly name, highest
     ///     version first, issue #81).
     /// </summary>
-    private static List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)> FamilyReferenceSets(string basePath, SourceFamilies.PartitionPlan partition)
+    private static List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)> FamilyReferenceSets(
+        string basePath, SourceFamilies.PartitionPlan partition, List<FrameworkDiagnostic> diagnostics)
     {
         var sets = new List<(SourceFamilies.FamilyPlan Plan, List<MetadataReference> References)>();
         foreach (var plan in partition.Families)
@@ -360,7 +361,7 @@ public sealed class FrameworkContext
             var references = new CompilationReferenceSet(FrameworkReferences.ForFamily(basePath, plan.Moniker).References, basePath);
             foreach (var assemblyPath in EnumerateFilesSafe(basePath, Constants.AssemblyExtension).Where(assemblyPath => partition.Offers(plan, assemblyPath)))
             {
-                references.AddBuildOutput(assemblyPath, static assembly => CompilationReferenceSet.CreateFromTreeFile(assembly));
+                references.AddBuildOutput(assemblyPath);
             }
 
             // Restored-but-unbuilt trees: package DLLs from the NuGet cache, unpinned from bytes so
@@ -368,6 +369,14 @@ public sealed class FrameworkContext
             foreach (var cacheAssembly in partition.RestoreOffersFor(plan, basePath, references))
             {
                 references.AddRestoreCache(cacheAssembly, NuGetRestoreCache.TryCreateUnpinnedReference);
+            }
+
+            // C# and Visual Basic each build these sets, so the same line can come twice.
+            if (references.UnreadBuildOutputDiagnostic() is { } unread
+                && new FrameworkDiagnostic("context", unread) is var diagnostic
+                && !diagnostics.Contains(diagnostic))
+            {
+                diagnostics.Add(diagnostic);
             }
 
             sets.Add((plan, [.. references.References()]));

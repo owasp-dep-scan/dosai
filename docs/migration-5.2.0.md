@@ -294,6 +294,10 @@ plus the diagnostics additions.
 
 ### Methods
 
+- `methods` no longer fails when a build replaces or deletes an assembly of the tree during the
+  scan. `methods`, `dataflows` and `crypto` leave such a file out of the source compilation, and
+  one line in `Diagnostics` counts the files and names them relative to the scan root. It replaces
+  the `Could not add metadata reference` line of `dataflows` and `crypto`, which had the full path.
 - Assembly ids spell generic method arity (`Arity\`1`, `Arity\`2`), as source ids
   do: overloads that differ only by type-parameter count no longer share one
   call-graph node on an assembly-only scan (issue #164's review).

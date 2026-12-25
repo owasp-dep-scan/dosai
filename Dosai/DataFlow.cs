@@ -2478,24 +2478,6 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
-        PortableExecutableReference? CreateReference(string referencePath)
-        {
-            if (!File.Exists(referencePath))
-            {
-                return null;
-            }
-            try
-            {
-                // Build output is tree content: bytes through the confined open.
-                return CompilationReferenceSet.CreateFromTreeFile(referencePath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
-            {
-                diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}");
-                return null;
-            }
-        }
-
         // The reference sweep is best-effort: an input file can live anywhere, including
         // shared temp directories whose trees contain paths beyond the OS limit or
         // unreadable subtrees. Unreadable subtrees are skipped and reported; the scan
@@ -2553,7 +2535,7 @@ public static partial class DataFlowAnalyzer
             var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
-                set.AddBuildOutput(offer, CreateReference);
+                set.AddBuildOutput(offer);
             }
 
             var restoreOffers = family is null
@@ -2581,7 +2563,7 @@ public static partial class DataFlowAnalyzer
             var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             // Restored-but-unbuilt trees: the NuGet cache carries the same assemblies the compiler
@@ -2623,7 +2605,7 @@ public static partial class DataFlowAnalyzer
             // A family compiles against the output of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             foreach (var offer in partition.RestoreOffersFor(plan, path, references).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
