@@ -1,0 +1,28 @@
+Dosai.Tests/Issue155IlInventoryPathTests.cs
+  h_6a4cc5cdf68def 203-204
+Dosai.Tests/UnreadBuildOutputTests.cs
+  h_6a4cc5cdf68def 1-57
+Dosai/CompilationReferenceSet.cs
+  h_6a4cc5cdf68def 79,133-135,142-145,147,149-177,258-262
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 2381,2408,2440
+Dosai/DataFlow.cs
+  h_6a4cc5cdf68def 2538,2566,2608
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 3607
+Dosai/Frameworks/FrameworkContext.cs
+  h_6a4cc5cdf68def 277,321,355-356,364,374-381
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 297-300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b4107243a34d7790c583a108d18bb104426b4ea",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
