@@ -109,20 +109,49 @@ dotnet test ./Dosai.sln
 - Correct a comment, or a sentence in `docs/` or in this file, that the change makes false in the
   same commit.
 
-## Keeping the code easy to change
+## Keeping the code easy to read and change
 
+People maintain this code too. Someone who sees a file for the first time should be able to read,
+review and change it without an agent.
+
+- Keep a new method short enough to read whole, about 50 lines at most. Move each step of a longer
+  one to a method whose name says what the step does. Do the same with a step that you add
+  to a method that is already too long, such as `GetSourceMethods`, and add only the call there.
+- Name a type, method or variable for what it means to the code that uses it, and rename it in the
+  same commit when that changes. Name a `bool` for what is true, as `IsSingleFamily` does.
+- Write a comment only for what the code cannot show, such as a limit that Roslyn sets or why a
+  simpler line would be wrong. A few lines are enough. How the problem was found, what was
+  measured and what else was tried belong in the commit message or in `docs/`.
+- Write the plain version first, within the limits of the data-flow performance notes below. When a
+  measurement shows that it is too slow, put the faster one in a small type whose name says what
+  it does, and test it against the plain version, as `ReachabilityEquivalenceTests.cs` does.
 - Before you write a helper, search for code that already does the same, and share it.
-- Put a new analysis or provider in a file of its own and call it from the pipeline.
-  `DataFlow.cs`, `Dosai.cs` and `DataFlowAssembly.cs` are too long to read whole. Add to them only
-  what cannot stand on its own.
-- Group parameters that belong together in a record when a method would take more than seven.
+- Put a new type that is not nested in a file named after it, and call a new analysis or provider
+  from the pipeline. `DataFlow.cs`, `Dosai.cs` and `DataFlowAssembly.cs` are too long to read
+  whole. Add to them only what cannot stand on its own.
+- Group values that belong together in a record when a method would take more than seven parameters
+  or return more than three values.
+- Write the parameter's name at a literal `true` or `false` argument. When a `bool` parameter
+  chooses between two behaviours, use an enum or two methods instead.
+- Break a line before it passes 120 characters.
 - Give each new kind of input one reader that every pass calls, the way method bodies have
   `IlMethodBody.Read`.
-- Test a pass through its own entry point and assert on what it returns. Run a whole command in a
-  test only when the command is what the test is about.
-- Put a test helper that a second test class needs in a shared file such as `EmitFixture.cs`.
 - Leave the rest of the structure as it is. The static classes stay static, and code that the
   change does not need stays where it is.
+
+## Keeping the tests easy to read
+
+- Let a person see the whole case in the test: the source it scans, the one call it tests and the
+  result it expects. Keep only the lines of source that the case needs.
+- Name a test file and its class for what they test, and write the issue number in a comment. Add a
+  case to the file that already tests the same thing, whichever issue or review it comes from.
+- Make a temporary tree with `TempTree` and a build with `EmitFixture`. Put what a second test
+  class needs in such a shared file instead of copying it.
+- Test one thing in each test, and compare values with `Assert.Equal`, `Assert.Single` or
+  `Assert.Contains`. A failed `Assert.True` does not show what the report held. Give it a message
+  when none of the others fits.
+- Test a pass through its own entry point and assert on what it returns. Run a whole command in a
+  test only when the command is what the test is about.
 
 ## Coding expectations
 
