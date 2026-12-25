@@ -862,7 +862,7 @@ echo "==> Fixture ready at ${FIXTURE}"
 echo "==> issue128-libpacks (issue #128 repro: LibA/LibB and LibP/LibQ packed as local 1.0.0 packages, main, control and probe trees)"
 # Issue #128 reproduction: --dependency-flows reachable analyzes unreachable package
 # method bodies because the reach walk keys members by the namespace-joined type name
-# (Dosai/DataFlowAssembly.cs MethodKey/FieldKey through GetFullTypeName), and a nested
+# (Dosai/DataFlow/DataFlowAssembly.cs MethodKey/FieldKey through GetFullTypeName), and a nested
 # type has no namespace: every assembly's <>c is one key.
 #
 # Three trees under <corpus>/issue128-libpacks, each with its own local feed:

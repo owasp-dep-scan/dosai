@@ -217,7 +217,7 @@ def run_fixture(dll: Path, root: Path, workspace: Path, fixture: Fixture, timeou
 def copy_dataflow_self(root: Path, workspace: Path) -> Path:
     target = workspace / "dosai_dataflow_cs"
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(root / "Dosai" / "DataFlow.cs", target / "DataFlow.cs")
+    shutil.copy2(root / "Dosai" / "DataFlow" / "DataFlow.cs", target / "DataFlow.cs")
     return target
 
 

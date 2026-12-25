@@ -10,7 +10,7 @@ The harness:
 - generates small C# fixtures for CLI-to-command, interprocedural command, sanitized command, and file-read flows;
 - checks every graph edge references existing nodes;
 - checks expected sink categories are present or absent;
-- analyzes `Dosai/DataFlow.cs` as a self-analysis regression case;
+- analyzes `Dosai/DataFlow/DataFlow.cs` as a self-analysis regression case;
 - optionally analyzes the full `Dosai` source tree with `--include-dosai`.
 
 Examples:

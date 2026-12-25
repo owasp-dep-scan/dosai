@@ -16,23 +16,23 @@ dotnet test ./Dosai.sln
 
 ## Important source files
 
-| File                                 | Purpose                                                          |
-| ------------------------------------ | ---------------------------------------------------------------- |
-| `Dosai/Dosai.cs`                     | Main methods/source/callgraph extraction pipeline                |
-| `Dosai/DataFlow.cs`                  | Data-flow patterns, DTOs, Roslyn operation walker, slicing logic |
-| `Dosai/DataFlowExporter.cs`          | Mermaid/GraphML/GEXF data-flow export                            |
-| `Dosai/CallGraphExporter.cs`         | Mermaid/GraphML/GEXF call graph export                           |
-| `Dosai/ApiEndpoint.cs`               | API route and URL extraction                                     |
-| `Dosai/PackageUrlResolver.cs`        | NuGet PURL enrichment from assets/deps files                     |
-| `Dosai/CryptoAnalysis.cs`            | Crypto assets, misuse, reachability, and CBOM evidence           |
-| `Dosai/DataFlowAssembly.cs`          | IL-based data-flow reconstruction for assembly-only inputs       |
-| `Dosai/AssemblyCallGraphAnalyzer.cs` | IL call graph, delegate targets, dispatch resolution             |
-| `Dosai/LanguageFrontendAnalyzer.cs`  | F#, R, and VC++/C/C++ frontends                                  |
-| `Dosai/Transparency.cs`              | Derived review facts, agent context, reports, diffs              |
-| `Dosai/CommandLine.cs`               | CLI commands and options                                         |
-| `Dosai.Tests/DosaiTests.cs`          | Unit/integration tests                                           |
-| `Dosai/CSharpSourceParser.cs`        | Single C# parse entry point and language-version policy          |
-| `Dosai/UnionShapes.cs`               | C# 15 union case types and union switch review checks           |
+| File                                            | Purpose                                                          |
+| ----------------------------------------------- | ---------------------------------------------------------------- |
+| `Dosai/Dosai.cs`                                | Main methods/source/callgraph extraction pipeline                |
+| `Dosai/DataFlow/DataFlow.cs`                    | Data-flow patterns, DTOs, Roslyn operation walker, slicing logic |
+| `Dosai/Reports/DataFlowExporter.cs`             | Mermaid/GraphML/GEXF data-flow export                            |
+| `Dosai/Reports/CallGraphExporter.cs`            | Mermaid/GraphML/GEXF call graph export                           |
+| `Dosai/Frameworks/ApiEndpoint.cs`               | API route and URL extraction                                     |
+| `Dosai/References/PackageUrlResolver.cs`        | NuGet PURL enrichment from assets/deps files                     |
+| `Dosai/Crypto/CryptoAnalysis.cs`                | Crypto assets, misuse, reachability, and CBOM evidence           |
+| `Dosai/DataFlow/DataFlowAssembly.cs`            | IL-based data-flow reconstruction for assembly-only inputs       |
+| `Dosai/CallGraphs/AssemblyCallGraphAnalyzer.cs` | IL call graph, delegate targets, dispatch resolution             |
+| `Dosai/Source/LanguageFrontendAnalyzer.cs`      | F#, R, and VC++/C/C++ frontends                                  |
+| `Dosai/Reports/Transparency.cs`                 | Derived review facts, agent context, reports, diffs              |
+| `Dosai/CommandLine.cs`                          | CLI commands and options                                         |
+| `Dosai.Tests/DosaiTests.cs`                     | Unit/integration tests                                           |
+| `Dosai/Source/CSharpSourceParser.cs`            | Single C# parse entry point and language-version policy          |
+| `Dosai/Source/UnionShapes.cs`                   | C# 15 union case types and union switch review checks            |
 
 ## Changing what a report says
 
@@ -664,7 +664,7 @@ review and change it without an agent.
   process-wide set with a diagnostic).
 - Global usings come from `GlobalUsings` (issue #74), not a hardcoded list: per project, the
   SDK lists verified on disk (base C#, Web, Worker, Blazor Web Assembly, Windows Forms - see the
-  provenance comment in `Dosai/GlobalUsings.cs`; Razor and WPF add none), the project's and
+  provenance comment in `Dosai/Projects/GlobalUsings.cs`; Razor and WPF add none), the project's and
   nearest `Directory.Build.props/targets`' `<Using>` items (Include/Remove/Static/Alias;
   unevaluable conditions are applied with a diagnostic), and MSBuild's generated
   `obj/**/<Project>.GlobalUsings.g.cs` when it exists for the resolved target and is no older
@@ -721,7 +721,7 @@ review and change it without an agent.
 - Inside such a loop, do not search a list, build a key string, walk the tree or reopen a file
   (issue #152).
 - The `dataflows` CI smoke test intentionally analyzes the full `Dosai` source tree (`--path ./Dosai`) rather than a tiny fixture.
-- Preserve the current scaling optimizations in `Dosai/DataFlow.cs`: indexed pattern subsets (`DataFlowPatternIndex`), cached syntax text in the operation walker, edge de-duplication, and source-indexed outgoing edges for slice construction.
+- Preserve the current scaling optimizations in `Dosai/DataFlow/DataFlow.cs`: indexed pattern subsets (`DataFlowPatternIndex`), cached syntax text in the operation walker, edge de-duplication, and source-indexed outgoing edges for slice construction.
 - When adding new source/sink/passthrough/sanitizer matching, route repeated lookups through the pattern index and avoid calling `SyntaxNode.ToString()` unless the selected pattern kind needs code text.
 - When changing slice construction, keep it near-linear in trace size by using indexed edges; avoid scanning every graph edge for every slice.
 - Do not render an invocation's or receiver's text for every call without a cheap gate first
