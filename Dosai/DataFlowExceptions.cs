@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using CSharpSyntax = Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -55,6 +58,41 @@ public static partial class DataFlowAnalyzer
         "string", "bool", "char", "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "float",
         "double", "decimal", "System.Decimal"
     };
+
+    /// <summary>
+    ///     Whether an operand is passed to an <c>out</c> parameter of a call that does not bind,
+    ///     where only the C# keyword says so.
+    /// </summary>
+    private static bool IsWrittenAsOut(IOperation operand) =>
+        operand.Syntax.Parent is CSharpSyntax.ArgumentSyntax { RefKindKeyword.RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.OutKeyword };
+
+    /// <summary>
+    ///     Whether a parameter is an <c>out</c> one. Visual Basic calls it <c>ByRef</c> and keeps
+    ///     the metadata flag, or in source the attribute, apart.
+    /// </summary>
+    private static bool IsOutParameter(IParameterSymbol? parameter)
+    {
+        if (parameter is not { RefKind: RefKind.Ref, Language: LanguageNames.VisualBasic })
+        {
+            return parameter is { RefKind: RefKind.Out };
+        }
+
+        var declared = parameter.OriginalDefinition;
+        if (!declared.DeclaringSyntaxReferences.IsEmpty)
+        {
+            return declared.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.OutAttribute");
+        }
+
+        var module = declared.ContainingModule?.GetMetadata()?.GetMetadataReader();
+        var handle = MetadataTokens.EntityHandle(declared.MetadataToken);
+        return module is not null && handle is { Kind: HandleKind.Parameter, IsNil: false } &&
+            IsOutOnly(module.GetParameter((ParameterHandle)handle).Attributes);
+    }
+
+    /// <summary>Whether the callee only writes the parameter: <c>[In, Out]</c> on a <c>ref</c> one sets both flags.</summary>
+    private static bool IsOutOnly(ParameterAttributes attributes) =>
+        (attributes & (ParameterAttributes.In | ParameterAttributes.Out)) == ParameterAttributes.Out;
 
     /// <summary>
     ///     The getters that throw what the work behind them threw: <c>Task.Result</c> and
@@ -236,7 +274,7 @@ public static partial class DataFlowAnalyzer
 
             for (var index = 0; index < argumentTaints.Count; index++)
             {
-                if (arguments[index].Parameter is not { RefKind: RefKind.Out } && !IsInlineFunction(arguments[index].Value))
+                if (!IsOutParameter(arguments[index].Parameter) && !IsInlineFunction(arguments[index].Value))
                 {
                     _thrown.Add(argumentTaints[index]);
                 }
@@ -268,7 +306,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            foreach (var operand in operation.ChildOperations.Where(operand => !IsInlineFunction(operand)))
+            foreach (var operand in operation.ChildOperations.Where(operand => !IsInlineFunction(operand) && !IsWrittenAsOut(operand)))
             {
                 _thrown.Add(GetTaint(operand));
             }
@@ -381,7 +419,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            foreach (var argument in arguments.Where(argument => argument.Parameter is not { RefKind: RefKind.Out } && !IsInlineFunction(argument)))
+            foreach (var argument in arguments.Where(argument => !IsOutParameter(argument.Parameter) && !IsInlineFunction(argument)))
             {
                 _thrown.UnionWith(Derive(argument.Value));
             }
@@ -399,7 +437,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            foreach (var operand in operation.ChildOperations.Where(operand => !IsInlineFunction(operand)))
+            foreach (var operand in operation.ChildOperations.Where(operand => !IsInlineFunction(operand) && !IsWrittenAsOut(operand)))
             {
                 _thrown.UnionWith(Derive(operand));
             }

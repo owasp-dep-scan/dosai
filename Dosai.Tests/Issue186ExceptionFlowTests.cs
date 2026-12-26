@@ -119,6 +119,17 @@ public sealed class Issue186ExceptionFlowTests
             static void SummaryFinallyClean_NO() { WrapFinallyClean(Console.ReadLine()!); }
             static void WrapRethrow(string s) { try { try { throw new Exception(s); } catch (Exception) { throw; } } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryRethrow_YES() { WrapRethrow(Console.ReadLine()!); }
+
+            // An `out` argument's old value is not read by the method it is passed to; a `ref` one is.
+            static void Refill(out string s) { s = "x"; }
+            static void Check(ref string s) { if (s != "x") throw new ArgumentException(s); }
+            static void Mixed(string kept, out string s) { s = "x"; throw new ArgumentException(kept); }
+            static void OutOwnMethod_NO() { var t = Console.ReadLine()!; try { Refill(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutFrameworkMethod_NO() { var t = Console.ReadLine(); var d = new System.Collections.Generic.Dictionary<string, string>(); try { d.TryGetValue("key", out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutBesideArgument_YES() { var t = Console.ReadLine()!; string s; try { Mixed(t, out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void RefArgument_YES() { var t = Console.ReadLine()!; try { Check(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrapOut(ref string s) { try { Refill(out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void SummaryOut_NO() { var t = Console.ReadLine()!; WrapOut(ref t); }
         }
 
         public static class Guard
@@ -270,6 +281,34 @@ public sealed class Issue186ExceptionFlowTests
     [InlineData(OptimizationLevel.Release)]
     public void DataFlows_VoidCallThatThrows_HandsItsArgumentToTheCatchVariable(OptimizationLevel optimization) =>
         Assert.Contains(Analyze(optimization, LookupSource).Slices, slice => slice.SourceCategory == "cli" && slice.SinkCategory == "command");
+
+    // Only the definition of a method says that a parameter is `out`. It is looked up in the calling
+    // assembly and the framework; a library beside the application may read the old value, as
+    // Visual Basic allows, so that argument is still handed over.
+    [Fact]
+    public void DataFlows_OutArgumentOfALibrary_IsHandedToTheCatchVariable()
+    {
+        const string library = "namespace Lib { public static class Filler { public static void Fill(out string s) { s = \"x\"; } } }";
+        const string source = """
+            using System;
+            using System.Diagnostics;
+
+            public static class Program
+            {
+                public static void Main()
+                {
+                    var t = Console.ReadLine()!;
+                    try { Lib.Filler.Fill(out t); }
+                    catch (Exception e) { Process.Start(e.Message); }
+                }
+            }
+            """;
+        using var tree = new TempTree("issue186-library");
+        var lib = EmitFixture.Emit(tree.Root, "Lib", library, Path.Combine(tree.Root, "Lib.cs"));
+        var dll = EmitFixture.Emit(tree.Root, "App", source, Path.Combine(tree.Root, "Program.cs"), lib);
+
+        Assert.Single(DataFlowAnalyzer.Analyze(dll).Slices);
+    }
 
     // Inspected assemblies are untrusted: exception clauses whose offsets overlap, miss an
     // instruction boundary, run past the body or nest into each other must end the pass as any

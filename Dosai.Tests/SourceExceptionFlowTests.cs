@@ -51,6 +51,10 @@ public sealed class SourceExceptionFlowTests
             static void F32_UnboundCreation_YES() { var t = Console.ReadLine(); try { var m = new Missing(t); } catch (Exception e) { Process.Start(e.Message); } }
             static void F33_UnboundClean_NO() { var t = Console.ReadLine(); try { Missing.Load("a"); } catch (Exception e) { Process.Start(e.Message); } }
             static void F34_OutArgument_NO() { var t = Console.ReadLine(); var d = new System.Collections.Generic.Dictionary<string, string>(); var v = t; try { d.TryGetValue("a", out v); } catch (Exception e) { Process.Start(e.Message); } }
+            static void F36_UnboundOut_NO() { var t = Console.ReadLine(); try { Missing.Load(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void F37_UnboundRef_YES() { var t = Console.ReadLine(); try { Missing.Load(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrapUnboundOut(string s) { try { Missing.Load(out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void F38_SummaryUnboundOut_NO() { WrapUnboundOut(Console.ReadLine()!); }
             static void F35_Dynamic_YES() { var t = Console.ReadLine(); try { dynamic d = new object(); d.Load(t); } catch (Exception e) { Process.Start(e.Message); } }
 
             static void Wrap(string s) { try { if (s == "a") Environment.ExitCode = 2; } catch (Exception e) { Process.Start(e.Message); } }
@@ -160,6 +164,42 @@ public sealed class SourceExceptionFlowTests
                 Dim t = Console.ReadLine()
                 Try
                     Dim a = Sub() Throw New Exception(t)
+                Catch e As Exception
+                    Process.Start(e.Message)
+                End Try
+            End Sub
+
+            Sub Fill(<System.Runtime.InteropServices.Out> ByRef s As String)
+                s = "x"
+            End Sub
+
+            Sub Check(ByRef s As String)
+                Throw New Exception(s)
+            End Sub
+
+            Sub F09_OutOfFramework_NO()
+                Dim t = Console.ReadLine()
+                Dim d = New System.Collections.Generic.Dictionary(Of String, String)()
+                Try
+                    d.TryGetValue("key", t)
+                Catch e As Exception
+                    Process.Start(e.Message)
+                End Try
+            End Sub
+
+            Sub F10_OutAttribute_NO()
+                Dim t = Console.ReadLine()
+                Try
+                    Fill(t)
+                Catch e As Exception
+                    Process.Start(e.Message)
+                End Try
+            End Sub
+
+            Sub F11_ByRef_YES()
+                Dim t = Console.ReadLine()
+                Try
+                    Check(t)
                 Catch e As Exception
                     Process.Start(e.Message)
                 End Try

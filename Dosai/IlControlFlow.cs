@@ -391,6 +391,28 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
+    ///     The taints a call may put into an exception it raises: those of its arguments and its
+    ///     receiver, except the old value of an <c>out</c> argument, which the callee does not read.
+    /// </summary>
+    private static IEnumerable<TTaint> HandedOperands<TTaint>(MetadataReader reader, AssemblyInstruction instruction,
+        List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context) where TTaint : class
+    {
+        var count = Math.Min(OperandsHandedToHandlers(reader, instruction), stack.Count);
+        for (var depth = count; depth > 0; depth--)
+        {
+            if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context))
+            {
+                yield return taint;
+            }
+        }
+    }
+
+    /// <summary>Whether the operand <paramref name="depth" /> places below the top of the stack is passed to an <c>out</c> parameter.</summary>
+    private static bool IsOutArgument(MetadataReader reader, AssemblyInstruction instruction, int depth, AssemblyDataFlowContext context) =>
+        instruction.OpCode != OpCodes.Calli && instruction.Operand is int token && ResolveMember(reader, token) is { } member &&
+        depth <= member.ParameterCount && context.IsOutParameter(reader, token, member, member.ParameterCount - depth);
+
+    /// <summary>
     ///     How many values on top of the stack the instruction may put into an exception it raises:
     ///     a call's arguments and receiver, and nothing for any other instruction, for a getter
     ///     without parameters that throws nothing stored, for an implicit conversion, or for a

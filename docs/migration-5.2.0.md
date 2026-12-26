@@ -224,6 +224,13 @@ These hand over nothing: a comparison or a concatenation of strings, the text of
 conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the exception
 among the getters, because they throw what the work behind them threw.
 
+The old value of an `out` argument is not handed over, since C# does not let the called method
+read it. In an assembly only the definition of that method says that the parameter is `out`, and
+it is looked up in the calling assembly and in the framework. An `out` argument of a method in
+any other assembly is handed over like a `ref` one. Visual Basic and F# let a method read the old
+value of an `<Out>` parameter, and a flow through such a method is not reported when the
+definition is found.
+
 The same change finds flows that were missed. The body of a `catch ... when` was not analyzed at
 all, a value assigned in a `finally` block did not reach the code after it, and `throw;` handed
 nothing to an outer catch.
