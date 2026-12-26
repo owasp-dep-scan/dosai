@@ -1,0 +1,18 @@
+Dosai.Tests/FailedChainReceiverTests.cs
+  h_6a4cc5cdf68def 134-145
+Dosai/UnboundCalls.cs
+  h_6a4cc5cdf68def 677-680,713
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 320-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b93ffdb00dc68e3ee795b8106503d4a1700d22f2",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
