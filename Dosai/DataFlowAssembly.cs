@@ -3244,6 +3244,15 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
+            // A `ref` or `in` parameter holds the taint of what it points at, as in the body
+            // interpreter, so a read through it keeps that taint.
+            if (IsIndirectLoad(opCode))
+            {
+                state.Push(state.Pop());
+                flow.Enqueue(instructionIndex, state, worklist);
+                continue;
+            }
+
             if (IsArrayElementLoad(opCode))
             {
                 _ = state.Pop();

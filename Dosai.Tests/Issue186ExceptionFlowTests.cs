@@ -130,6 +130,14 @@ public sealed class Issue186ExceptionFlowTests
             static void RefArgument_YES() { var t = Console.ReadLine()!; try { Check(ref t); } catch (Exception e) { Process.Start(e.Message); } }
             static void WrapOut(ref string s) { try { Refill(out s); } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryOut_NO() { var t = Console.ReadLine()!; WrapOut(ref t); }
+
+            // A summary reads a parameter through its reference.
+            static void WrapRef(ref string s) { try { Lookup(s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void SummaryRef_YES() { var t = Console.ReadLine()!; WrapRef(ref t); }
+            static void WrapIn(in string s) { try { Lookup(s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void SummaryIn_YES() { var t = Console.ReadLine()!; WrapIn(in t); }
+            static void WrapRefBranch(ref bool b) { try { if (b) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
+            static void SummaryRefBranch_NO() { var t = Console.ReadLine() == "on"; WrapRefBranch(ref t); }
         }
 
         public static class Guard
