@@ -1,4 +1,5 @@
-using Depscan;
+using Depscan.Infrastructure;
+using Depscan.Model;
 using Xunit;
 
 namespace Dosai.Tests;

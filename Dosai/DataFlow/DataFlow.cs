@@ -6,6 +6,14 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
+using Depscan.Frameworks;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Reports;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Operations;
@@ -13,7 +21,7 @@ using Microsoft.CodeAnalysis.VisualBasic;
 using CSharpCompilationUnitSyntax = Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax;
 using VisualBasicCompilationUnitSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax.CompilationUnitSyntax;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 public enum DataFlowPatternTarget
 {

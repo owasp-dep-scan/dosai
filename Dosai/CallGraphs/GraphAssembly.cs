@@ -1,5 +1,8 @@
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Source;
 
-namespace Depscan;
+namespace Depscan.CallGraphs;
 
 /// <summary>
 ///     Shared call-graph assembly primitives: call-site de-duplication keys and the edge/node

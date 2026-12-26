@@ -1,6 +1,9 @@
 using System.Text.Json;
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.References;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     Tells the scanned application's own assemblies from the dependency assemblies a build copies

@@ -1,7 +1,8 @@
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using Depscan.Model;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     Type forwarders, followed the same way by every IL lookup that meets one: the summary

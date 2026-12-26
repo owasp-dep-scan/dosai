@@ -6,6 +6,16 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
+using Depscan.Frameworks;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Reports;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -21,6 +31,10 @@ using IdentifierNameSyntax = Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierName
 using InvocationExpressionSyntax = Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax;
 using MemberAccessExpressionSyntax = Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax;
 using ObjectCreationExpressionSyntax = Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax;
+using ConstructorInfo = Depscan.Model.ConstructorInfo;
+using EventInfo = Depscan.Model.EventInfo;
+using FieldInfo = Depscan.Model.FieldInfo;
+using PropertyInfo = Depscan.Model.PropertyInfo;
 
 namespace Depscan;
 

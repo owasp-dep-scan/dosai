@@ -1,10 +1,12 @@
 using System.Text.RegularExpressions;
-using Depscan.Frameworks;
+using Depscan.CallGraphs;
+using Depscan.Infrastructure;
+using Depscan.Model;
 using Microsoft.CodeAnalysis.VisualBasic;
 using VbAttributeSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax.AttributeSyntax;
 using VbMethodBlockSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax;
 
-namespace Depscan;
+namespace Depscan.Frameworks;
 
 public sealed class ApiEndpoint
 {

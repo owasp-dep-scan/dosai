@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Source;
 
 using System.Text;
 using Microsoft.CodeAnalysis;

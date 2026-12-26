@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Depscan;
+namespace Depscan.Model;
 
 public class NamedArgumentInfo
 {

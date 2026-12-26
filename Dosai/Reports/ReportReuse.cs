@@ -1,7 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
+using Depscan.Model;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     Lets <c>crypto</c> consume the <c>methods</c> and <c>dataflows</c> reports a caller has

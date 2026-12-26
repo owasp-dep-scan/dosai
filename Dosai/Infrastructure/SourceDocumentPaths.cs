@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Places a source document an assembly's PDB names in the scanned tree (issue #79), so a call

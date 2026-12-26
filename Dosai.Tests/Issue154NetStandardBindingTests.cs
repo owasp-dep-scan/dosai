@@ -1,4 +1,7 @@
 using Depscan;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Source;
 using Xunit;
 using Xunit.Sdk;
 

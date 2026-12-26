@@ -1,7 +1,8 @@
 using System.Globalization;
 using System.Text;
+using Depscan.DataFlow;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 public enum DataFlowExportFormat
 {

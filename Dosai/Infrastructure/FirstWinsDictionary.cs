@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 internal static class FirstWinsDictionary
 {

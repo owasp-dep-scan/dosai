@@ -1,8 +1,9 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
+using Depscan.Source;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Runs analysis work on a thread with a reserved-large stack. Two unbounded recursions live

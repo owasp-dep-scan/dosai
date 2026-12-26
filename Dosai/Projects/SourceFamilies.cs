@@ -1,9 +1,12 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using Depscan.Infrastructure;
+using Depscan.References;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     The per-family partition of a mixed tree's source files (issue #146). One compilation per

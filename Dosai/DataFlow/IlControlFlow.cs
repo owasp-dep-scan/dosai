@@ -2,7 +2,7 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Text;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 // Where control goes after an instruction, exception handling included, for the two abstract
 // interpreters of the IL data-flow pass (method bodies and method summaries). Exception tables

@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Model;
 
 /// <summary>
 ///     One constructor argument of a custom attribute, in a structured, lossless form

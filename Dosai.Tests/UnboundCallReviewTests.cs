@@ -1,4 +1,10 @@
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.References;
+using Depscan.Source;
 using Xunit;
 
 namespace Depscan.Tests;

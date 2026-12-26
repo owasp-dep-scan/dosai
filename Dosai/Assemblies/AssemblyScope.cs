@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Depscan.Infrastructure;
+using Depscan.References;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 internal static class AssemblyScope
 {

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
-using Depscan;
+using Depscan.DataFlow;
+using Depscan.Reports;
 using Json.Schema;
 using Xunit;
 

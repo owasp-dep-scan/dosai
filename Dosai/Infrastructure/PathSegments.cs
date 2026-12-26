@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Whether a value read from tree content may be used as one path segment. A

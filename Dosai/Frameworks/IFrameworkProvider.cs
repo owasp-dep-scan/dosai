@@ -1,3 +1,4 @@
+using Depscan.Reports;
 using Microsoft.CodeAnalysis;
 
 namespace Depscan.Frameworks;

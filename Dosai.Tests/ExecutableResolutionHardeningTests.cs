@@ -1,4 +1,5 @@
-using Depscan;
+using Depscan.Infrastructure;
+using Depscan.Source;
 using System.Runtime.Versioning;
 using Xunit;
 
@@ -221,7 +222,7 @@ public partial class DosaiTests
 
         var originalPath = Environment.GetEnvironmentVariable("PATH");
         var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
-        (List<Depscan.Method> Methods, List<Depscan.Dependency> Dependencies, List<Depscan.MethodCalls> Calls) result;
+        (List<Depscan.Model.Method> Methods, List<Depscan.Model.Dependency> Dependencies, List<Depscan.Model.MethodCalls> Calls) result;
         try
         {
             // npm and npx put every ancestor's node_modules/.bin on PATH; the reported scan

@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     The compilations a pipeline builds with a project's own assembly name (the alias plans

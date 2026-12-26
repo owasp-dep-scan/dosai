@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     Filters Dosai JSON with a compact query expression:

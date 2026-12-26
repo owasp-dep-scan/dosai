@@ -1,10 +1,11 @@
 using System.Globalization;
+using Depscan.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     Recognizes reference-assembly source - API-surface stubs such as dotnet/runtime's

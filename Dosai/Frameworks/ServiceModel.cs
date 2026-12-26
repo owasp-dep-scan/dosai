@@ -1,3 +1,7 @@
+using Depscan.CallGraphs;
+using Depscan.Infrastructure;
+using Depscan.Model;
+
 namespace Depscan.Frameworks;
 
 /// <summary>

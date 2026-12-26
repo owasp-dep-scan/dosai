@@ -3,6 +3,7 @@
 // from outside the root. Every swap is placed deterministically between the two steps, with no
 // timing race. Windows skips the link and FIFO cases (links need elevation, FIFOs do not exist).
 using Depscan;
+using Depscan.Infrastructure;
 using Xunit;
 
 namespace Depscan.Tests;

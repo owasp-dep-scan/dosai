@@ -1,7 +1,8 @@
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 // The operands that the source pass hands to a catch for a call the compiler adds. The IL pass sees
 // the call itself (OperandsHandedToHandlers), and the two must give the same answer.

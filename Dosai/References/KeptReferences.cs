@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     What the source compilations kept for each assembly simple name, by origin and assembly

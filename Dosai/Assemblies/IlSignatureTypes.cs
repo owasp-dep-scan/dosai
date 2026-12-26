@@ -1,7 +1,9 @@
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     Signature type rendering shared by the IL passes (the assembly data-flow pass of <see cref="DataFlowAnalyzer" />

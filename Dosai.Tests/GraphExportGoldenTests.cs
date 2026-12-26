@@ -1,6 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Depscan.CallGraphs;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Reports;
 using Xunit;
 
 namespace Depscan.Tests;

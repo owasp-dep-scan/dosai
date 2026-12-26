@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 // Real-world scans race with builds, editors, and sync clients: a source file can vanish
 // or be locked between enumeration and read. Analysis is best-effort, so unreadable files

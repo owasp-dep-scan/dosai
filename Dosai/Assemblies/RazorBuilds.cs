@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using Depscan.Infrastructure;
+using Depscan.Projects;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     The tree's own builds that hold calls no source file shows (issue #98). A <c>.razor</c> or

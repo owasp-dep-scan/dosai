@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Glob patterns for files and directories to leave out of a scan, relative to the scanned

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     Escapes text written into the XML exports (GraphML and GEXF node ids, labels, attribute

@@ -1,9 +1,11 @@
+using Depscan.CallGraphs;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 /// <summary>
 ///     What a program's source calls, reads and instantiates, named as metadata names it, for

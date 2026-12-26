@@ -1,10 +1,13 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using Depscan.Infrastructure;
+using Depscan.References;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     The compilations of the projects whose references carry an extern alias (issue #157,

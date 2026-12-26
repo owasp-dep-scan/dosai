@@ -1,7 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using Depscan.Infrastructure;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 public enum BuildPreparationMode
 {

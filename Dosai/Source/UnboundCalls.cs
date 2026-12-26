@@ -1,8 +1,10 @@
+using Depscan.Infrastructure;
+using Depscan.Projects;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>What a call site that did not bind cleanly still says about its target (issue #144).</summary>
 internal enum UnboundCallKind

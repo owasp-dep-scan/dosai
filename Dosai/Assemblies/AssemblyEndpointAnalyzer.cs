@@ -4,8 +4,14 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using Depscan.CallGraphs;
+using Depscan.Frameworks;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.Reports;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     HTTP endpoints of assembly-only inputs, read from metadata and IL: MVC controllers

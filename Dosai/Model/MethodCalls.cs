@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Model;
 
 public class MethodCalls
 {

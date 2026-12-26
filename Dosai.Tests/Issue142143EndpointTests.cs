@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Depscan;
+using Depscan.Frameworks;
+using Depscan.Model;
 using Xunit;
 
 namespace Dosai.Tests;

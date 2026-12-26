@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     A stable sort on the worker team: equal elements keep their input order, so the result is

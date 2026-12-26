@@ -1,7 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
+using Depscan.Frameworks;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 public sealed class AnalysisMetadata
 {

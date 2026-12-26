@@ -1,3 +1,6 @@
+using Depscan.Model;
+using Depscan.Reports;
+
 namespace Depscan.Frameworks;
 
 /// <summary>Result of one full framework analysis run: everything providers contributed plus detections.</summary>

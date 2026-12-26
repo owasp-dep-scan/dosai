@@ -4,8 +4,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.Source;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     One resolved package fact: which kind of source produced the purl, and for which project

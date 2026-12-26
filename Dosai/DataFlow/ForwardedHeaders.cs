@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 /// <summary>
 ///     Forwarded-header tracking, shared by the source walker and the assembly IL pass: request

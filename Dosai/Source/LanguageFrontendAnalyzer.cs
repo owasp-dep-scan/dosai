@@ -3,8 +3,11 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.References;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 public static partial class LanguageFrontendAnalyzer
 {

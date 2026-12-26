@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Depscan;
+using Depscan.Crypto;
 using Xunit;
 
 namespace Depscan.Tests;
@@ -22,13 +23,13 @@ public class RegexLinearTimeTests
     // one identifier or one rendered display string.
     private static readonly (Type DeclaringType, string Member, string Reason)[] Allowlist =
     [
-        (typeof(Depscan.DataFlowAnalyzer.ReDoSAnalyzer), "NestedQuantifierRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
-        (typeof(Depscan.DataFlowAnalyzer.ReDoSAnalyzer), "OverlappingAlternationRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
+        (typeof(Depscan.DataFlow.DataFlowAnalyzer.ReDoSAnalyzer), "NestedQuantifierRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
+        (typeof(Depscan.DataFlow.DataFlowAnalyzer.ReDoSAnalyzer), "OverlappingAlternationRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
         // The user-pattern matcher compiles --patterns regexes once with a match timeout; the
         // constructor is not a static Regex member, so this entry documents the reason the
         // timeout exists rather than excusing a scan.
 
-        (typeof(Depscan.GraphIdNormalizer), "PredefinedTypeNameRegex", "lookarounds have no NonBacktracking form; runs on rendered display strings, bounded by name length"),
+        (typeof(Depscan.CallGraphs.GraphIdNormalizer), "PredefinedTypeNameRegex", "lookarounds have no NonBacktracking form; runs on rendered display strings, bounded by name length"),
     ];
 
     [Fact]

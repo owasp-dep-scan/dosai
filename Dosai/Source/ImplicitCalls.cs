@@ -7,7 +7,7 @@ using CSharpForEachStatement = Microsoft.CodeAnalysis.CSharp.Syntax.CommonForEac
 using VisualBasicAwait = Microsoft.CodeAnalysis.VisualBasic.Syntax.AwaitExpressionSyntax;
 using VisualBasicForEach = Microsoft.CodeAnalysis.VisualBasic.Syntax.ForEachBlockSyntax;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>A method the compiler calls that no invocation, creation or accessor operation names.</summary>
 /// <param name="Method">The method, an extension method in its static form.</param>

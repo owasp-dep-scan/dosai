@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Depscan.Infrastructure;
+using Depscan.Source;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     Resolves the effective target framework(s) of a scan root, best-effort, by reading

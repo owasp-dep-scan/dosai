@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Crypto;
 
 /// <summary>
 ///     Reads a string that names an algorithm with its key size, mode or padding, as

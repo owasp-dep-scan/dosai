@@ -2,8 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.Json.Schema;
+using Depscan.DataFlow;
+using Depscan.Model;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     Generates the JSON Schema of the <c>methods</c> and <c>dataflows</c> reports (issue

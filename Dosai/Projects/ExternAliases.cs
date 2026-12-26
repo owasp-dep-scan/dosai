@@ -2,10 +2,12 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     The extern aliases a tree's C# projects give their references (issue #157), read the way

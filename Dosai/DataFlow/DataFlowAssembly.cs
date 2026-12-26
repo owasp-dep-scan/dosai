@@ -5,8 +5,15 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
+using Depscan.CallGraphs;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Reports;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 public static partial class DataFlowAnalyzer
 {

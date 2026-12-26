@@ -2,7 +2,7 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     C# 15 union types as the compiler defines them. A union declaration

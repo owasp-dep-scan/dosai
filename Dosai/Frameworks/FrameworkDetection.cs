@@ -1,3 +1,6 @@
+using Depscan.Infrastructure;
+using Depscan.References;
+
 namespace Depscan.Frameworks;
 
 /// <summary>One detected framework: identity, version when known, and how it was detected.</summary>

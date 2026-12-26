@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Depscan;
+namespace Depscan.CallGraphs;
 
 internal static class DispatchResolver
 {

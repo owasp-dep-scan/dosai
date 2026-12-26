@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text;
+using Depscan.CallGraphs;
+using Depscan.Model;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 public enum CallGraphExportFormat
 {

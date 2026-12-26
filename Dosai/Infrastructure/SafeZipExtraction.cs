@@ -1,6 +1,6 @@
 using System.IO.Compression;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 /// Outcome of extracting one archive entry: either the destination path it was written to, or

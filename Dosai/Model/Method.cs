@@ -1,4 +1,5 @@
-namespace Depscan;
+
+namespace Depscan.Model;
 
 public class Method
 {

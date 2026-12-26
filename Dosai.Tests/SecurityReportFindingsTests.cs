@@ -5,6 +5,11 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.References;
 using Xunit;
 
 namespace Depscan.Tests;

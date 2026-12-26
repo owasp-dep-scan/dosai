@@ -1,4 +1,8 @@
-namespace Depscan;
+using Depscan.CallGraphs;
+using Depscan.Frameworks;
+using Depscan.Reports;
+
+namespace Depscan.Model;
 
 public class MethodsSlice
 {

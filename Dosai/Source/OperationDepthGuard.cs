@@ -1,10 +1,11 @@
 using System.Runtime.CompilerServices;
+using Depscan.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using CSharpSyntax = Microsoft.CodeAnalysis.CSharp.Syntax;
 using VisualBasicSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     Keeps members whose syntax nests deeper than the analysis stack can carry away from the

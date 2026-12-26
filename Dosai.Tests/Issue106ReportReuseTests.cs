@@ -1,6 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Projects;
+using Depscan.Reports;
 using Xunit;
 
 namespace Dosai.Tests;

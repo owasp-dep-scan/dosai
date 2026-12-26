@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using Depscan.Infrastructure;
+using Depscan.Projects;
 using Microsoft.CodeAnalysis;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     The metadata references of one source compilation: the tree's framework references, then

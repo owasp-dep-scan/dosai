@@ -1,8 +1,9 @@
 using System.Runtime.CompilerServices;
+using Depscan.Model;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     Per-run memoization of every string rendered from a Roslyn symbol during source

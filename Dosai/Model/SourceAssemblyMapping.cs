@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Model;
 
 /// <summary>
 /// Represents a mapping between a source code element and its compiled representation in an assembly.

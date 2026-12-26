@@ -5,8 +5,10 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Depscan.Infrastructure;
+using Depscan.Projects;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 /// <summary>
 ///     The distinct managed assemblies among the files an IL pass is about to analyze: byte-identical

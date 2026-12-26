@@ -1,8 +1,11 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Reports;
 
-namespace Depscan;
+namespace Depscan.CallGraphs;
 
 /// <summary>
 ///     Normalization helpers for graph node ids shared by source/assembly id matching: IL ids

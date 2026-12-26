@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-namespace Depscan;
+namespace Depscan.Assemblies;
 
 internal static class IlMethodBody
 {

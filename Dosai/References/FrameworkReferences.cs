@@ -2,10 +2,13 @@ using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
-using FrameworkVersion = Depscan.FrameworkPreprocessorDefines.FrameworkVersion;
+using FrameworkVersion = Depscan.Source.FrameworkPreprocessorDefines.FrameworkVersion;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     The .NET framework metadata references every Roslyn compilation of analyzed source starts

@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     A parsed suppressions file: a JSON array of

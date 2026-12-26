@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Depscan;
+using Depscan.DataFlow;
+using Depscan.Reports;
 using Xunit;
 
 namespace Dosai.Tests;

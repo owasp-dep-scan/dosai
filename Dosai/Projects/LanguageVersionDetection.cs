@@ -1,7 +1,9 @@
 using System.Globalization;
+using Depscan.Infrastructure;
+using Depscan.Source;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     The C# language version an analyzed tree builds with, resolved best-effort the same way

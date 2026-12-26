@@ -1,8 +1,10 @@
 using System.Collections.Generic;
 using System.Globalization;
+using Depscan.Infrastructure;
+using Depscan.Projects;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Depscan;
+namespace Depscan.Source;
 
 /// <summary>
 ///     Preprocessor symbols the analysis treats as defined when interpreting conditional

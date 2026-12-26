@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Opt-in progress log for long analyses, written to stderr so stdout is never corrupted:

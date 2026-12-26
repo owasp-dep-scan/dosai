@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Depscan;
+using Depscan.Projects;
 using Xunit;
 
 namespace Depscan.Tests;

@@ -1,4 +1,4 @@
-namespace Depscan;
+namespace Depscan.Infrastructure;
 
 /// <summary>
 ///     Resolves the executables for the child processes Dosai itself starts: dotnet for

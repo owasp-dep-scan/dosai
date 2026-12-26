@@ -1,7 +1,8 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     The shared frameworks (beyond Microsoft.NETCore.App) a scan root references, detected

@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Depscan.Crypto;
+using Depscan.Model;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     The parsed value of the methods command's <c>--sections</c> option: which top-level

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Depscan.Model;
 using Dosai.Tests.Roadmap;
 using Microsoft.CodeAnalysis;
 using Xunit;

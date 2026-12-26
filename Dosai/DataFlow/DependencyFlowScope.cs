@@ -1,4 +1,6 @@
-namespace Depscan;
+using Depscan.Infrastructure;
+
+namespace Depscan.DataFlow;
 
 /// <summary>
 ///     How much of the dependency assemblies in a built tree the data-flow IL pass analyzes

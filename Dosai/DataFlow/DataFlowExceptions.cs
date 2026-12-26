@@ -6,7 +6,7 @@ using Microsoft.CodeAnalysis.Operations;
 using CSharpSyntax = Microsoft.CodeAnalysis.CSharp.Syntax;
 using VisualBasicSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax;
 
-namespace Depscan;
+namespace Depscan.DataFlow;
 
 // Exception flow of the source pass. A try hands its catch clauses the taint of what can raise an
 // exception inside it, by two rules that stand apart: a `throw` hands over the thrown value, and a

@@ -4,8 +4,9 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Depscan.Infrastructure;
 
-namespace Depscan;
+namespace Depscan.Reports;
 
 /// <summary>
 ///     Streams a result object as JSON byte-identical to

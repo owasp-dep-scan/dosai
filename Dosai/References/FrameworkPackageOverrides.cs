@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     The package versions a .NET framework supersedes (issue #148). A reference pack carries

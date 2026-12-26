@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Depscan;
+using Depscan.DataFlow;
 using Xunit;
 
 namespace Depscan.Tests;

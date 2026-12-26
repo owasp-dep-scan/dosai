@@ -1,5 +1,7 @@
 using System.Runtime.CompilerServices;
-using Depscan;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
 using Xunit;
 
 namespace Depscan.Tests;
@@ -400,7 +402,7 @@ global using global::Microsoft.Extensions.Logging;
 {"runtimeOptions": {"frameworks": [{"name": "Microsoft.AspNetCore.App", "version": "8.0.31"}]}}
 """);
 
-        var detected = Depscan.TreeFrameworks.Detect(fixture.Path).ToDictionary(framework => framework.Name, framework => framework.Evidence, StringComparer.OrdinalIgnoreCase);
+        var detected = Depscan.Projects.TreeFrameworks.Detect(fixture.Path).ToDictionary(framework => framework.Name, framework => framework.Evidence, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("Microsoft.AspNetCore.App", detected.Keys);
         Assert.Contains("Microsoft.WindowsDesktop.App.WPF", detected.Keys);
         Assert.DoesNotContain("Microsoft.NETCore.App", detected.Keys);

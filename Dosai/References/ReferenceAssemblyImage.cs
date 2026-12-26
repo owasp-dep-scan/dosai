@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     Recognizes reference assemblies before an inspection load context hands them to the

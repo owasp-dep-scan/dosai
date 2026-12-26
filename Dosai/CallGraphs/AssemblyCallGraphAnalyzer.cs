@@ -3,8 +3,13 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
 
-namespace Depscan;
+namespace Depscan.CallGraphs;
 
 internal static partial class AssemblyCallGraphAnalyzer
 {

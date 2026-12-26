@@ -1,10 +1,12 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Xml.Linq;
+using Depscan.Infrastructure;
+using Depscan.Projects;
 using Microsoft.CodeAnalysis;
 using System.Globalization;
 
-namespace Depscan;
+namespace Depscan.References;
 
 /// <summary>
 ///     Summary of one root's restore-output resolution, for diagnostics surfaces that report

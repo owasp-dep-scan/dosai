@@ -1,4 +1,5 @@
 using Depscan;
+using Depscan.Infrastructure;
 using Xunit;
 
 namespace Depscan.Tests;

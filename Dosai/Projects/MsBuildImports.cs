@@ -1,8 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
 
-namespace Depscan;
+namespace Depscan.Projects;
 
 /// <summary>
 ///     Models the part of MSBuild evaluation the project-property and item readers need: a
