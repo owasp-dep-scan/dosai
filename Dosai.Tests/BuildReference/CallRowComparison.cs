@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using Depscan;
+using Depscan.Model;
 
 namespace Dosai.Tests.BuildReference;
 

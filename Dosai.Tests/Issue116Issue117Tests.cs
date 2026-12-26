@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Depscan;
+using Depscan.Model;
+using Depscan.Projects;
 using Xunit;
 
 namespace Depscan.Tests;

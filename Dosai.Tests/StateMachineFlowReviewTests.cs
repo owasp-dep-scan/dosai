@@ -1,7 +1,9 @@
 using System.Reflection;
 using System.Text.Json;
 using Depscan;
+using Depscan.DataFlow;
 using Depscan.Frameworks;
+using Depscan.Model;
 using Dosai.Tests.Roadmap;
 using Microsoft.CodeAnalysis;
 using Xunit;

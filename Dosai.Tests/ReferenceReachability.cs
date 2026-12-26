@@ -1,6 +1,9 @@
 using System.Collections;
 using System.Globalization;
-using Depscan;
+using Depscan.CallGraphs;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Reports;
 
 namespace Dosai.Tests;
 

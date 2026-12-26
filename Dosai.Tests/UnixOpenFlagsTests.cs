@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using Depscan;
+using Depscan.Infrastructure;
 using Xunit;
 
 namespace Dosai.Tests;

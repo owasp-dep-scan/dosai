@@ -1,4 +1,12 @@
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Reports;
+using Depscan.Source;
 using System.Collections;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -378,14 +386,14 @@ public static class Program
         byte[] truncatedSwitchTargets = [0x45, 0x01, 0x00, 0x00, 0x00];
         byte[] excessiveSwitchCount = [0x45, 0x01, 0x10, 0x00, 0x00];
 
-        Assert.Equal(1, CountDecodedInstructions("Depscan.AssemblyCallGraphAnalyzer", validEmptySwitch));
-        Assert.Equal(1, CountDecodedInstructions("Depscan.DataFlowAnalyzer", validEmptySwitch));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.AssemblyCallGraphAnalyzer", negativeSwitchCount));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlowAnalyzer", negativeSwitchCount));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.AssemblyCallGraphAnalyzer", truncatedSwitchTargets));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlowAnalyzer", truncatedSwitchTargets));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.AssemblyCallGraphAnalyzer", excessiveSwitchCount));
-        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlowAnalyzer", excessiveSwitchCount));
+        Assert.Equal(1, CountDecodedInstructions("Depscan.CallGraphs.AssemblyCallGraphAnalyzer", validEmptySwitch));
+        Assert.Equal(1, CountDecodedInstructions("Depscan.DataFlow.DataFlowAnalyzer", validEmptySwitch));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.CallGraphs.AssemblyCallGraphAnalyzer", negativeSwitchCount));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlow.DataFlowAnalyzer", negativeSwitchCount));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.CallGraphs.AssemblyCallGraphAnalyzer", truncatedSwitchTargets));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlow.DataFlowAnalyzer", truncatedSwitchTargets));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.CallGraphs.AssemblyCallGraphAnalyzer", excessiveSwitchCount));
+        Assert.Equal(0, CountDecodedInstructions("Depscan.DataFlow.DataFlowAnalyzer", excessiveSwitchCount));
     }
 
     [Fact]

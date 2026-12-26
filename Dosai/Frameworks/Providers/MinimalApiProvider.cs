@@ -1,3 +1,6 @@
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Reports;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 

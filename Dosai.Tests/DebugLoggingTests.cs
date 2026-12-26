@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Depscan;
+using Depscan.Infrastructure;
 using Xunit;
 
 namespace Dosai.Tests;

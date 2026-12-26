@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Depscan;
+using Depscan.Crypto;
 using Xunit;
 
 namespace Depscan.Tests;

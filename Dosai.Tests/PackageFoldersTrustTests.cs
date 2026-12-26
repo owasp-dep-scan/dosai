@@ -1,4 +1,6 @@
 using Depscan;
+using Depscan.Projects;
+using Depscan.References;
 using Xunit;
 
 namespace Depscan.Tests;

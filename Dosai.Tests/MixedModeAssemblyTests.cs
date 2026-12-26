@@ -1,5 +1,8 @@
 using System.Reflection.Metadata;
-using Depscan;
+using Depscan.Assemblies;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
 using Xunit;
 using static Dosai.Tests.MixedModeAssemblyFixture;
 

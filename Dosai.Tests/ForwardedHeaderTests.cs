@@ -1,4 +1,4 @@
-using Depscan;
+using Depscan.DataFlow;
 using Dosai.Tests.Roadmap;
 using Xunit;
 

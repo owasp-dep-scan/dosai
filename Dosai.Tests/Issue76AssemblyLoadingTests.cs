@@ -1,4 +1,8 @@
 using Depscan;
+using Depscan.Assemblies;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using System.Reflection;

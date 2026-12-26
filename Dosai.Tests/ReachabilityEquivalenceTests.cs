@@ -1,5 +1,7 @@
 using System.Text.Json;
-using Depscan;
+using Depscan.CallGraphs;
+using Depscan.Model;
+using Depscan.Reports;
 using Xunit;
 
 namespace Dosai.Tests;

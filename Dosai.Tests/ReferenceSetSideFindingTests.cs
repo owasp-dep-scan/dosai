@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using Depscan;
+using Depscan.Model;
+using Depscan.References;
 using Dosai.Tests.Roadmap;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;

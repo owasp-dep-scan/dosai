@@ -1,4 +1,4 @@
-using Depscan;
+using Depscan.Crypto;
 
 namespace Dosai.Tests;
 

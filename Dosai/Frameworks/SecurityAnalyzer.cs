@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Depscan.Infrastructure;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;

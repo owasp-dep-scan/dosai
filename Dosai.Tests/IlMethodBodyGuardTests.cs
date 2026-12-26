@@ -8,7 +8,7 @@ public class IlMethodBodyGuardTests
     public void MethodBodies_AreReadOnlyThroughIlMethodBody()
     {
         var violations = DosaiSourceTree.CodeLines()
-            .Where(entry => entry.RelativePath != "Dosai/IlMethodBody.cs" && entry.Line.Contains("GetMethodBody", StringComparison.Ordinal))
+            .Where(entry => entry.RelativePath != "Dosai/Assemblies/IlMethodBody.cs" && entry.Line.Contains("GetMethodBody", StringComparison.Ordinal))
             .Select(entry => $"{entry.RelativePath}: {entry.Line}")
             .ToList();
 

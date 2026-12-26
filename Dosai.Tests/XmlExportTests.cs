@@ -1,6 +1,10 @@
 using System.Security;
 using System.Xml;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Reports;
 using Xunit;
+using XmlText = Depscan.Reports.XmlText;
 
 namespace Depscan.Tests;
 

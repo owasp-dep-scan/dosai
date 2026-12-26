@@ -1,4 +1,9 @@
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Projects;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 

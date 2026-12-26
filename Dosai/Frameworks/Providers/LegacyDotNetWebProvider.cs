@@ -1,4 +1,7 @@
 using System.Xml.Linq;
+using Depscan.Infrastructure;
+using Depscan.Model;
+using Depscan.Reports;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;

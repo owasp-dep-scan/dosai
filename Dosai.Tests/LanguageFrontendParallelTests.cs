@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Depscan;
+using Depscan.Source;
 using Xunit;
 
 namespace Dosai.Tests;

@@ -1,6 +1,10 @@
 using System.Collections;
 using System.Reflection;
 using System.Text.Json;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Projects;
+using Depscan.Reports;
 using Xunit;
 
 namespace Depscan.Tests;
