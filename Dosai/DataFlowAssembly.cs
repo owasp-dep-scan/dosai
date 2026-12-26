@@ -2108,6 +2108,7 @@ public static partial class DataFlowAnalyzer
         var flow = new IlControlFlow<AssemblyMethodState, AssemblyTaint>(instructions, instructionIndexByOffset, exceptionRegions);
         var worklist = new Queue<(int Index, AssemblyMethodState State)>();
         var visitCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var taintKeys = new TaintKeys();
         var budgetReported = false;
         worklist.Enqueue((0, initialState));
 
@@ -2119,7 +2120,7 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            var visitKey = $"{instructionIndex}:{state.Signature()}";
+            var visitKey = $"{instructionIndex}:{state.Signature(taintKeys)}";
             visitCounts.TryGetValue(visitKey, out var visitCount);
             // Silent truncation understates results; the state budget is reported once per
             // method so a missing flow can be told apart from a clean one. The per-state 2-visit
@@ -6422,18 +6423,26 @@ public static partial class DataFlowAnalyzer
             foreach (var (key, value) in Fields) clone.Fields[key] = value;
             return clone;
         }
-        public string Signature() => string.Join('|', Stack.Select(TaintSignature)) + ";L=" + SlotSignature(Locals, LocalOrigins, TaintSignature) + ";A=" + SlotSignature(Arguments, ArgumentOrigins, TaintSignature) + FieldSignature() + Regions.Signature(TaintSignature);
+        public string Signature(TaintKeys keys) =>
+            string.Join('|', Stack.Select(keys.KeyOf)) +
+            ";L=" + SlotSignature(Locals, LocalOrigins, keys.KeyOf) +
+            ";A=" + SlotSignature(Arguments, ArgumentOrigins, keys.KeyOf) +
+            FieldSignature(keys) + Regions.Signature(keys.KeyOf);
 
         // What a field written on this path reads differently from one never written: a clean
         // value that hides a taint, and a taint in an object this method built. A taint in any
         // other field is stored for the program, so both paths read it, and a clean value with
         // nothing to hide reads clean on both. A state for each of those ran async bodies into
         // the state budget.
-        private string FieldSignature()
+        private string FieldSignature(TaintKeys keys)
         {
-            var fields = Fields.Where(field => HidingFields.Contains((null, field.Key))).OrderBy(field => field.Key, StringComparer.Ordinal).Select(field => $"{field.Key}:{TaintSignature(field.Value)}")
+            var fields = Fields.Where(field => HidingFields.Contains((null, field.Key)))
+                .OrderBy(field => field.Key, StringComparer.Ordinal)
+                .Select(field => $"{field.Key}:{keys.KeyOf(field.Value)}")
                 .Concat(InstanceFields.Where(field => field.Value.Taint is not null || HidingFields.Contains((field.Key.Origin, field.Key.Field))).OrderBy(field => field.Key.Origin).ThenBy(field => field.Key.Field, StringComparer.Ordinal)
-                    .Select(field => string.Create(CultureInfo.InvariantCulture, $"{field.Key.Origin}.{field.Key.Field}:{TaintSignature(field.Value.Taint)}")));
+                    .Select(field => string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{field.Key.Origin}.{field.Key.Field}:{keys.KeyOf(field.Value.Taint)}")));
             var signature = string.Join(',', fields);
             return signature.Length == 0 ? string.Empty : ";F=" + signature;
         }
@@ -6593,6 +6602,46 @@ public static partial class DataFlowAnalyzer
         { IsAddress: true } address => $"addr:{address.LocalSlot ?? -1}:{address.ArgumentSlot ?? -1}",
         _ => string.Join('+', taint.NodeIds.Order(StringComparer.Ordinal)) + (taint.SanitizedFor is { Count: > 0 } sanitized ? "~" + string.Join('+', sanitized.Order(StringComparer.OrdinalIgnoreCase)) : string.Empty)
     };
+
+    /// <summary>
+    ///     A short key for each taint of one method body: two taints get the same key exactly when
+    ///     their <see cref="TaintSignature" /> is the same. The signature names every node the value
+    ///     has passed, so it is rendered once per taint object.
+    /// </summary>
+    private sealed class TaintKeys
+    {
+        // By object: no code changes a taint after it is made.
+        private readonly Dictionary<AssemblyTaint, string> _byTaint = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, string> _bySignature = new(StringComparer.Ordinal);
+
+        public string KeyOf(AssemblyTaint? taint)
+        {
+            if (taint is null)
+            {
+                return TaintSignature(taint);
+            }
+
+            if (!_byTaint.TryGetValue(taint, out var key))
+            {
+                key = KeyOfSignature(TaintSignature(taint));
+                _byTaint[taint] = key;
+            }
+
+            return key;
+        }
+
+        private string KeyOfSignature(string signature)
+        {
+            if (!_bySignature.TryGetValue(signature, out var key))
+            {
+                key = _bySignature.Count.ToString(CultureInfo.InvariantCulture);
+                _bySignature[signature] = key;
+            }
+
+            return key;
+        }
+    }
+
     // Only parameters (and whether a source is held) tell summary states apart: field reads are
     // on almost every path of an instance method, and telling states apart by them ran large
     // package bodies into the state budget. A field read joins whichever state reaches it first.
