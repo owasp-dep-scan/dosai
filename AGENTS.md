@@ -422,7 +422,9 @@ review and change it without an agent.
   Both interpreters queue successors only through `IlControlFlow`, which owns exception regions:
   handlers, filters, the finally blocks a `leave` exits and what a `rethrow` raises again. Read
   what a call hands to a handler (`HandedToHandlers`) before the call pops its operands. The
-  source pass keeps the same exception rule in `DataFlowExceptions.cs`; change the two together.
+  source pass keeps the same exception rule in `DataFlowExceptions.cs`, and in
+  `UnwrittenCallOperands.cs` for the calls the compiler adds; change them together. The members
+  that hand over nothing are listed once, in `NeverRaisesItsOperands`.
 - A call that the compiler adds comes from `ImplicitCalls`, which the call graph and
   `SourceReachSeeds` share. Add a new construct there, never in one of them alone, and add it to
   the `implicit-calls` case of the build reference tests.

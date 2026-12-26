@@ -215,9 +215,14 @@ caught exception became a flow, although the exception held nothing from outside
 takes the taint of the thrown value, and of the arguments and the receiver of the calls and
 object creations inside its try. An indexer, a property setter, a user-defined operator, a
 `foreach` and an `await` are calls as well: a missing dictionary key is in the message of its
-`KeyNotFoundException`. A comparison or a concatenation of strings, an implicit conversion and a
-getter without parameters hand over nothing, except `Task.Result` and `Lazy.Value`, which throw
-what the work behind them threw.
+`KeyNotFoundException`. So are a range, an index from the end of a list, a list, slice or
+positional pattern that reads an element, a deconstruction, and the `ToString()` that an
+interpolated string or a concatenation calls on an object.
+
+These hand over nothing: a comparison or a concatenation of strings, the text of a number, a
+`char` or a `bool`, a tuple, a conversion to `int?`, a `switch` on text, a `lock`, an implicit
+conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the exception
+among the getters, because they throw what the work behind them threw.
 
 The same change finds flows that were missed. The body of a `catch ... when` was not analyzed at
 all, a value assigned in a `finally` block did not reach the code after it, and `throw;` handed
@@ -232,7 +237,9 @@ The source pass, which had no rule for exceptions, now follows the same one in C
 Basic, so a tree that is not built reports the flows through a caught exception that its build
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
 One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
-that overwrites a tainted value with a clean one does not end the flow.
+that overwrites a tainted value with a clean one does not end the flow. The two passes also differ
+where the compiler writes an interpolated string as `String.Format`, as Visual Basic does and C#
+does for .NET Framework: the assembly pass then hands over numbers and strings as well.
 
 ## The call graph lists the calls the compiler adds (issue #176, behavioral)
 

@@ -8,18 +8,53 @@ namespace Depscan;
 // Exception flow of the source pass. A try hands its catch clauses the taint of what can raise an
 // exception inside it, by two rules that stand apart: a `throw` hands over the thrown value, and a
 // call or object creation hands over its arguments and receiver. An indexer, a property setter, a
-// user-defined operator, a `foreach` and an `await` are calls too. What a nested try collects reaches
+// user-defined operator, a `foreach` and an `await` are calls too, and so are the other constructs
+// that UnwrittenCallOperands.cs lists. What a nested try collects reaches
 // the enclosing tries as well, since exception types are not compared, and that covers `throw;`.
 public static partial class DataFlowAnalyzer
 {
-    /// <summary>
-    ///     The <see cref="string" /> members, and the span over a whole string or array, that cannot
-    ///     raise an exception carrying their operands. The IL pass applies the same list.
-    /// </summary>
+    /// <summary>Whether a method is one that <see cref="NeverRaisesItsOperands" /> names, for the source pass.</summary>
     private static bool CannotRaiseItsOperands(ISymbol member) =>
-        member.ContainingType?.SpecialType == SpecialType.System_String &&
-        member.Name is "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "Length" or "Concat" ||
-        member is IMethodSymbol { Name: "AsSpan", ContainingType: { Name: "MemoryExtensions", ContainingNamespace.Name: "System" } } span && (span.ReducedFrom ?? span).Parameters.Length == 1;
+        member is IMethodSymbol { ContainingType: { ContainingNamespace: { } declaring } type } method &&
+        NeverRaisesItsOperands($"{declaring.ToDisplayString()}.{type.MetadataName}", method.Name, (method.ReducedFrom ?? method).Parameters.Length);
+
+    /// <summary>
+    ///     The framework members, and the hash the compiler generates for a <c>switch</c> on text,
+    ///     that cannot raise an exception carrying their operands. Both passes ask, the IL pass
+    ///     with a type name that may have type arguments.
+    /// </summary>
+    private static bool NeverRaisesItsOperands(string containingType, string member, int parameterCount) =>
+        containingType.Split('`', '<')[0] switch
+        {
+            "System.String" => member is "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty"
+                    or "IsNullOrWhiteSpace" or "get_Chars" or "get_Length" or "Concat"
+                || member == "ToString" && parameterCount == 0,
+            // The conversion of a string or an array to a span.
+            "System.MemoryExtensions" => member == "AsSpan" && parameterCount == 1,
+            "System.ValueTuple" => member == ".ctor",
+            "System.Nullable" => member is ".ctor" or "GetValueOrDefault",
+            "System.Threading.Monitor" => member is "Enter" or "TryEnter" or "Exit",
+            // Only formatting the string later calls the arguments.
+            "System.Runtime.CompilerServices.FormattableStringFactory" => member == "Create",
+            // The name itself starts with '<'.
+            "" => containingType.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal)
+                && member.StartsWith("Compute", StringComparison.Ordinal) && member.EndsWith("Hash", StringComparison.Ordinal),
+            var type => member == "ToString" && parameterCount == 0 && PlainValueTypes.Contains(type)
+        };
+
+    /// <summary>The types beside <see cref="string" /> whose text the framework writes without an exception that holds the value.</summary>
+    private static readonly HashSet<string> PlainValueTypes = new(StringComparer.Ordinal)
+    {
+        "System.Boolean", "System.Char", "System.SByte", "System.Byte", "System.Int16", "System.UInt16", "System.Int32",
+        "System.UInt32", "System.Int64", "System.UInt64", "System.Single", "System.Double", "System.Decimal"
+    };
+
+    /// <summary>The same types and <see cref="string" />, as the IL pass spells them in a signature.</summary>
+    private static readonly HashSet<string> PlainValueKeywords = new(StringComparer.Ordinal)
+    {
+        "string", "bool", "char", "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "float",
+        "double", "decimal", "System.Decimal"
+    };
 
     /// <summary>
     ///     The getters that throw what the work behind them threw: <c>Task.Result</c> and
@@ -59,53 +94,6 @@ public static partial class DataFlowAnalyzer
     ///     the square of the chain's length.
     /// </summary>
     private static bool IsReadAsReceiver(IOperation receiver) => receiver is not IInvocationOperation { Instance: IInvocationOperation };
-
-    /// <summary>
-    ///     What an operation that calls a method without being written as a call hands to the
-    ///     handlers. A getter without parameters and an implicit conversion hand over nothing,
-    ///     as in the IL pass (<see cref="OperandsHandedToHandlers" />). The left end of a chain
-    ///     of indexers or operators is left to its inner links, as <see cref="IsReadAsReceiver" />
-    ///     leaves that of a chain of calls.
-    /// </summary>
-    private static IEnumerable<IOperation> OperandsOfUnwrittenCall(IOperation operation)
-    {
-        switch (operation)
-        {
-            case IPropertyReferenceOperation property when property.Property.ContainingType?.SpecialType != SpecialType.System_String:
-                var written = ImplicitCalls.Access(property).Writes && property.Property.SetMethod is not null;
-                if (property.Arguments.IsEmpty && !written &&
-                    !(property.Property.GetMethod is { } getter && RethrowsStoredException(getter.ContainingType.OriginalDefinition.ToDisplayString(), getter.Name)))
-                {
-                    return [];
-                }
-
-                var operands = property.Arguments.Select(argument => argument.Value);
-                if (property.Instance is { } instance && instance is not IPropertyReferenceOperation { Instance: IPropertyReferenceOperation { Arguments.IsEmpty: false } })
-                {
-                    operands = operands.Append(instance);
-                }
-
-                return written && property.Parent is IAssignmentOperation assignment ? operands.Append(assignment.Value) : operands;
-            case IBinaryOperation { OperatorMethod: { } method } binary when !CannotRaiseItsOperands(method):
-                return binary.LeftOperand is IBinaryOperation { OperatorMethod: not null, LeftOperand: IBinaryOperation { OperatorMethod: not null } }
-                    ? [binary.RightOperand]
-                    : [binary.LeftOperand, binary.RightOperand];
-            case IUnaryOperation { OperatorMethod: not null } unary:
-                return [unary.Operand];
-            case IConversionOperation { OperatorMethod: { Name: not "op_Implicit" } } conversion:
-                return [conversion.Operand];
-            case IIncrementOrDecrementOperation { OperatorMethod: not null } step:
-                return [step.Target];
-            case ICompoundAssignmentOperation { OperatorMethod: { } method } compound when !CannotRaiseItsOperands(method):
-                return [compound.Target, compound.Value];
-            case IForEachLoopOperation loop when loop.Collection is not { Type: IArrayTypeSymbol } and not IConversionOperation { IsImplicit: true, Operand.Type: IArrayTypeSymbol or { SpecialType: SpecialType.System_String } }:
-                return [loop.Collection];
-            case IAwaitOperation awaited:
-                return [awaited.Operation];
-            default:
-                return [];
-        }
-    }
 
     private sealed partial class DataFlowOperationWalker
     {

@@ -393,8 +393,8 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     How many values on top of the stack the instruction may put into an exception it raises:
     ///     a call's arguments and receiver, and nothing for any other instruction, for a getter
-    ///     without parameters that throws nothing stored, for an implicit conversion, or for the <c>System.String</c>
-    ///     members that raise no exception carrying their operands.
+    ///     without parameters that throws nothing stored, for an implicit conversion, or for a
+    ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />).
     /// </summary>
     private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction)
     {
@@ -405,14 +405,36 @@ public static partial class DataFlowAnalyzer
 
         if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt && instruction.OpCode != OpCodes.Newobj ||
             instruction.Operand is not int token || ResolveMember(reader, token) is not { } member ||
-            member is { ContainingType: "System.String", Name: "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "get_Chars" or "Concat" } ||
-            // The conversion of a string or an array to a span.
-            member is { ContainingType: "System.MemoryExtensions", Name: "AsSpan", ParameterCount: 1 } ||
+            NeverRaisesItsOperands(member.ContainingType, member.Name, member.ParameterCount) || FormatsPlainValue(member) ||
             member.Name == "op_Implicit" || member.ParameterCount == 0 && member.Name.StartsWith("get_", StringComparison.Ordinal) && !RethrowsStoredException(member.ContainingType, member.Name))
         {
             return 0;
         }
 
-        return member.ParameterCount + (member.HasThis && instruction.OpCode != OpCodes.Newobj ? 1 : 0);
+        // The handler of an interpolated string holds the text of the parts before this one.
+        var handsReceiver = member.HasThis && instruction.OpCode != OpCodes.Newobj && member.ContainingType != InterpolationHandler;
+        return member.ParameterCount + (handsReceiver ? 1 : 0);
+    }
+
+    private const string InterpolationHandler = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
+
+    /// <summary>
+    ///     The calls the compiler makes to turn a string, a number, a <c>char</c> or a <c>bool</c>
+    ///     into text: for a part of an interpolated string, and for an operand of <c>&amp;</c> in
+    ///     Visual Basic. The source pass asks <see cref="MayRaiseWhenFormatted" /> instead.
+    /// </summary>
+    private static bool FormatsPlainValue(AssemblyMemberInfo member)
+    {
+        var argument = member.ParameterTypes is { Count: > 0 } types ? types[0] : null;
+        if (member.ContainingType == "Microsoft.VisualBasic.CompilerServices.Conversions")
+        {
+            return member.Name == "ToString" && argument is not null && PlainValueKeywords.Contains(argument);
+        }
+
+        const string append = "AppendFormatted";
+        return member.ContainingType == InterpolationHandler &&
+            (member.Name == append
+                ? argument is not null && PlainValueKeywords.Contains(argument)
+                : !member.Name.StartsWith(append, StringComparison.Ordinal) || PlainValueKeywords.Contains(member.Name[append.Length..].Trim('<', '>')));
     }
 }
