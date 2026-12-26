@@ -1,0 +1,16 @@
+Dosai.Tests/Issue186ExceptionFlowTests.cs
+  h_6a4cc5cdf68def 133-140
+Dosai/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 3247-3255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7223cf37bc1fa1672b277e8fa575d8fca2586aca",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
