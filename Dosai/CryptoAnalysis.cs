@@ -1044,9 +1044,10 @@ public static partial class CryptoAnalyzer
 
         /// <summary>
         ///     Whether the whole value of the literal is an algorithm name that holds the matched
-        ///     one: the name itself, the full name <c>CryptoConfig</c> takes, or algorithm names
-        ///     joined by hyphens, as in <c>HMAC-SHA1</c>. An interpolated string has a value only
-        ///     when its one part is text.
+        ///     one: the name itself, the full name <c>CryptoConfig</c> takes, or a name that
+        ///     <see cref="CryptoTransformationName" /> reads, as in <c>HMAC-SHA1</c> or
+        ///     <c>DES/ECB/PKCS7Padding</c>. An interpolated string has a value only when its one
+        ///     part is text.
         /// </summary>
         private static bool IsAlgorithmName(SyntaxToken token, string name)
         {
@@ -1067,14 +1068,8 @@ public static partial class CryptoAnalyzer
                 return false;
             }
 
-            if (value == "System.Security.Cryptography." + name)
-            {
-                return true;
-            }
-
-            var parts = value.Split('-');
-            return parts.Contains(name, StringComparer.Ordinal)
-                && parts.All(part => part == "HMAC" || AlgorithmNames.Contains(part));
+            return value == "System.Security.Cryptography." + name
+                || CryptoTransformationName.Names(value, name, AlgorithmNames);
         }
 
         /// <summary>

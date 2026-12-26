@@ -339,8 +339,10 @@ plus the diagnostics additions.
   rule does not see what the value is for. Its confidence stays `High` (issue #182).
 - The line fallback judges each word where it stands. A namespace, a `using` directive or an
   alias, a generic class, a `nameof` operand and a word in a longer string give no finding. A
-  string counts when its whole value is an algorithm name, `"MD5"`, or such names joined by
-  hyphens, `"HMAC-SHA1"`. A name that binds to nothing and code in an inactive `#if` block are
+  string counts when its whole value is an algorithm name, `"MD5"`, such names joined by
+  hyphens, `"HMAC-SHA1"`, or one with a key size, mode or padding, `"DES/ECB/PKCS7Padding"` or
+  `"DES-EDE3-CBC"`. Every part must be a known mode or padding, so a path such as
+  `"DES/index.html"` and a sentence such as an SQL query that calls `MD5(...)` do not count. A name that binds to nothing and code in an inactive `#if` block are
   still judged by their text (issue #182).
 - A call to a method of a referenced type that is not itself a crypto type is a
   crypto operation when the method's declared signature names a crypto type. The

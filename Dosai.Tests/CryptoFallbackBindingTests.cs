@@ -66,6 +66,13 @@ public sealed class CryptoFallbackBindingTests
                     Console.WriteLine("Random");
                     Console.WriteLine("Content-MD5");
                     Console.WriteLine("Random-DES");
+                    Console.WriteLine("DES/index.html");
+                    Console.WriteLine("DES/ECB/readme");
+                    Console.WriteLine("DES/ECB/PKCS7Padding/x");
+                    Console.WriteLine("docs/DES/ECB");
+                    Console.WriteLine("DES-index");
+                    Console.WriteLine("DES/ECB/PKCS7Padding is weak");
+                    Console.WriteLine("SELECT id FROM users WHERE hash = MD5(@password)");
                     var g = new SHA1<int>();
                     Holder.RSA<int>();
                     var t = typeof(Contoso.MD5.Thing);
@@ -107,6 +114,13 @@ public sealed class CryptoFallbackBindingTests
     [InlineData("var x = System.Security.Cryptography.CryptoConfig.CreateFromName(\"System.Security.Cryptography.MD5\");", "MD5")]
     [InlineData("settings.Algorithm = \"DES\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"HMAC-SHA1\";", "SHA-1")]
+    [InlineData("settings.Algorithm = \"DES/ECB\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"DES/ECB/PKCS7Padding\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"RC2/CBC/PKCS5Padding\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"DES/CBC/NoPadding\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"DES-EDE3-CBC\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"RC2-40-CBC\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"RSA/ECB/OAEPWithSHA-256AndMGF1Padding\";", "RSA")]
     [InlineData("settings.Algorithm = @\"DES\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = $\"DES\";", "DES/RC2/RC4")]
     [InlineData("var x = System.Security.Cryptography.HashAlgorithmName.MD5;", "MD5")]
