@@ -739,6 +739,50 @@ public class CorpusTests
         Assert.Equal([(7, 11, "source")], built);
     }
 
+    /// <summary>The methods of one issue186-review tree whose value reaches a sink.</summary>
+    private static List<string?> Issue186SinkMethods(string tree, string assembly = "")
+    {
+        var result = DataFlowAnalyzer.Analyze(Path.Combine(CorpusLocation.PathOrSkip($"issue186-review/{tree}"), assembly));
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        return result.Slices.Select(slice => nodes[slice.SinkId].MethodName).Distinct().Order(StringComparer.Ordinal).ToList();
+    }
+
+    [SkippableTheory]
+    [InlineData("catch/bin/Release/net10.0", "app.dll")]
+    [InlineData("catch-unbuilt", "")]
+    public void Corpus_Issue186_Catch_TheBuildAndTheSourceHandOverTheSame(string tree, string assembly) =>
+        Assert.Equal(["ConcatObject", "Deconstruction", "ListPattern", "Range", "Written"], Issue186SinkMethods(tree, assembly));
+
+    [SkippableTheory]
+    [InlineData("refill/bin/Release/net10.0", "app.dll")]
+    [InlineData("refill-unbuilt", "")]
+    public void Corpus_Issue186_Refill_OnlyTheRefArgumentIsHandedOver(string tree, string assembly) =>
+        Assert.Equal(["ByReference"], Issue186SinkMethods(tree, assembly));
+
+    [SkippableFact]
+    public void Corpus_Issue186_Helper_ASummaryReadsARefParameter() =>
+        Assert.Equal(["Start"], Issue186SinkMethods("helper/bin/Release/net10.0", "app.dll"));
+
+    [SkippableFact]
+    public void Corpus_Issue186_Basic_AnExtensionMethodFlowsFromItsReceiver() =>
+        Assert.Equal(["ByFullName", "OnReceiver"], Issue186SinkMethods("basic"));
+
+    [SkippableFact]
+    public void Corpus_Issue186_Cipher_NamesWithModeAndPaddingAreFound()
+    {
+        var result = CryptoAnalyzer.Analyze(CorpusLocation.PathOrSkip("issue186-review/cipher"));
+
+        Assert.Equal([7, 8, 9, 10], result.Findings.Select(finding => finding.Location.LineNumber).Order());
+    }
+
+    [SkippableFact]
+    public void Corpus_Issue186_Receiver_AMissingCallOnAConversionKeepsItsRow()
+    {
+        var slice = Depscan.Dosai.GetMethodsSlice(CorpusLocation.PathOrSkip("issue186-review/receiver"));
+
+        Assert.Equal("Missing", Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved).CalledMethod);
+    }
+
     // Issue #129: after same-site collapsing, every PackageReachability EdgeId names an edge
     // of the final CallGraph; the surviving ids' order and the SourceLocations are unchanged.
     private static void AssertNoDanglingEdgeIds(MethodsSlice slice)
