@@ -1,0 +1,18 @@
+Dosai.Tests/Corpus/README.md
+  h_6a4cc5cdf68def 45,87
+Dosai.Tests/Corpus/setup.sh
+  h_6a4cc5cdf68def 1614-1889
+Dosai.Tests/CorpusTests.cs
+  h_6a4cc5cdf68def 742-785
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ff43f0d33dd3a03e92182155a18d41277b542727",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
