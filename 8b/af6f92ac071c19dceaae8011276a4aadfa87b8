@@ -1,0 +1,24 @@
+Dosai.Tests/Issue186ExceptionFlowTests.cs
+  h_6a4cc5cdf68def 122-132,285-312
+Dosai.Tests/SourceExceptionFlowTests.cs
+  h_6a4cc5cdf68def 54-57,172-207
+Dosai/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 2284,2415,2422-2423,2425-2427,3315,3379,5302,5307-5309,5311-5341,5351,5359,5364,5382,5387,5390-5391,5395,5399,5401,5406,5411-5412,5418,5421-5422,5439-5440,5446,5450,5456,5460,5948
+Dosai/DataFlowExceptions.cs
+  h_6a4cc5cdf68def 1-3,62-96,277,309,422,440
+Dosai/IlControlFlow.cs
+  h_6a4cc5cdf68def 393-414
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 227-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8baf6f92ac071c19dceaae8011276a4aadfa87b8",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
