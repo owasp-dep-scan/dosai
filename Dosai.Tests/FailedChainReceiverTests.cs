@@ -131,6 +131,18 @@ public sealed class FailedChainReceiverTests
             Unresolved(slice).OrderBy(call => call.LineNumber).Select(call => call.CalledMethod!.Split('.')[^1]));
     }
 
+    [Theory]
+    [InlineData("($S as System.Collections.IEnumerable).Missing()")]
+    [InlineData("($S as System.Collections.IEnumerable)?.Missing()")]
+    [InlineData("((System.Collections.IEnumerable)$S).Missing()")]
+    public void Methods_MissingCallOnAConvertedFailedCall_KeepsItsRow(string body)
+    {
+        // The conversion names the type of the receiver, so the failed Select is not the reason.
+        var row = Assert.Single(Unresolved(Analyze(Source([body]))));
+
+        Assert.Equal("Missing", row.CalledMethod!.Split('.')[^1]);
+    }
+
     private static (List<UnboundCallKind> Kinds, UnboundCallMemo Memo) Classify(string expression, params string[] names)
     {
         var source = "using System.Linq;\npublic static class P { public static object M(bool b) => " + expression + "; }\n";

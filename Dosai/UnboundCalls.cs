@@ -674,9 +674,10 @@ internal static class UnboundCalls
     /// <summary>
     ///     The nearest invocation or creation under the wrappers an expression may wear: a logical
     ///     not, a null-forgiving <c>!</c>, <c>await</c>, element and member access, conditional
-    ///     access and its bindings, casts, <c>as</c>, parentheses, the left side of <c>??</c>, and
-    ///     both arms of <c>?:</c>. The walk is bounded, so a hostile chain costs its bound and not
-    ///     the walker.
+    ///     access and its bindings, parentheses, the left side of <c>??</c>, and both arms of
+    ///     <c>?:</c>. A cast and an <c>as</c> end the walk: their type is the one they name, so a
+    ///     call on it does not fail because of the operand. The walk is bounded, so a hostile
+    ///     chain costs its bound and not the walker.
     /// </summary>
     private static IReadOnlyList<ExpressionSyntax> StripToCalls(ExpressionSyntax expression)
     {
@@ -709,10 +710,7 @@ internal static class UnboundCalls
                 case MemberAccessExpressionSyntax memberAccess:
                     next = memberAccess.Expression;
                     break;
-                case CastExpressionSyntax cast:
-                    next = cast.Expression;
-                    break;
-                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AsExpression or (int)SyntaxKind.CoalesceExpression } binary:
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } binary:
                     next = binary.Left;
                     break;
                 case ConditionalExpressionSyntax choice:

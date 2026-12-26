@@ -317,7 +317,8 @@ plus the diagnostics additions.
   imports counts like its own.
 - An unresolved call after `?.` keeps its `SourceUnresolved` row when another `?.` or `?[`
   follows, as in `s?.Missing()?.Length`, and a call chained on a failed `Select` loses the row
-  whether the chain goes on with `?.`, `as`, `??` or `?:` (issue #174).
+  whether the chain goes on with `?.`, `??` or `?:` (issue #174). A missing call on a cast or on
+  `x as T` keeps its row, because the receiver has the type `T` whatever `x` is.
 - A scan root at a repository folder holding only a project file beside the
   packages answers the packages: a bare project file is not application code.
 
