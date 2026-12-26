@@ -287,7 +287,8 @@ plus the diagnostics additions.
   further copy to a file, or `MemoryStream.WriteTo`, which is a file sink like
   `Stream.CopyTo`.
 - A `nameof` operand is no source and carries no taint, and the names inside `nameof` match no
-  source `Code` pattern. `dataflows` no longer ends with an `ArgumentNullException` on the
+  source `Code` pattern. A Visual Basic extension method that is called on its receiver hands its
+  callers the same flows as one called by its full name. `dataflows` no longer ends with an `ArgumentNullException` on the
   Visual Basic lambdas whose return local has no name.
 - `Slices[].Confidence` prints the canonical spelling (`Low`/`Medium`/`High`) of the
   lower endpoint rank, not a pattern file's own casing (issue #167's review).

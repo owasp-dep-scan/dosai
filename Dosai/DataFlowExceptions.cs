@@ -239,7 +239,7 @@ public static partial class DataFlowAnalyzer
             base.VisitThrow(operation);
         }
 
-        private void HandOverCallTaint(IMethodSymbol? target, IReadOnlyList<IArgumentOperation> arguments, IReadOnlyList<TaintTrace?> argumentTaints, IOperation? instance)
+        private void HandOverCallTaint(IMethodSymbol? target, IReadOnlyList<CallArgument> arguments, IReadOnlyList<TaintTrace?> argumentTaints, IOperation? instance)
         {
             if (_thrown is null || target is null || CannotRaiseItsOperands(target))
             {
@@ -248,7 +248,7 @@ public static partial class DataFlowAnalyzer
 
             for (var index = 0; index < argumentTaints.Count; index++)
             {
-                if (arguments[index].Parameter is not { RefKind: RefKind.Out } && !IsInlineFunction(arguments[index]))
+                if (arguments[index].Parameter is not { RefKind: RefKind.Out } && !IsInlineFunction(arguments[index].Value))
                 {
                     _thrown.Add(argumentTaints[index]);
                 }

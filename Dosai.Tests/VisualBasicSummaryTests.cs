@@ -140,6 +140,69 @@ public sealed class VisualBasicSummaryTests
     }
 
     [Fact]
+    public void DataFlows_VisualBasicExtensionMethods_HandTheirFlowsToTheirCallers()
+    {
+        const string source = """
+            Imports System
+            Imports System.Diagnostics
+            Imports System.Runtime.CompilerServices
+            Module Programs
+                <Extension> Sub Launch(program As String)
+                    Process.Start(program)
+                End Sub
+                <Extension> Sub LaunchSecond(label As String, program As String)
+                    Process.Start(program)
+                End Sub
+                <Extension> Sub LaunchLater(program As String)
+                    program.Launch()
+                End Sub
+                <Extension> Function Same(program As String) As String
+                    Return program
+                End Function
+                <Extension> Sub Read(label As String, ByRef program As String)
+                    program = Console.ReadLine()
+                End Sub
+            End Module
+            Module Program
+                Sub OnReceiver()
+                    Dim a = Console.ReadLine()
+                    a.Launch()
+                End Sub
+                Sub ByFullName()
+                    Dim a = Console.ReadLine()
+                    Programs.Launch(a)
+                End Sub
+                Sub AsArgument()
+                    Dim a = Console.ReadLine()
+                    Call "x".LaunchSecond(a)
+                End Sub
+                Sub HarmlessReceiver()
+                    Dim a = Console.ReadLine()
+                    a.LaunchSecond("ls")
+                End Sub
+                Sub ThroughTwo()
+                    Dim a = Console.ReadLine()
+                    a.LaunchLater()
+                End Sub
+                Sub Returned()
+                    Dim a = Console.ReadLine()
+                    Process.Start(a.Same())
+                End Sub
+                Sub WrittenBack()
+                    Dim a = ""
+                    Call "x".Read(a)
+                    Process.Start(a)
+                End Sub
+            End Module
+            """;
+        using var tree = Tree("vb-extensions", source);
+
+        Assert.Equal(
+            ["AsArgument:LaunchSecond", "ByFullName:Launch", "OnReceiver:Launch", "Returned:Start", "ThroughTwo:LaunchLater", "WrittenBack:Start"],
+            Flows(tree).Select(flow => $"{flow.Sink.MethodName}:{flow.Sink.Name}").Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void DataFlows_VisualBasicNodes_NameTheirMethod()
     {
         using var tree = Tree("vb-method-ids", Source);

@@ -1298,6 +1298,28 @@ public static partial class DataFlowAnalyzer
         return arguments;
     }
 
+    /// <summary>
+    ///     The method a call runs with the arguments it takes. Roslyn gives a Visual Basic extension
+    ///     method called on its receiver in the reduced form, without the first parameter; this
+    ///     gives the declared method with the receiver as its first argument, as for C#.
+    /// </summary>
+    private static (IMethodSymbol Target, List<CallArgument> Arguments) DeclaredCall(IInvocationOperation call)
+    {
+        var arguments = BoundArguments(call.Arguments);
+        if (call.TargetMethod.ReducedFrom is null || call.Instance is not { } receiver)
+        {
+            return (call.TargetMethod, arguments);
+        }
+
+        var target = StaticForm(call.TargetMethod);
+        var shifted = arguments.Select(argument => argument with
+        {
+            Index = argument.Index + 1,
+            Parameter = target.Parameters.ElementAtOrDefault(argument.Index + 1)
+        });
+        return (target, [new CallArgument(0, receiver, receiver.Syntax, target.Parameters[0]), .. shifted]);
+    }
+
     private static IMethodSymbol StaticForm(IMethodSymbol method) => method.GetConstructedReducedFrom() ?? method;
 
     /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
@@ -3160,7 +3182,7 @@ public static partial class DataFlowAnalyzer
         }
 
         private bool TryGetCalleeSummary(IMethodSymbol method, out DataFlowMethodSummary summary) =>
-            summaries.TryGetValue(DescribeSymbol(method), out summary!) || summaries.TryGetValue(DescribeSymbol(method.OriginalDefinition), out summary!);
+            summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) || summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
 
         /// <summary>
         ///     Records what an assignment writes: a local takes the value's derivation, and a
@@ -3254,10 +3276,12 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvocation(IInvocationOperation operation)
         {
-            RecordSinkSummary(operation, operation.TargetMethod, operation.Arguments, operation.Instance);
+            var (target, arguments) = DeclaredCall(operation);
+            var receiver = target.IsStatic ? null : operation.Instance;
+            RecordSinkSummary(operation, target, arguments.Select(argument => (argument.Value, argument.Parameter)), receiver);
             HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
-            PropagateCalleeSummary(operation.TargetMethod, BoundArguments(operation.Arguments), IsOwnReceiver(operation.Instance));
-            IndexCaller(operation.TargetMethod);
+            PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
+            IndexCaller(target);
             base.VisitInvocation(operation);
         }
 
@@ -4338,18 +4362,20 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvocation(IInvocationOperation operation)
         {
-            RecordMethodEdge(operation.TargetMethod);
+            var (target, arguments) = DeclaredCall(operation);
+            var receiver = target.IsStatic ? null : operation.Instance;
+            RecordMethodEdge(target);
             SeedLambdaArguments(operation);
             PropagateCollectionMutation(operation);
             PropagateCopyIntoMemory(operation);
             PropagateOutArgumentTaint(operation);
-            var argumentTaints = ProcessSink(operation, operation.TargetMethod, operation.Arguments);
-            HandOverCallTaint(operation.TargetMethod, operation.Arguments, argumentTaints, operation.Instance);
+            var argumentTaints = ProcessSink(operation, target, arguments, receiver);
+            HandOverCallTaint(target, arguments, argumentTaints, receiver);
             ProcessReceiverMemberSink(operation);
             ProcessCodeSink(operation, operation.Arguments);
             if (operation.Instance is not null)
             {
-                ApplyMemberWrites(operation.TargetMethod, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(operation.TargetMethod, operation.Arguments), operation.Syntax, operation);
+                ApplyMemberWrites(target, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(target, arguments), operation.Syntax, operation);
             }
 
             base.VisitInvocation(operation);
@@ -4380,7 +4406,7 @@ public static partial class DataFlowAnalyzer
                 .Where(argument => argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref })
                 .Select(argument => GetTaint(argument.Value))
                 .Append(GetTaint(operation.Instance)));
-            TryGetSummary(operation.TargetMethod, out var summary);
+            TryGetSummary(StaticForm(operation.TargetMethod), out var summary);
 
             // A forwarded-header TryGetValue fills its out local with the header value: the
             // forwarded source is minted on the written symbol, ahead of the receiver's generic
@@ -4434,7 +4460,8 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                var parameterIndex = argument.Parameter is null ? -1 : operation.TargetMethod.Parameters.IndexOf(argument.Parameter);
+                // The reduced form of an extension method lacks the first parameter of the summarized one.
+                var parameterIndex = argument.Parameter is null ? -1 : operation.TargetMethod.Parameters.IndexOf(argument.Parameter) + (operation.TargetMethod.ReducedFrom is null ? 0 : 1);
                 // Only the categories recorded for *this* parameter index seed it, a sibling out
                 // parameter fed from a source must not taint one that only receives a literal.
                 if (summary is null ||
@@ -4489,8 +4516,9 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordMethodEdge(operation.Constructor);
-            var argumentTaints = ProcessSink(operation, operation.Constructor, operation.Arguments);
-            HandOverCallTaint(operation.Constructor, operation.Arguments, argumentTaints, null);
+            var arguments = BoundArguments(operation.Arguments);
+            var argumentTaints = ProcessSink(operation, operation.Constructor, arguments, receiver: null);
+            HandOverCallTaint(operation.Constructor, arguments, argumentTaints, null);
             ProcessCodeSink(operation, operation.Arguments);
             base.VisitObjectCreation(operation);
         }
@@ -5091,14 +5119,14 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        private List<TaintTrace?> TaintsByOrdinal(IMethodSymbol method, IEnumerable<IArgumentOperation> arguments)
+        private List<TaintTrace?> TaintsByOrdinal(IMethodSymbol method, IEnumerable<CallArgument> arguments)
         {
             var taints = new List<TaintTrace?>(new TaintTrace?[method.Parameters.Length]);
             foreach (var argument in arguments)
             {
-                if (argument.Parameter is { } parameter && parameter.Ordinal < taints.Count)
+                if (argument.Index < taints.Count)
                 {
-                    taints[parameter.Ordinal] = Combine([taints[parameter.Ordinal], GetTaint(argument.Value)]);
+                    taints[argument.Index] = Combine([taints[argument.Index], GetTaint(argument.Value)]);
                 }
             }
 
@@ -5121,7 +5149,7 @@ public static partial class DataFlowAnalyzer
 
             if (creation.Constructor is { } constructor)
             {
-                var taints = TaintsByOrdinal(constructor, creation.Arguments);
+                var taints = TaintsByOrdinal(constructor, BoundArguments(creation.Arguments));
                 ApplyMemberWrites(constructor, receiverKey, taints, creation.Syntax, creation);
                 if (IsPrimaryConstructor(constructor))
                 {
@@ -5274,7 +5302,7 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private TaintTrace? SummarizedReturnTaint(IMethodSymbol method, IOperation? instance, IOperation at)
         {
-            if (!TryGetSummary(method, out var summary) || ReturnsDecisionOnly(method))
+            if (!TryGetSummary(StaticForm(method), out var summary) || ReturnsDecisionOnly(method))
             {
                 return null;
             }
@@ -5599,16 +5627,15 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IEnumerable<IArgumentOperation> arguments)
+        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IReadOnlyList<CallArgument> argumentList, IOperation? receiver)
         {
             if (targetMethod is null)
             {
                 return [];
             }
 
-            var argumentList = arguments.ToList();
             var argumentTaints = argumentList.Select(argument => GetTaint(argument.Value)).ToList();
-            ProcessInterproceduralSink(operation, targetMethod, BoundArguments(argumentList), argumentTaints);
+            ProcessInterproceduralSink(operation, targetMethod, argumentList, argumentTaints);
 
             var matchedSinkPatterns = ExcludeInMemoryCopySinks(
                 MatchSymbol(targetMethod, operation.Syntax, _patternIndex.Sinks).ToList(),
@@ -5633,8 +5660,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var sinkCategory = matchedSinkPatterns.FirstOrDefault()?.Category;
-            if (operation is IInvocationOperation { Instance: not null } invocation && IsSinkArgument(matchedSinkPatterns, null) &&
-                GetTaint(invocation.Instance) is { } receiverTaint && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
+            if (receiver is not null && IsSinkArgument(matchedSinkPatterns, null) &&
+                GetTaint(receiver) is { } receiverTaint && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
             {
                 var sinkNode = graph.AddNode("Sink", targetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
@@ -5644,8 +5671,8 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(targetMethod),
                     typeName: Normalize(targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", invocation.Instance.Syntax, sourceFilePath, "receiver");
-                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(invocation.Instance.Syntax), -1);
+                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath, "receiver");
+                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(receiver.Syntax), -1);
             }
 
             for (var index = 0; index < argumentList.Count; index++)
@@ -6317,14 +6344,19 @@ public static partial class DataFlowAnalyzer
                 // Booleans carry a decision, not the payload, a `bool IsValid(string)` returning
                 // "tainted true" minted phantom flows into every sink that consumed the check result.
                 var propagatesPayload = !ReturnsDecisionOnly(invocation.TargetMethod);
-                if (argTaint is not null && propagatesPayload && TryGetSummary(invocation.TargetMethod, out var invocationSummary))
+                var (target, declaredArguments) = DeclaredCall(invocation);
+                if (propagatesPayload && TryGetSummary(target, out var invocationSummary))
                 {
-                    var matchingIndexes = invocationSummary.ReturnParameterIndexes.Where(index => index >= 0 && index < argumentTaints.Count && argumentTaints[index] is not null).ToList();
-                    if (matchingIndexes.Count > 0)
+                    // The taints above in the order of the declared arguments. Asking for them again
+                    // would double the work at every level of a nested call.
+                    List<TaintTrace?> declaredTaints = declaredArguments.Count > argumentTaints.Count ? [receiverTaint, .. argumentTaints] : argumentTaints;
+                    var tainted = declaredArguments.Where((_, position) => declaredTaints[position] is not null).Select(argument => argument.Index).ToHashSet();
+                    var matchingIndexes = invocationSummary.ReturnParameterIndexes.Where(tainted.Contains).ToList();
+                    if (matchingIndexes.Count > 0 && Combine(declaredTaints) is { } declaredTaint)
                     {
                         var node = graph.AddNode("CallSummary", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                        graph.AddEdges(argTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax, sourceFilePath, string.Join(",", matchingIndexes));
-                        return argTaint.Append(node.Id);
+                        graph.AddEdges(declaredTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax, sourceFilePath, string.Join(",", matchingIndexes));
+                        return declaredTaint.Append(node.Id);
                     }
                 }
                 if (argTaint is not null && propagatesPayload && ShouldPropagateThrough(invocation.TargetMethod))
