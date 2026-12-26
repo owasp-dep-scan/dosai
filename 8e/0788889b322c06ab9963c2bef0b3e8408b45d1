@@ -1,0 +1,26 @@
+AGENTS.md
+  h_6a4cc5cdf68def 425-427
+Dosai.Tests/UnwrittenCallExceptionTests.cs
+  h_6a4cc5cdf68def 8-9,31-37,63-94,98-126,132,140-164,167,173-174
+Dosai/DataFlowExceptions.cs
+  h_6a4cc5cdf68def 11-12,16-20,22-24,26-57
+Dosai/IlControlFlow.cs
+  h_6a4cc5cdf68def 396-397,408,414-438
+Dosai/ImplicitCalls.cs
+  h_6a4cc5cdf68def 305-309
+Dosai/UnwrittenCallOperands.cs
+  h_6a4cc5cdf68def 1-132
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 218-225,240-242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e0788889b322c06ab9963c2bef0b3e8408b45d1",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
