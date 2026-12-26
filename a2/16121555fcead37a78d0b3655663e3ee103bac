@@ -1,0 +1,14 @@
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 259-261
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a216121555fcead37a78d0b3655663e3ee103bac",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
