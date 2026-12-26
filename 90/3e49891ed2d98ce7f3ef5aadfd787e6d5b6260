@@ -1,0 +1,20 @@
+Dosai.Tests/CryptoFallbackBindingTests.cs
+  h_6a4cc5cdf68def 69-75,117-123
+Dosai/CryptoAnalysis.cs
+  h_6a4cc5cdf68def 1047-1050,1071-1072
+Dosai/CryptoTransformationName.cs
+  h_6a4cc5cdf68def 1-72
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 342-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "903e49891ed2d98ce7f3ef5aadfd787e6d5b6260",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
