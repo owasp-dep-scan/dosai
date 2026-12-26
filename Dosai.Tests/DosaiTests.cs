@@ -5881,7 +5881,9 @@ public class Type
         // The attribute arguments stay out of scope; only the initializer's own call records.
         var row = Assert.Single(slice.MethodCalls!, call => call.CalledMethod?.Contains("Parse", StringComparison.Ordinal) == true);
         Assert.Equal((16, "Ns.Type..ctor()"), (row.LineNumber, row.SourceId));
-        Assert.DoesNotContain(slice.MethodCalls!, call => call.CallerClass == "MarkAttribute" || (call.CalledMethod ?? string.Empty).Contains("Mark", StringComparison.Ordinal));
+        Assert.DoesNotContain(slice.MethodCalls!, call => (call.CalledMethod ?? string.Empty).Contains("Mark", StringComparison.Ordinal));
+        // The attribute's own constructor records the base call the compiler adds to it, only.
+        Assert.Equal(["System.Attribute..ctor()"], slice.MethodCalls!.Where(call => call.CallerClass == "MarkAttribute").Select(call => call.TargetId));
     }
 
     [Fact]

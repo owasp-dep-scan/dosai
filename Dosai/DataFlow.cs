@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
@@ -725,7 +726,7 @@ public static partial class DataFlowAnalyzer
 
                 var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
-                CollectCompilationUnitSummaries(model, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts, memberInitializerRoots);
+                CollectCompilationUnitSummaries(model, path, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts, memberInitializerRoots);
             }
 
             foreach (var tree in vbTrees)
@@ -737,7 +738,7 @@ public static partial class DataFlowAnalyzer
 
                 var model = home.GetSemanticModel(tree);
                 var root = tree.GetCompilationUnitRoot();
-                CollectCompilationUnitSummaries(model, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts);
+                CollectCompilationUnitSummaries(model, path, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts);
             }
 
             // The worklist is seeded with every key round one produced, then narrowed each round to the
@@ -765,7 +766,7 @@ public static partial class DataFlowAnalyzer
                 foreach (var caller in callers)
                 {
                     var (root, model) = summaryMethodRoots[caller];
-                    new DataFlowSummaryCollector(model, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).Visit(root);
+                    new DataFlowSummaryCollector(model, path, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).Visit(root);
                 }
 
                 var cellCountsAfter = SummaryCellCounts(summaries);
@@ -782,7 +783,7 @@ public static partial class DataFlowAnalyzer
             // second pass strictly adds - issue #131).
             foreach (var (initializerRoot, initializerModel) in memberInitializerRoots)
             {
-                new DataFlowSummaryCollector(initializerModel, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).VisitMemberInitializer(initializerRoot);
+                new DataFlowSummaryCollector(initializerModel, path, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).VisitMemberInitializer(initializerRoot);
             }
         }
         DebugLog.Count("method summaries", summaries.Count);
@@ -1131,9 +1132,9 @@ public static partial class DataFlowAnalyzer
         return false;
     }
 
-    private static void CollectCompilationUnitSummaries(SemanticModel model, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
+    private static void CollectCompilationUnitSummaries(SemanticModel model, string basePath, CSharpCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null, List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>? memberInitializerRoots = null)
     {
-        var collector = new DataFlowSummaryCollector(model, summaries, patterns, callerIndex, methodRoots, memberFacts);
+        var collector = new DataFlowSummaryCollector(model, basePath, summaries, patterns, callerIndex, methodRoots, memberFacts);
         foreach (var node in SelectDataFlowRoots(root))
         {
             switch (node)
@@ -1164,16 +1165,15 @@ public static partial class DataFlowAnalyzer
         collector.VisitGlobalStatements(root.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.GlobalStatementSyntax>().Select(statement => statement.Statement));
     }
 
-    private static void CollectCompilationUnitSummaries(SemanticModel model, VisualBasicCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null)
+    private static void CollectCompilationUnitSummaries(SemanticModel model, string basePath, VisualBasicCompilationUnitSyntax root, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null)
     {
-        var operationNodes = root.DescendantNodes()
-            .Where(node => node is Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax or Microsoft.CodeAnalysis.VisualBasic.Syntax.AccessorBlockSyntax);
-        foreach (var node in operationNodes)
+        // Every body the language has: methods, constructors, operators and accessors.
+        foreach (var node in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax>())
         {
             var operation = OperationDepthGuard.GetOperation(model, node);
             if (operation is not null)
             {
-                new DataFlowSummaryCollector(model, summaries, patterns, callerIndex, methodRoots, memberFacts).Visit(operation);
+                new DataFlowSummaryCollector(model, basePath, summaries, patterns, callerIndex, methodRoots, memberFacts).Visit(operation);
             }
         }
     }
@@ -1211,9 +1211,8 @@ public static partial class DataFlowAnalyzer
 
     private static void AnalyzeCompilationUnit(SemanticModel model, VisualBasicCompilationUnitSyntax root, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null)
     {
-        var operationNodes = root.DescendantNodes()
-            .Where(node => node is Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockSyntax or Microsoft.CodeAnalysis.VisualBasic.Syntax.AccessorBlockSyntax);
-        foreach (var node in operationNodes)
+        // Every body the language has: methods, constructors, operators and accessors.
+        foreach (var node in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax>())
         {
             var operation = OperationDepthGuard.GetOperation(model, node);
             if (operation is not null)
@@ -1222,6 +1221,122 @@ public static partial class DataFlowAnalyzer
             }
         }
     }
+
+    /// <summary>
+    ///     The operation's text for code-sink matching, bounded: rendering the whole text of
+    ///     every invalid call on a chain spans every call before it, which made a file of
+    ///     chained calls quadratic. A longer node is matched on a window of
+    ///     <see cref="MaxInvalidSinkTextLength" /> characters around the opening of its
+    ///     argument list, where a code pattern such as <c>Html.Raw(</c> sits, so a sink with
+    ///     a long argument (a multi-line SQL literal) is still found.
+    /// </summary>
+    private static string BoundedSinkText(SyntaxNode syntax, Func<SyntaxNode, string> text)
+    {
+        // FullSpan, not Span: Span trims trivia by walking the first and last token paths,
+        // which costs the depth of a chain on every node of it.
+        var span = syntax.FullSpan;
+        if (span.Length <= MaxInvalidSinkTextLength)
+        {
+            return text(syntax);
+        }
+        var pivot = syntax switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.FullSpan.Start,
+            Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.FullSpan.Start,
+            _ => span.Start
+        };
+        var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
+        var end = Math.Min(span.End, start + MaxInvalidSinkTextLength);
+        return syntax.SyntaxTree.GetText().ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end));
+    }
+
+    /// <summary>
+    ///     The method a block belongs to. The block of a Visual Basic body starts at its
+    ///     <c>Sub</c> or <c>Function</c> statement, where the enclosing symbol is still the type,
+    ///     so the statement's declared symbol answers there.
+    /// </summary>
+    private static IMethodSymbol? MethodOfBlock(SemanticModel model, IBlockOperation block)
+    {
+        SyntaxNode? statement = (block.Syntax as Microsoft.CodeAnalysis.VisualBasic.Syntax.MethodBlockBaseSyntax)?.BlockStatement;
+        return (statement is null ? model.GetEnclosingSymbol(block.Syntax.SpanStart) : model.GetDeclaredSymbol(statement)) as IMethodSymbol;
+    }
+
+    /// <summary>One argument of a call, under the index method summaries name its parameter by.</summary>
+    private readonly record struct CallArgument(int Index, IOperation Value, SyntaxNode Syntax, IParameterSymbol? Parameter);
+
+    private static List<CallArgument> BoundArguments(IEnumerable<IArgumentOperation> arguments) =>
+        arguments.Select((argument, index) => new CallArgument(argument.Parameter?.Ordinal ?? index, argument.Value, argument.Syntax, argument.Parameter)).ToList();
+
+    /// <summary>
+    ///     The arguments an unbound call passes to <paramref name="candidate" />, an extension
+    ///     method in its static form: its receiver is the first argument then, as in a call that
+    ///     binds. An argument the candidate has no parameter for is left out.
+    /// </summary>
+    private static List<CallArgument> CandidateArguments(IOperation operation, UnboundCall call, IMethodSymbol candidate)
+    {
+        var arguments = new List<CallArgument>();
+        var offset = 0;
+        if (candidate.ReducedFrom is not null)
+        {
+            offset = 1;
+            if (CandidateReceiver(operation) is { } receiver)
+            {
+                arguments.Add(new CallArgument(0, receiver, receiver.Syntax, StaticForm(candidate).Parameters.FirstOrDefault()));
+            }
+        }
+
+        var parameters = UnboundCalls.ParametersFor(candidate, call.Arguments);
+        for (var index = 0; index < call.Arguments.Count; index++)
+        {
+            var argument = call.Arguments[index];
+            if (parameters[index] is { } parameter && operation.ChildOperations.FirstOrDefault(child => child.Syntax == argument.Expression) is { } value)
+            {
+                arguments.Add(new CallArgument(parameter.Ordinal + offset, value, argument, parameter));
+            }
+        }
+
+        return arguments;
+    }
+
+    /// <summary>
+    ///     The method a call runs with the arguments it takes. Roslyn gives a Visual Basic extension
+    ///     method called on its receiver in the reduced form, without the first parameter; this
+    ///     gives the declared method with the receiver as its first argument, as for C#.
+    /// </summary>
+    private static (IMethodSymbol Target, List<CallArgument> Arguments) DeclaredCall(IInvocationOperation call)
+    {
+        var arguments = BoundArguments(call.Arguments);
+        if (call.TargetMethod.ReducedFrom is null || call.Instance is not { } receiver)
+        {
+            return (call.TargetMethod, arguments);
+        }
+
+        var target = StaticForm(call.TargetMethod);
+        var shifted = arguments.Select(argument => argument with
+        {
+            Index = argument.Index + 1,
+            Parameter = target.Parameters.ElementAtOrDefault(argument.Index + 1)
+        });
+        return (target, [new CallArgument(0, receiver, receiver.Syntax, target.Parameters[0]), .. shifted]);
+    }
+
+    private static IMethodSymbol StaticForm(IMethodSymbol method) => method.GetConstructedReducedFrom() ?? method;
+
+    /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
+    private static SyntaxNode? ReceiverSyntax(SyntaxNode syntax) => syntax switch
+    {
+        Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.Expression switch
+        {
+            Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
+            Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax elementAccess => elementAccess.Expression,
+            _ => null
+        },
+        _ => null
+    };
+
+    /// <summary>The value an unbound call is made on, or null for a call that names none.</summary>
+    private static IOperation? CandidateReceiver(IOperation operation) =>
+        ReceiverSyntax(operation.Syntax) is { } syntax ? operation.ChildOperations.FirstOrDefault(child => child.Syntax == syntax) : null;
 
     /// <summary>
     ///     Whether <paramref name="parameter"/> (null: the receiver) is a dangerous argument of
@@ -1266,6 +1381,25 @@ public static partial class DataFlowAnalyzer
 
         return value?.Type;
     }
+
+    /// <summary>
+    ///     An operation the compiler evaluates: <c>nameof</c>, <c>typeof</c> and <c>sizeof</c>
+    ///     read none of their operand, so they are no source and carry no taint.
+    /// </summary>
+    private static bool IsCompileTimeOnly(IOperation operation) => operation is INameOfOperation or ITypeOfOperation or ISizeOfOperation;
+
+    /// <summary>
+    ///     The text a source <c>Code</c> pattern judges: the names inside <c>nameof</c> are not
+    ///     read, so <c>$"{nameof(Request.QueryString)}"</c> matches no read of the query string.
+    /// </summary>
+    private static string WithoutNameOf(string code) =>
+        code.Contains("nameof", StringComparison.OrdinalIgnoreCase) ? DataFlowLineRegexes.NameOfExpression().Replace(code, "nameof()") : code;
+
+    /// <summary>
+    ///     Whether <paramref name="pattern" /> judges a symbol by its name. A symbol without one,
+    ///     such as the return local of a Visual Basic lambda, matches no such pattern.
+    /// </summary>
+    private static bool MatchesByName(DataFlowPattern pattern) => pattern.Kind is DataFlowPatternKind.Name or DataFlowPatternKind.Method or DataFlowPatternKind.Symbol;
 
     /// <summary>The destination argument's static type of a stream/upload copy call, if the call passes one.</summary>
     private static ITypeSymbol? CopyDestinationType(IEnumerable<(IOperation Value, IParameterSymbol? Parameter)> arguments) =>
@@ -2366,24 +2500,6 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, PackageUrlResolver purlResolver, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
-        PortableExecutableReference? CreateReference(string referencePath)
-        {
-            if (!File.Exists(referencePath))
-            {
-                return null;
-            }
-            try
-            {
-                // Build output is tree content: bytes through the confined open.
-                return CompilationReferenceSet.CreateFromTreeFile(referencePath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
-            {
-                diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}");
-                return null;
-            }
-        }
-
         // The reference sweep is best-effort: an input file can live anywhere, including
         // shared temp directories whose trees contain paths beyond the OS limit or
         // unreadable subtrees. Unreadable subtrees are skipped and reported; the scan
@@ -2441,7 +2557,7 @@ public static partial class DataFlowAnalyzer
             var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
-                set.AddBuildOutput(offer, CreateReference);
+                set.AddBuildOutput(offer);
             }
 
             var restoreOffers = family is null
@@ -2469,7 +2585,7 @@ public static partial class DataFlowAnalyzer
             var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             // Restored-but-unbuilt trees: the NuGet cache carries the same assemblies the compiler
@@ -2511,7 +2627,7 @@ public static partial class DataFlowAnalyzer
             // A family compiles against the output of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             foreach (var offer in partition.RestoreOffersFor(plan, path, references).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))
@@ -2614,7 +2730,7 @@ public static partial class DataFlowAnalyzer
     ///     index of callee summary key → enclosing caller methods and each visited method's root
     ///     operation, so subsequent rounds only re-walk callers of summaries that changed.
     /// </summary>
-    private sealed class DataFlowSummaryCollector(SemanticModel model, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
+    private sealed partial class DataFlowSummaryCollector(SemanticModel model, string basePath, Dictionary<string, DataFlowMethodSummary> summaries, DataFlowPatternSet patterns, Dictionary<string, HashSet<string>>? callerIndex = null, Dictionary<string, (IOperation Root, SemanticModel Model)>? methodRoots = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
     {
         // A local function is a root of its own (SelectDataFlowRoots); the walk of the
         // declaration that encloses it, or of top-level statements, must not enter it a second
@@ -2703,7 +2819,7 @@ public static partial class DataFlowAnalyzer
             var previousMethod = _currentMethod;
             if (_currentMethod is null)
             {
-                _currentMethod = model.GetEnclosingSymbol(operation.Syntax.SpanStart) as IMethodSymbol;
+                _currentMethod = MethodOfBlock(model, operation);
             }
 
             // The fixpoint re-walks a caller only through its registered root; a root that is
@@ -2990,6 +3106,11 @@ public static partial class DataFlowAnalyzer
             while (pending.Count > 0)
             {
                 var current = Strip(pending.Pop());
+                if (IsCompileTimeOnly(current))
+                {
+                    continue;
+                }
+
                 switch (current)
                 {
                     case IParameterReferenceOperation parameterReference:
@@ -3061,7 +3182,7 @@ public static partial class DataFlowAnalyzer
         }
 
         private bool TryGetCalleeSummary(IMethodSymbol method, out DataFlowMethodSummary summary) =>
-            summaries.TryGetValue(DescribeSymbol(method), out summary!) || summaries.TryGetValue(DescribeSymbol(method.OriginalDefinition), out summary!);
+            summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) || summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
 
         /// <summary>
         ///     Records what an assignment writes: a local takes the value's derivation, and a
@@ -3155,10 +3276,100 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvocation(IInvocationOperation operation)
         {
-            RecordSinkSummary(operation, operation.TargetMethod, operation.Arguments, operation.Instance);
-            PropagateCalleeSummary(operation, operation.TargetMethod, operation.Arguments);
-            IndexCaller(operation.TargetMethod);
+            var (target, arguments) = DeclaredCall(operation);
+            var receiver = target.IsStatic ? null : operation.Instance;
+            RecordSinkSummary(operation, target, arguments.Select(argument => (argument.Value, argument.Parameter)), receiver);
+            HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
+            PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
+            IndexCaller(target);
             base.VisitInvocation(operation);
+        }
+
+        // A call that does not bind reaches the sinks the graph walk gives it: those of the
+        // candidates Roslyn names, by their qualified names, and only without any candidate the
+        // ones its text names.
+        public override void VisitInvalid(IInvalidOperation operation)
+        {
+            HandOverUnboundCallDerivation(operation);
+            var enclosingTextSinks = _enclosingTextSinks;
+            if (!RecordCandidateSummary(operation, lateBound: false))
+            {
+                RecordTextSinkSummary(operation);
+            }
+
+            base.VisitInvalid(operation);
+            _enclosingTextSinks = enclosingTextSinks;
+        }
+
+        // The patterns the calls around the current one matched by text. A derivation covers
+        // every operand below it, so what a call reaches through one of these is recorded
+        // already, and a chain of such calls is derived once and not once for each link.
+        private ImmutableHashSet<DataFlowPattern> _enclosingTextSinks = [];
+
+        public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
+        {
+            HandOverUnboundCallDerivation(operation);
+            RecordCandidateSummary(operation, lateBound: true);
+            base.VisitDynamicInvocation(operation);
+        }
+
+        public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
+        {
+            HandOverUnboundCallDerivation(operation);
+            RecordCandidateSummary(operation, lateBound: true);
+            base.VisitDynamicObjectCreation(operation);
+        }
+
+        private readonly UnboundCallMemo _unboundCallMemo = new();
+        private Func<IMethodSymbol, bool>? _inCallerProject;
+
+        /// <summary>Records what the candidates of an unbound call do with its arguments; whether Roslyn named any.</summary>
+        private bool RecordCandidateSummary(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax))
+            {
+                return false;
+            }
+
+            _inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, operation.Syntax.SyntaxTree.FilePath);
+            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, _unboundCallMemo, _inCallerProject);
+            if (call.Kind != UnboundCallKind.Candidates)
+            {
+                return call.Candidates.Count > 0;
+            }
+
+            foreach (var candidate in call.Narrowed)
+            {
+                var target = StaticForm(candidate);
+                var arguments = CandidateArguments(operation, call, candidate);
+                var receiver = candidate.ReducedFrom is null ? CandidateReceiver(operation) : null;
+                RecordSinkSummary(MatchSymbol(target, operation.Syntax, patterns.Sinks).ToList(), arguments.Select(argument => (argument.Value, argument.Parameter)).ToList(), receiver);
+                PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
+                IndexCaller(target);
+            }
+
+            return true;
+        }
+
+        private void RecordTextSinkSummary(IInvalidOperation operation)
+        {
+            if (_currentMethod is null)
+            {
+                return;
+            }
+
+            var sinkPatterns = MatchCode(BoundedSinkText(operation.Syntax, SafeSyntaxText.Text), patterns.Sinks).Where(pattern => !_enclosingTextSinks.Contains(pattern)).ToList();
+            if (sinkPatterns.Count == 0)
+            {
+                return;
+            }
+
+            _enclosingTextSinks = _enclosingTextSinks.Union(sinkPatterns);
+            var summary = GetSummary(_currentMethod);
+            foreach (var child in operation.ChildOperations)
+            {
+                RecordSinkValue(summary, sinkPatterns, Derive(child));
+            }
         }
 
         /// <summary>Records that the enclosing method invokes <paramref name="targetMethod"/>, keyed by the summary keys PropagateCalleeSummary consults.</summary>
@@ -3196,6 +3407,7 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordSinkSummary(operation, operation.Constructor, operation.Arguments, null);
+            HandOverCallDerivation(operation.Constructor, operation.Arguments, null);
             IndexCaller(operation.Constructor);
             base.VisitObjectCreation(operation);
         }
@@ -3242,8 +3454,18 @@ public static partial class DataFlowAnalyzer
             base.VisitSimpleAssignment(operation);
         }
 
+        public override void VisitNameOf(INameOfOperation operation)
+        {
+            // The operand names a symbol; nothing reads it.
+        }
+
         private IEnumerable<DataFlowPattern> MatchSourceExpression(IOperation value)
         {
+            if (IsCompileTimeOnly(Strip(value)))
+            {
+                yield break;
+            }
+
             if (ForwardedHeaders.MatchSource(value) is { } forwardedHeaderPattern)
             {
                 yield return forwardedHeaderPattern;
@@ -3314,7 +3536,7 @@ public static partial class DataFlowAnalyzer
         ///     loop this attributes multi-hop chains to the outermost method. Callees without summaries
         ///     (recursion, metadata-only) simply contribute nothing, so cycles converge via the cap.
         /// </summary>
-        private void PropagateCalleeSummary(IInvocationOperation operation, IMethodSymbol? targetMethod, IEnumerable<IArgumentOperation> arguments)
+        private void PropagateCalleeSummary(IMethodSymbol? targetMethod, IReadOnlyList<CallArgument> arguments, bool onOwnReceiver)
         {
             if (_currentMethod is null || targetMethod is null)
             {
@@ -3327,17 +3549,16 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var argumentList = arguments.ToList();
             var callerSummary = GetSummary(_currentMethod);
-            var onOwnReceiver = IsOwnReceiver(operation.Instance);
             if (onOwnReceiver)
             {
                 // `this.Go()` from another method: the callee's receiver facts are the caller's.
                 AddAll(callerSummary.ReceiverSinkMembers, calleeSummary.ReceiverSinkMembers);
             }
 
-            foreach (var (parameterIndex, argument) in argumentList.Select((argument, index) => (index, argument)))
+            foreach (var argument in arguments)
             {
+                var parameterIndex = argument.Index;
                 var derivation = Derive(argument.Value);
                 if (calleeSummary.SinkParameterIndexes.Contains(parameterIndex))
                 {
@@ -3415,9 +3636,13 @@ public static partial class DataFlowAnalyzer
             IEnumerable<DataFlowPattern> sinkCode = BindsNothing(targetMethod)
                 ? patterns.Sinks
                 : _boundOnlySinks;
-            var allSinkPatterns = MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList();
+            RecordSinkSummary(MatchSymbol(targetMethod, operation.Syntax, patterns.Sinks).Concat(MatchCode(SafeSyntaxText.Text(operation.Syntax), sinkCode)).ToList(), arguments.ToList(), instance);
+        }
+
+        private void RecordSinkSummary(List<DataFlowPattern> allSinkPatterns, List<(IOperation Value, IParameterSymbol? Parameter)> arguments, IOperation? instance)
+        {
             var sinkPatterns = ExcludeInMemoryCopySinks(allSinkPatterns, CopyDestinationType(arguments));
-            if (allSinkPatterns.Count == 0)
+            if (_currentMethod is null || allSinkPatterns.Count == 0)
             {
                 return;
             }
@@ -3453,30 +3678,35 @@ public static partial class DataFlowAnalyzer
 
             foreach (var argument in arguments.Where(argument => IsSinkArgument(sinkPatterns, argument.Parameter)))
             {
-                var derivation = Derive(argument.Value);
-                AddAll(summary.ReceiverSinkMembers, derivation.Members);
-                foreach (var parameterIndex in derivation.Parameters)
-                {
-                    AddUnique(summary.SinkParameterIndexes, parameterIndex);
-                    foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category)).Distinct(StringComparer.Ordinal))
-                    {
-                        if (!summary.SinkCategories.Contains(category!, StringComparer.Ordinal))
-                        {
-                            summary.SinkCategories.Add(category!);
-                        }
-                    }
+                RecordSinkValue(summary, sinkPatterns, Derive(argument.Value));
+            }
+        }
 
-                    // Surface the taint kinds the sink patterns stamp so multi-hop flows keep
-                    // their category payload (e.g. secret/crypto-key surviving wrapper chains);
-                    // kinds default to the sink category like the walker's seed logic.
-                    foreach (var taintKind in sinkPatterns
-                                 .SelectMany(pattern => pattern.TaintKinds.Count > 0 ? pattern.TaintKinds : [pattern.Category ?? "user-input"])
-                                 .Distinct(StringComparer.OrdinalIgnoreCase))
+        /// <summary>Records that what <paramref name="derivation" /> came from reaches a sink of <paramref name="sinkPatterns" />.</summary>
+        private static void RecordSinkValue(DataFlowMethodSummary summary, List<DataFlowPattern> sinkPatterns, Derivation derivation)
+        {
+            AddAll(summary.ReceiverSinkMembers, derivation.Members);
+            foreach (var parameterIndex in derivation.Parameters)
+            {
+                AddUnique(summary.SinkParameterIndexes, parameterIndex);
+                foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category)).Distinct(StringComparer.Ordinal))
+                {
+                    if (!summary.SinkCategories.Contains(category!, StringComparer.Ordinal))
                     {
-                        if (!summary.TaintKinds.Contains(taintKind, StringComparer.Ordinal))
-                        {
-                            summary.TaintKinds.Add(taintKind);
-                        }
+                        summary.SinkCategories.Add(category!);
+                    }
+                }
+
+                // Surface the taint kinds the sink patterns stamp so multi-hop flows keep
+                // their category payload (e.g. secret/crypto-key surviving wrapper chains);
+                // kinds default to the sink category like the walker's seed logic.
+                foreach (var taintKind in sinkPatterns
+                             .SelectMany(pattern => pattern.TaintKinds.Count > 0 ? pattern.TaintKinds : [pattern.Category ?? "user-input"])
+                             .Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!summary.TaintKinds.Contains(taintKind, StringComparer.Ordinal))
+                    {
+                        summary.TaintKinds.Add(taintKind);
                     }
                 }
             }
@@ -3520,7 +3750,7 @@ public static partial class DataFlowAnalyzer
         private static IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
-            var name = symbol.Name;
+            var name = symbol.Name ?? string.Empty;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
             // The same bound rule the walker's matcher applies: a summary is only derived for an
@@ -3532,7 +3762,7 @@ public static partial class DataFlowAnalyzer
 
             foreach (var pattern in candidatePatterns)
             {
-                if (pattern.UnboundOnly && !bindsNothing)
+                if ((pattern.UnboundOnly && !bindsNothing) || (name.Length == 0 && MatchesByName(pattern)))
                 {
                     continue;
                 }
@@ -3594,7 +3824,7 @@ public static partial class DataFlowAnalyzer
             if (symbol is IMethodSymbol methodSymbol)
             {
                 var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name;
+                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
                 var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
                 return $"{containingType}.{methodName}({parameters})";
             }
@@ -3603,7 +3833,7 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private sealed class DataFlowOperationWalker(SemanticModel model, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
+    private sealed partial class DataFlowOperationWalker(SemanticModel model, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
     {
         // A local function is a root of its own (SelectDataFlowRoots); the walk of the
         // declaration that encloses it, or of top-level statements, must not enter it a second
@@ -3666,6 +3896,7 @@ public static partial class DataFlowAnalyzer
             if (operation is not null)
             {
                 graph.ReachSeeds?.Add(operation);
+                HandOverUnwrittenCallTaint(operation);
             }
 
             base.Visit(operation);
@@ -3674,6 +3905,11 @@ public static partial class DataFlowAnalyzer
         private static string DescribeMethodContext(IMethodSymbol? method) => method is null
             ? "an unattributed member"
             : $"{method.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "<unknown>"}.{method.Name}";
+
+        public override void VisitNameOf(INameOfOperation operation)
+        {
+            // The operand names a symbol; nothing reads it.
+        }
 
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation)
         {
@@ -3703,6 +3939,9 @@ public static partial class DataFlowAnalyzer
         {
             var lambda = operation.Symbol;
             var previousFunction = graph.CurrentFunction;
+            // The body runs when the function is invoked, so nothing it throws is thrown here.
+            var enclosingThrown = _thrown;
+            _thrown = null;
             if (lambda is not null)
             {
                 graph.CurrentFunction = lambda;
@@ -3738,12 +3977,13 @@ public static partial class DataFlowAnalyzer
             finally
             {
                 graph.CurrentFunction = previousFunction;
+                _thrown = enclosingThrown;
             }
         }
 
         public override void VisitBlock(IBlockOperation operation)
         {
-            if (_currentMethod is null && model.GetEnclosingSymbol(operation.Syntax.SpanStart) is IMethodSymbol methodSymbol)
+            if (_currentMethod is null && MethodOfBlock(model, operation) is { } methodSymbol)
             {
                 _currentMethod = methodSymbol;
                 SeedMethodParameters(methodSymbol, operation.Syntax);
@@ -4122,17 +4362,20 @@ public static partial class DataFlowAnalyzer
 
         public override void VisitInvocation(IInvocationOperation operation)
         {
-            RecordMethodEdge(operation.TargetMethod);
+            var (target, arguments) = DeclaredCall(operation);
+            var receiver = target.IsStatic ? null : operation.Instance;
+            RecordMethodEdge(target);
             SeedLambdaArguments(operation);
             PropagateCollectionMutation(operation);
             PropagateCopyIntoMemory(operation);
             PropagateOutArgumentTaint(operation);
-            ProcessSink(operation, operation.TargetMethod, operation.Arguments);
+            var argumentTaints = ProcessSink(operation, target, arguments, receiver);
+            HandOverCallTaint(target, arguments, argumentTaints, receiver);
             ProcessReceiverMemberSink(operation);
             ProcessCodeSink(operation, operation.Arguments);
             if (operation.Instance is not null)
             {
-                ApplyMemberWrites(operation.TargetMethod, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(operation.TargetMethod, operation.Arguments), operation.Syntax, operation);
+                ApplyMemberWrites(target, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(target, arguments), operation.Syntax, operation);
             }
 
             base.VisitInvocation(operation);
@@ -4163,7 +4406,7 @@ public static partial class DataFlowAnalyzer
                 .Where(argument => argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref })
                 .Select(argument => GetTaint(argument.Value))
                 .Append(GetTaint(operation.Instance)));
-            TryGetSummary(operation.TargetMethod, out var summary);
+            TryGetSummary(StaticForm(operation.TargetMethod), out var summary);
 
             // A forwarded-header TryGetValue fills its out local with the header value: the
             // forwarded source is minted on the written symbol, ahead of the receiver's generic
@@ -4217,7 +4460,8 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                var parameterIndex = argument.Parameter is null ? -1 : operation.TargetMethod.Parameters.IndexOf(argument.Parameter);
+                // The reduced form of an extension method lacks the first parameter of the summarized one.
+                var parameterIndex = argument.Parameter is null ? -1 : operation.TargetMethod.Parameters.IndexOf(argument.Parameter) + (operation.TargetMethod.ReducedFrom is null ? 0 : 1);
                 // Only the categories recorded for *this* parameter index seed it, a sibling out
                 // parameter fed from a source must not taint one that only receives a literal.
                 if (summary is null ||
@@ -4272,7 +4516,9 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordMethodEdge(operation.Constructor);
-            ProcessSink(operation, operation.Constructor, operation.Arguments);
+            var arguments = BoundArguments(operation.Arguments);
+            var argumentTaints = ProcessSink(operation, operation.Constructor, arguments, receiver: null);
+            HandOverCallTaint(operation.Constructor, arguments, argumentTaints, null);
             ProcessCodeSink(operation, operation.Arguments);
             base.VisitObjectCreation(operation);
         }
@@ -4385,18 +4631,21 @@ public static partial class DataFlowAnalyzer
                 ProcessInvalidCodeSink(operation);
             }
 
+            HandOverUnboundCallTaint(operation);
             base.VisitInvalid(operation);
         }
 
         public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
         {
             ProcessCandidateSink(operation, lateBound: true);
+            HandOverUnboundCallTaint(operation);
             base.VisitDynamicInvocation(operation);
         }
 
         public override void VisitDynamicObjectCreation(IDynamicObjectCreationOperation operation)
         {
             ProcessCandidateSink(operation, lateBound: true);
+            HandOverUnboundCallTaint(operation);
             base.VisitDynamicObjectCreation(operation);
         }
 
@@ -4434,6 +4683,8 @@ public static partial class DataFlowAnalyzer
             foreach (var candidate in call.Narrowed)
             {
                 graph.ReachSeeds?.AddCall(candidate);
+                var passed = CandidateArguments(operation, call, candidate);
+                ProcessInterproceduralSink(operation, StaticForm(candidate), passed, passed.Select(argument => GetTaint(argument.Value)).ToList());
             }
 
             if (call.IsLateBound)
@@ -4541,18 +4792,6 @@ public static partial class DataFlowAnalyzer
 
             return true;
         }
-
-        /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
-        private static SyntaxNode? ReceiverSyntax(SyntaxNode syntax) => syntax switch
-        {
-            Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.Expression switch
-            {
-                Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
-                Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax elementAccess => elementAccess.Expression,
-                _ => null
-            },
-            _ => null
-        };
 
         public override void VisitReturn(IReturnOperation operation)
         {
@@ -4880,14 +5119,14 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        private List<TaintTrace?> TaintsByOrdinal(IMethodSymbol method, IEnumerable<IArgumentOperation> arguments)
+        private List<TaintTrace?> TaintsByOrdinal(IMethodSymbol method, IEnumerable<CallArgument> arguments)
         {
             var taints = new List<TaintTrace?>(new TaintTrace?[method.Parameters.Length]);
             foreach (var argument in arguments)
             {
-                if (argument.Parameter is { } parameter && parameter.Ordinal < taints.Count)
+                if (argument.Index < taints.Count)
                 {
-                    taints[parameter.Ordinal] = Combine([taints[parameter.Ordinal], GetTaint(argument.Value)]);
+                    taints[argument.Index] = Combine([taints[argument.Index], GetTaint(argument.Value)]);
                 }
             }
 
@@ -4910,7 +5149,7 @@ public static partial class DataFlowAnalyzer
 
             if (creation.Constructor is { } constructor)
             {
-                var taints = TaintsByOrdinal(constructor, creation.Arguments);
+                var taints = TaintsByOrdinal(constructor, BoundArguments(creation.Arguments));
                 ApplyMemberWrites(constructor, receiverKey, taints, creation.Syntax, creation);
                 if (IsPrimaryConstructor(constructor))
                 {
@@ -5063,7 +5302,7 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private TaintTrace? SummarizedReturnTaint(IMethodSymbol method, IOperation? instance, IOperation at)
         {
-            if (!TryGetSummary(method, out var summary) || ReturnsDecisionOnly(method))
+            if (!TryGetSummary(StaticForm(method), out var summary) || ReturnsDecisionOnly(method))
             {
                 return null;
             }
@@ -5388,14 +5627,13 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        private void ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IEnumerable<IArgumentOperation> arguments)
+        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IReadOnlyList<CallArgument> argumentList, IOperation? receiver)
         {
             if (targetMethod is null)
             {
-                return;
+                return [];
             }
 
-            var argumentList = arguments.ToList();
             var argumentTaints = argumentList.Select(argument => GetTaint(argument.Value)).ToList();
             ProcessInterproceduralSink(operation, targetMethod, argumentList, argumentTaints);
 
@@ -5404,7 +5642,7 @@ public static partial class DataFlowAnalyzer
                 CopyDestinationType(argumentList.Select(argument => (argument.Value, argument.Parameter))));
             if (matchedSinkPatterns.Count == 0)
             {
-                return;
+                return argumentTaints;
             }
 
             var operationText = SyntaxText(operation.Syntax);
@@ -5418,12 +5656,12 @@ public static partial class DataFlowAnalyzer
                     graph.RecordSanitizedFlow("SanitizerMatch", taint, [hardening!], operation.Syntax, sourceFilePath);
                 }
 
-                return;
+                return argumentTaints;
             }
 
             var sinkCategory = matchedSinkPatterns.FirstOrDefault()?.Category;
-            if (operation is IInvocationOperation { Instance: not null } invocation && IsSinkArgument(matchedSinkPatterns, null) &&
-                GetTaint(invocation.Instance) is { } receiverTaint && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
+            if (receiver is not null && IsSinkArgument(matchedSinkPatterns, null) &&
+                GetTaint(receiver) is { } receiverTaint && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
             {
                 var sinkNode = graph.AddNode("Sink", targetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
@@ -5433,8 +5671,8 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(targetMethod),
                     typeName: Normalize(targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", invocation.Instance.Syntax, sourceFilePath, "receiver");
-                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(invocation.Instance.Syntax), -1);
+                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath, "receiver");
+                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(receiver.Syntax), -1);
             }
 
             for (var index = 0; index < argumentList.Count; index++)
@@ -5456,22 +5694,26 @@ public static partial class DataFlowAnalyzer
                 graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(argument.Syntax), index);
             }
+
+            return argumentTaints;
         }
 
-        private void ProcessInterproceduralSink(IOperation operation, IMethodSymbol targetMethod, IReadOnlyList<IArgumentOperation> argumentList, IReadOnlyList<TaintTrace?> argumentTaints)
+        private void ProcessInterproceduralSink(IOperation operation, IMethodSymbol targetMethod, IReadOnlyList<CallArgument> arguments, IReadOnlyList<TaintTrace?> argumentTaints)
         {
             if (!TryGetSummary(targetMethod, out var summary) || summary.SinkParameterIndexes.Count == 0)
             {
                 return;
             }
 
-            foreach (var parameterIndex in summary.SinkParameterIndexes.Where(index => index >= 0 && index < argumentList.Count))
+            for (var position = 0; position < arguments.Count; position++)
             {
-                var argument = argumentList[parameterIndex];
-                if (summary.MemoryDestinationParameterIndexes.Count > 0 &&
-                    summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
-                        destinationIndex >= 0 && destinationIndex < argumentList.Count &&
-                        IsMemoryStream(UnwrappedArgumentType(argumentList[destinationIndex].Value))))
+                var argument = arguments[position];
+                if (!summary.SinkParameterIndexes.Contains(argument.Index))
+                {
+                    continue;
+                }
+
+                if (arguments.Any(destination => summary.MemoryDestinationParameterIndexes.Contains(destination.Index) && IsMemoryStream(UnwrappedArgumentType(destination.Value))))
                 {
                     // The callee copies into the destination this call site supplies: a
                     // MemoryStream there writes no file, so the summarized sink does not fire.
@@ -5479,7 +5721,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var category = summary.SinkCategories.FirstOrDefault() ?? "interprocedural";
-                if (argumentTaints[parameterIndex] is not { } taint || SuppressedAtSink(taint, category, operation.Syntax))
+                if (argumentTaints[position] is not { } taint || SuppressedAtSink(taint, category, operation.Syntax))
                 {
                     continue;
                 }
@@ -5504,8 +5746,8 @@ public static partial class DataFlowAnalyzer
                 // The concrete sink frame (the summarized callee that reaches the real sink) in
                 // GenerateMethodSignature form, so exploit chains can path all the way to it.
                 sinkNode.Properties["sinkMethodId"] = Dosai.FormatMethodSignature(targetMethod);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "InterproceduralSink", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{parameterIndex}");
-                graph.AddSlice(taint, sinkNode, summaryPattern, SyntaxText(argument.Syntax), parameterIndex);
+                graph.AddEdges(taint.NodeIds, sinkNode.Id, "InterproceduralSink", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{argument.Index}");
+                graph.AddSlice(taint, sinkNode, summaryPattern, SyntaxText(argument.Syntax), argument.Index);
             }
         }
 
@@ -5910,7 +6152,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var operationText = BoundedSinkText(operation.Syntax);
+            var operationText = BoundedSinkText(operation.Syntax, SyntaxText);
             // The operation binds nothing by construction, so the unresolved-only code fallbacks
             // judge its text here.
             var matchedSinkPatterns = MatchCode(operationText, _patternIndex.SinkCodeLike).ToList();
@@ -5958,6 +6200,11 @@ public static partial class DataFlowAnalyzer
         private TaintTrace? GetTaintCore(IOperation operation)
         {
             operation = Strip(operation);
+            if (IsCompileTimeOnly(operation))
+            {
+                return null;
+            }
+
             if (_awaitTaintBySyntax.TryGetValue(operation.Syntax, out var awaitTaint))
             {
                 return awaitTaint;
@@ -6097,14 +6344,19 @@ public static partial class DataFlowAnalyzer
                 // Booleans carry a decision, not the payload, a `bool IsValid(string)` returning
                 // "tainted true" minted phantom flows into every sink that consumed the check result.
                 var propagatesPayload = !ReturnsDecisionOnly(invocation.TargetMethod);
-                if (argTaint is not null && propagatesPayload && TryGetSummary(invocation.TargetMethod, out var invocationSummary))
+                var (target, declaredArguments) = DeclaredCall(invocation);
+                if (propagatesPayload && TryGetSummary(target, out var invocationSummary))
                 {
-                    var matchingIndexes = invocationSummary.ReturnParameterIndexes.Where(index => index >= 0 && index < argumentTaints.Count && argumentTaints[index] is not null).ToList();
-                    if (matchingIndexes.Count > 0)
+                    // The taints above in the order of the declared arguments. Asking for them again
+                    // would double the work at every level of a nested call.
+                    List<TaintTrace?> declaredTaints = declaredArguments.Count > argumentTaints.Count ? [receiverTaint, .. argumentTaints] : argumentTaints;
+                    var tainted = declaredArguments.Where((_, position) => declaredTaints[position] is not null).Select(argument => argument.Index).ToHashSet();
+                    var matchingIndexes = invocationSummary.ReturnParameterIndexes.Where(tainted.Contains).ToList();
+                    if (matchingIndexes.Count > 0 && Combine(declaredTaints) is { } declaredTaint)
                     {
                         var node = graph.AddNode("CallSummary", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                        graph.AddEdges(argTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax, sourceFilePath, string.Join(",", matchingIndexes));
-                        return argTaint.Append(node.Id);
+                        graph.AddEdges(declaredTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax, sourceFilePath, string.Join(",", matchingIndexes));
+                        return declaredTaint.Append(node.Id);
                     }
                 }
                 if (argTaint is not null && propagatesPayload && ShouldPropagateThrough(invocation.TargetMethod))
@@ -6133,7 +6385,7 @@ public static partial class DataFlowAnalyzer
             List<DataFlowPattern>? nameFallbacks = null;
             if (_patternIndex.SourceCode.Count > 0)
             {
-                var operationText = SyntaxText(operation.Syntax);
+                var operationText = WithoutNameOf(SyntaxText(operation.Syntax));
                 foreach (var pattern in _patternIndex.SourceCode.Where(p => (!p.ReceiverNameOnly || ReceiverIsFieldOrUnbound(operation)) && PatternMatches(operationText, p)))
                 {
                     if (pattern.ReceiverNameOnly)
@@ -6206,7 +6458,7 @@ public static partial class DataFlowAnalyzer
                 DataFlowPatternKind.Symbol => symbolName,
                 DataFlowPatternKind.Type => containingType,
                 DataFlowPatternKind.Namespace => namespaceName,
-                DataFlowPatternKind.Name => methodSymbol.Name,
+                DataFlowPatternKind.Name => methodSymbol.Name ?? string.Empty,
                 _ => symbolName
             }, pattern));
             return matchedPassthrough || methodSymbol.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) == true || !methodSymbol.Locations.Any(location => location.IsInMetadata);
@@ -6223,7 +6475,7 @@ public static partial class DataFlowAnalyzer
         private static bool ShouldPropagateReceiverThrough(IMethodSymbol methodSymbol)
         {
             var type = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-            var name = methodSymbol.Name;
+            var name = methodSymbol.Name ?? string.Empty;
             return type.StartsWith("System.Collections", StringComparison.Ordinal) ||
                    type.StartsWith("System.Linq", StringComparison.Ordinal) ||
                    // A reader over a tainted stream (`new StreamReader(Request.Body).ReadToEndAsync()`,
@@ -6254,7 +6506,7 @@ public static partial class DataFlowAnalyzer
         private IEnumerable<DataFlowPattern> MatchSymbol(ISymbol symbol, SyntaxNode syntax, IEnumerable<DataFlowPattern> candidatePatterns)
         {
             var normalizedSymbol = PatternSymbolText(symbol, DescribeSymbol(symbol));
-            var name = symbol.Name;
+            var name = symbol.Name ?? string.Empty;
             var containingType = Normalize((symbol.ContainingType ?? symbol as INamedTypeSymbol)?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
             var namespaceName = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
             // Only the unbound-only fallbacks may match a call that binds nothing, where the
@@ -6265,7 +6517,7 @@ public static partial class DataFlowAnalyzer
 
             foreach (var pattern in candidatePatterns)
             {
-                if (pattern.UnboundOnly && !bindsNothing)
+                if ((pattern.UnboundOnly && !bindsNothing) || (name.Length == 0 && MatchesByName(pattern)))
                 {
                     continue;
                 }
@@ -6367,34 +6619,6 @@ public static partial class DataFlowAnalyzer
                     sanitizedFor is { Count: > 0 } ? sanitizers!.Where(pattern => pattern.SanitizesCategories.Any(category => sanitizedFor.Contains(category, StringComparer.OrdinalIgnoreCase))).Distinct().ToList() : null);
         }
 
-        /// <summary>
-        ///     The operation's text for code-sink matching, bounded: rendering the whole text of
-        ///     every invalid call on a chain spans every call before it, which made a file of
-        ///     chained calls quadratic. A longer node is matched on a window of
-        ///     <see cref="MaxInvalidSinkTextLength" /> characters around the opening of its
-        ///     argument list, where a code pattern such as <c>Html.Raw(</c> sits, so a sink with
-        ///     a long argument (a multi-line SQL literal) is still found.
-        /// </summary>
-        private string BoundedSinkText(SyntaxNode syntax)
-        {
-            // FullSpan, not Span: Span trims trivia by walking the first and last token paths,
-            // which costs the depth of a chain on every node of it.
-            var span = syntax.FullSpan;
-            if (span.Length <= MaxInvalidSinkTextLength)
-            {
-                return SyntaxText(syntax);
-            }
-            var pivot = syntax switch
-            {
-                Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation => invocation.ArgumentList.FullSpan.Start,
-                Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.FullSpan.Start,
-                _ => span.Start
-            };
-            var start = Math.Max(span.Start, pivot - (MaxInvalidSinkTextLength / 2));
-            var end = Math.Min(span.End, start + MaxInvalidSinkTextLength);
-            return syntax.SyntaxTree.GetText().ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end));
-        }
-
         private string SyntaxText(SyntaxNode syntax)
         {
             if (_syntaxTextCache.TryGetValue(syntax, out var text))
@@ -6484,7 +6708,7 @@ public static partial class DataFlowAnalyzer
             if (symbol is IMethodSymbol methodSymbol)
             {
                 var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name;
+                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
                 var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
                 return $"{containingType}.{methodName}({parameters})";
             }
@@ -6582,6 +6806,7 @@ public static partial class DataFlowAnalyzer
         private readonly HashSet<string> _edgeKeys = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sliceKeys = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SinkStatementSpan> _sinkStatementSpans = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SyntaxNode> _sinkSites = new(StringComparer.Ordinal);
         private readonly HashSet<string> _sanitizedFlowKeys = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DataFlowNode> _nodesById = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = new(StringComparer.Ordinal);
@@ -6953,6 +7178,7 @@ public static partial class DataFlowAnalyzer
             if (isSink)
             {
                 _sinkStatementSpans[node.Id] = SinkStatementSpanFor(syntax);
+                _sinkSites[node.Id] = syntax;
             }
             _sourceConfidence.Record(node, isSource, matchedPatterns);
 
@@ -6964,14 +7190,13 @@ public static partial class DataFlowAnalyzer
         // The statement whose sequence point the assembly pass anchors the same call at: the
         // sink's enclosing statement, else its arrow clause or initializer, else the node's own
         // lines. A C# compound statement's span would also cover the statements embedded in it,
-        // and the source walk reports a chain at its first sink only, so a sink in a compound
-        // statement's header claims from the statement's first line through the header part's
+        // so a sink in a compound statement's header claims from the statement's first line through the header part's
         // last (an if/while condition, a for header part, a foreach/using/lock/switch
         // expression), and a do statement's condition claims from its `while` keyword's line
         // through the condition's last: the embedded statements stay outside, and the
         // keyword's line is inside, where the assembly pass anchors a header whose expression
         // starts below it. A whole-statement claim would swallow a different call site inside
-        // an embedded statement, whose flow only the assembly pass claims. A Visual Basic
+        // an embedded statement when the source walk did not find its flow. A Visual Basic
         // compound statement needs no such narrowing: its header (an If, Using or For
         // statement) is a statement of its own above the block, so the ancestor walk already
         // claims the header line alone, and a call on a continuation line still claims the
@@ -6981,7 +7206,7 @@ public static partial class DataFlowAnalyzer
         {
             // A sink in a switch label's guard claims the label alone: the whole switch is
             // the nearest statement, and claiming it would swallow the flows of the other
-            // sections, which only the assembly pass reports. The label's own lines are the
+            // sections that only the assembly pass finds. The label's own lines are the
             // anchor both passes use for the guard's call.
             var label = (SyntaxNode?)syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.SwitchLabelSyntax>().FirstOrDefault()
                 ?? syntax.AncestorsAndSelf().OfType<Microsoft.CodeAnalysis.VisualBasic.Syntax.CaseClauseSyntax>().FirstOrDefault();
@@ -7026,7 +7251,7 @@ public static partial class DataFlowAnalyzer
 
         // The line ranges of the anonymous functions a claimed statement holds but the sink
         // is not inside: a block lambda passed to the claiming statement (`Use(Start(x),
-        // () => { Start(x); })`) keeps its own flow, which only the assembly pass reports,
+        // () => { Start(x); })`) keeps its own flow when only the assembly pass finds it,
         // while the statement's claim covers the call the source pass already reported.
         private static (int StartLine, int StartColumn, int EndLine, int EndColumn)[]? LambdaExclusions(SyntaxNode span, SyntaxNode sink)
         {
@@ -7145,10 +7370,11 @@ public static partial class DataFlowAnalyzer
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             var firstSource = trace.NodeIds.FirstOrDefault(id => _nodesById.TryGetValue(id, out var candidateSource) && candidateSource.IsSource) ?? trace.NodeIds.First();
-            // Source-mode slices used to be appended per match, so the same flow repeated for
-            // every re-evaluation in loops and guards. Keyed on the flow, not the per-site sink
-            // node id (each evaluation mints a fresh node), mirroring the IL mode's _sliceKeys.
-            var sliceKey = $"{firstSource}\u001f{sinkPattern?.Category ?? sinkNode.Category}\u001f{sinkArgumentIndex}\u001f{sinkArgument}";
+            // Loops and guards evaluate a sink more than once, and each evaluation mints a fresh
+            // node, so the key holds the sink's place in its file and not the node's id. The span
+            // and not its start alone: the calls of a chain all start where the chain does.
+            var site = _sinkSites.TryGetValue(sinkNode.Id, out var syntax) ? $"{syntax.SyntaxTree.FilePath}\u001f{syntax.Span}" : sinkNode.Id;
+            var sliceKey = $"{firstSource}\u001f{site}\u001f{sinkPattern?.Category ?? sinkNode.Category}\u001f{sinkArgumentIndex}\u001f{sinkArgument}";
             if (!_sliceKeys.Add(sliceKey))
             {
                 return;
@@ -7162,8 +7388,7 @@ public static partial class DataFlowAnalyzer
             // issue #162 a claim carries its sink's statement span, the header part alone when
             // the sink sits in a compound statement's header: the key holds no lines (the
             // passes anchor a node differently), and the span tells a claimed flow from another
-            // call site of the same sink name that this walk never claims (it reports a chain
-            // at its first sink).
+            // call site of the same sink name that this walk did not find.
             var span = _sinkStatementSpans.TryGetValue(sinkNode.Id, out var recorded) ? recorded : new SinkStatementSpan(sinkNode.LineNumber, sinkNode.LineNumber, Mapped: true);
             Claim(result.SliceFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex), span);
             Claim(result.SliceNameFingerprints, SliceFingerprint(sourceNode!, sinkNode, sinkPattern?.Category ?? sinkNode.Category, sinkArgumentIndex, byFileName: true), span);
@@ -7604,6 +7829,9 @@ public sealed class FrameworkTaintSeedIndex
 /// must not buy quadratic matching.</summary>
 internal static partial class DataFlowLineRegexes
 {
+    [GeneratedRegex(@"\bnameof\s*\([^()]*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    public static partial Regex NameOfExpression();
+
     [GeneratedRegex(@"^(?:namespace|module)\s+([\w\.]+)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     internal static partial Regex FSharpModuleLineRegex();
 

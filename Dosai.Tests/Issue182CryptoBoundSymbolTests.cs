@@ -156,6 +156,10 @@ public sealed class Issue182CryptoBoundSymbolTests
         Assert.Contains(LineOf("new System.Random()"), randomLines);
         Assert.Contains(LineOf("shuffle.Next(10)"), randomLines);
         Assert.All(result.Findings.Where(finding => finding.RuleId == "DOSAI-CRYPTO-INSECURE-RNG"),
-            finding => Assert.DoesNotContain("near security analysis context", finding.Summary, StringComparison.Ordinal));
+            finding =>
+            {
+                Assert.Equal("Low", finding.Severity);
+                Assert.DoesNotContain("near security analysis context", finding.Summary, StringComparison.Ordinal);
+            });
     }
 }

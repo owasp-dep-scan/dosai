@@ -54,32 +54,116 @@ internal static class BuildCalls
     {
         var model = compilation.GetSemanticModel(tree);
         var file = Path.GetRelativePath(scanRoot, tree.FilePath).Replace('\\', '/');
-        foreach (var root in OperationRoots(model, tree))
+        var found = OperationRoots(model, tree)
+            .SelectMany(Calls)
+            .Where(call => call.Kind is not (CallKind.InsideNameOf or CallKind.RemovedByCompiler))
+            .Concat(ImplicitBaseCalls(model, tree).Select(call => (Call: call, Kind: CallKind.Ordinary)));
+        foreach (var (call, kind) in found)
         {
-            foreach (var (operation, method, kind) in Calls(root))
+            var (at, method, added, generatedIn) = call;
+            var origin = compilation.GetMetadataReference(method.ContainingAssembly) is PortableExecutableReference { FilePath: { } path }
+                ? origins.GetValueOrDefault(Path.GetFullPath(path), "unknown")
+                : "source";
+            // Of the calls the compiler adds, dosai lists those into source and packages, and the base constructors.
+            if (added is Added.Member or Added.Copy && origin.StartsWith("framework:", StringComparison.Ordinal))
             {
-                if (kind is CallKind.InsideNameOf or CallKind.RemovedByCompiler)
+                continue;
+            }
+
+            yield return new BuildCall
+            {
+                Site = Site(file, at.GetLocation()!, method),
+                IsInExpressionTree = kind == CallKind.InsideExpressionTree,
+                IsCompilerAdded = added != Added.No,
+                StatementSite = at.AsNode() is ConstructorInitializerSyntax initializer ? Site(file, initializer.ThisOrBaseKeyword.GetLocation(), method) : null,
+                GeneratedIn = generatedIn,
+                // A `with` expression calls the copy constructor through the clone method.
+                ClonedType = added == Added.Copy ? method.ContainingType.Name : null,
+                InterfaceType = ImplementedInterface(method),
+                AssemblyName = method.ContainingAssembly.Identity.Name,
+                LeastOverriddenType = LeastOverriddenType(method),
+                Origin = origin,
+            };
+        }
+    }
+
+    private static CallSite Site(string file, Location at, IMethodSymbol method)
+    {
+        var start = at.GetLineSpan().StartLinePosition;
+        return new CallSite
+        {
+            Path = file,
+            Line = start.Line + 1,
+            Column = start.Character + 1,
+            Target = Signature(method),
+        };
+    }
+
+    private enum Added
+    {
+        No,
+        Member,
+        Copy,
+        BaseConstructor,
+    }
+
+    private readonly record struct Found(SyntaxNodeOrToken At, IMethodSymbol Method, Added Added, string? GeneratedIn = null);
+
+    private static string? ImplementedInterface(IMethodSymbol method)
+    {
+        return method.ContainingType.AllInterfaces
+            .SelectMany(contract => contract.GetMembers().OfType<IMethodSymbol>())
+            .Where(member => SymbolEqualityComparer.Default.Equals(method.ContainingType.FindImplementationForInterfaceMember(member), method))
+            .Select(member => member.ContainingType.Name)
+            .FirstOrDefault();
+    }
+
+    private static IEnumerable<Found> ImplicitBaseCalls(SemanticModel model, SyntaxTree tree)
+    {
+        foreach (var declaration in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
+        {
+            if (model.GetDeclaredSymbol(declaration) is not { TypeKind: TypeKind.Class } type
+                || type.BaseType is not { } parent
+                || parent.SpecialType == SpecialType.System_Object)
+            {
+                continue;
+            }
+
+            var isFirst = type.DeclaringSyntaxReferences[0].GetSyntax() == declaration;
+            foreach (var constructor in type.InstanceConstructors)
+            {
+                SyntaxToken name;
+                var syntax = constructor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+                var copies = type.IsRecord && constructor.Parameters is [{ Type: var copied }] && SymbolEqualityComparer.Default.Equals(copied, type);
+                if (constructor.IsImplicitlyDeclared)
+                {
+                    if (!isFirst)
+                    {
+                        continue;
+                    }
+
+                    name = declaration.Identifier;
+                }
+                // A written constructor with no initializer has the call in its operation tree.
+                else if (syntax == declaration && declaration.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any() != true)
+                {
+                    name = declaration.Identifier;
+                }
+                else
                 {
                     continue;
                 }
 
-                var start = operation.Syntax.GetLocation().GetLineSpan().StartLinePosition;
-                yield return new BuildCall
+                var target = constructor.IsImplicitlyDeclared && copies
+                    ? parent.InstanceConstructors.FirstOrDefault(candidate => candidate.Parameters is [{ Type: var copied }] && SymbolEqualityComparer.Default.Equals(copied, parent))
+                    : parent.InstanceConstructors
+                        .Where(candidate => candidate.DeclaredAccessibility != Accessibility.Private && candidate.Parameters.All(parameter => parameter.IsOptional || parameter.IsParams))
+                        .OrderBy(candidate => candidate.Parameters.Length)
+                        .FirstOrDefault();
+                if (target is not null)
                 {
-                    Site = new CallSite
-                    {
-                        Path = file,
-                        Line = start.Line + 1,
-                        Column = start.Character + 1,
-                        Target = Signature(method),
-                    },
-                    IsInExpressionTree = kind == CallKind.InsideExpressionTree,
-                    AssemblyName = method.ContainingAssembly.Identity.Name,
-                    LeastOverriddenType = LeastOverriddenType(method),
-                    Origin = compilation.GetMetadataReference(method.ContainingAssembly) is PortableExecutableReference { FilePath: { } path }
-                        ? origins.GetValueOrDefault(Path.GetFullPath(path), "unknown")
-                        : "source",
-                };
+                    yield return new Found(name, target, Added.BaseConstructor, constructor.IsImplicitlyDeclared ? type.Name : null);
+                }
             }
         }
     }
@@ -152,7 +236,7 @@ internal static class BuildCalls
             .Where(operation => operation.Parent is null && operation.Kind != OperationKind.Attribute);
     }
 
-    private static IEnumerable<(IOperation Operation, IMethodSymbol Method, CallKind Kind)> Calls(IOperation root)
+    private static IEnumerable<(Found Call, CallKind Kind)> Calls(IOperation root)
     {
         var pending = new Stack<(IOperation Operation, CallKind Kind)>();
         pending.Push((root, CallKind.Ordinary));
@@ -168,7 +252,12 @@ internal static class BuildCalls
             };
             foreach (var method in Targets(operation))
             {
-                yield return (operation, method, kind);
+                yield return (new Found(operation.Syntax, method, Added.No), kind);
+            }
+
+            foreach (var call in CompilerAddedCalls(operation))
+            {
+                yield return (call, kind);
             }
 
             foreach (var child in operation.ChildOperations.Reverse())
@@ -243,14 +332,18 @@ internal static class BuildCalls
     {
         return operation switch
         {
+            // The base() the compiler adds to a written constructor of a class deriving from object.
+            IInvocationOperation { IsImplicit: true, TargetMethod: { MethodKind: MethodKind.Constructor, ContainingType.SpecialType: SpecialType.System_Object } } => [],
             IInvocationOperation invocation => [invocation.TargetMethod],
+            // `new S()` of a struct with no such constructor only zeroes it.
+            IObjectCreationOperation { Constructor: { IsImplicitlyDeclared: true, Parameters.Length: 0, ContainingType.IsValueType: true } } => [],
             IObjectCreationOperation { Constructor: { } constructor } => [constructor],
-            IPropertyReferenceOperation property => Accessors(property),
+            IPropertyReferenceOperation property => Accessors(property, property.Property),
             _ => [],
         };
     }
 
-    private static IEnumerable<IMethodSymbol> Accessors(IPropertyReferenceOperation operation)
+    private static IEnumerable<IMethodSymbol> Accessors(IOperation operation, IPropertySymbol property)
     {
         var current = (IOperation)operation;
         var parent = operation.Parent;
@@ -260,8 +353,8 @@ internal static class BuildCalls
             parent = parent.Parent;
         }
 
-        var getter = operation.Property.GetMethod;
-        var setter = operation.Property.SetMethod;
+        var getter = property.GetMethod;
+        var setter = property.SetMethod;
         IMethodSymbol?[] accessors = parent switch
         {
             ISimpleAssignmentOperation assignment when ReferenceEquals(assignment.Target, current) => [setter],
@@ -272,6 +365,156 @@ internal static class BuildCalls
             _ => [getter],
         };
         return accessors.OfType<IMethodSymbol>();
+    }
+
+    private static IEnumerable<Found> CompilerAddedCalls(IOperation operation)
+    {
+        var model = operation.SemanticModel!;
+        var at = operation.Syntax;
+        var members = new List<(SyntaxNode At, IMethodSymbol? Method)>();
+        switch (operation)
+        {
+            case IUsingOperation statement:
+                Disposals(model, statement.Resources, statement.IsAsynchronous, members);
+                break;
+            case IUsingDeclarationOperation declaration:
+                Disposals(model, declaration.DeclarationGroup, declaration.IsAsynchronous, members);
+                break;
+            case IForEachLoopOperation loop when loop.Syntax is CommonForEachStatementSyntax statement:
+            {
+                var info = model.GetForEachStatementInfo(statement);
+                var collection = statement.Expression;
+                var dispose = info.DisposeMethod;
+                if (dispose is { ContainingType.TypeKind: TypeKind.Interface } && info.GetEnumeratorMethod?.ReturnType is INamedTypeSymbol { TypeKind: not TypeKind.Interface } enumerator)
+                {
+                    dispose = enumerator.FindImplementationForInterfaceMember(dispose) as IMethodSymbol ?? dispose;
+                }
+
+                members.Add((collection, info.GetEnumeratorMethod));
+                members.Add((collection, info.MoveNextMethod));
+                members.Add((collection, info.CurrentProperty?.GetMethod));
+                members.Add((collection, dispose));
+                if (statement is ForEachVariableStatementSyntax deconstructing)
+                {
+                    Deconstructions(model.GetDeconstructionInfo(deconstructing), deconstructing.Variable, members);
+                }
+
+                break;
+            }
+            case IAwaitOperation when at is AwaitExpressionSyntax awaited:
+            {
+                var info = model.GetAwaitExpressionInfo(awaited);
+                members.Add((at, info.GetAwaiterMethod));
+                members.Add((at, info.IsCompletedProperty?.GetMethod));
+                members.Add((at, info.GetResultMethod));
+                break;
+            }
+            case IDeconstructionAssignmentOperation when at is AssignmentExpressionSyntax assignment:
+                Deconstructions(model.GetDeconstructionInfo(assignment), at, members);
+                break;
+            case IRecursivePatternOperation pattern:
+                members.Add((at, pattern.DeconstructSymbol as IMethodSymbol));
+                break;
+            case IListPatternOperation list:
+                members.Add((at, (list.LengthSymbol as IPropertySymbol)?.GetMethod));
+                if (list.Patterns.Any(element => element is not (IDiscardPatternOperation or ISlicePatternOperation)))
+                {
+                    members.Add((at, (list.IndexerSymbol as IPropertySymbol)?.GetMethod));
+                }
+
+                break;
+            case ISlicePatternOperation { Pattern: not (null or IDiscardPatternOperation) } slice:
+                members.Add((at, slice.SliceSymbol as IMethodSymbol ?? (slice.SliceSymbol as IPropertySymbol)?.GetMethod));
+                break;
+            case IImplicitIndexerReferenceOperation indexer:
+                members.Add((at, (indexer.LengthSymbol as IPropertySymbol)?.GetMethod));
+                if (indexer.IndexerSymbol is IPropertySymbol property)
+                {
+                    members.AddRange(Accessors(indexer, property).Select(accessor => (at, (IMethodSymbol?)accessor)));
+                }
+                else
+                {
+                    members.Add((at, indexer.IndexerSymbol as IMethodSymbol));
+                }
+
+                break;
+            case ICollectionExpressionOperation { ConstructMethod: { } construct } collection:
+                members.Add((at, construct));
+                if (construct.MethodKind == MethodKind.Constructor && collection.Elements.Length > 0)
+                {
+                    members.Add((at, collection.Type!.GetMembers("Add").OfType<IMethodSymbol>().SingleOrDefault(add => add.Parameters.Length == 1)));
+                }
+
+                break;
+            case IVariableDeclaratorOperation when at is VariableDeclaratorSyntax { Initializer.Value: { } value, Parent.Parent: FixedStatementSyntax }:
+                members.Add((value, model.GetTypeInfo(value).Type?.GetMembers("GetPinnableReference").OfType<IMethodSymbol>().FirstOrDefault()));
+                break;
+            case IConversionOperation conversion:
+                members.Add((at, conversion.OperatorMethod));
+                break;
+            case IUnaryOperation unary:
+                members.Add((at, unary.OperatorMethod));
+                break;
+            case IIncrementOrDecrementOperation step:
+                members.Add((at, step.OperatorMethod));
+                break;
+            case ICompoundAssignmentOperation compound:
+                members.Add((at, compound.OperatorMethod));
+                break;
+            case IBinaryOperation { OperatorMethod: { } method } binary:
+                members.Add((at, method));
+                var test = binary.OperatorKind switch
+                {
+                    BinaryOperatorKind.ConditionalAnd => "op_False",
+                    BinaryOperatorKind.ConditionalOr => "op_True",
+                    _ => null,
+                };
+                if (test is not null)
+                {
+                    members.Add((at, method.ContainingType.GetMembers(test).OfType<IMethodSymbol>().FirstOrDefault()));
+                }
+
+                break;
+        }
+
+        foreach (var (position, method) in members)
+        {
+            if (method is not null)
+            {
+                yield return new Found(position, method.GetConstructedReducedFrom() ?? method, Added.Member);
+            }
+        }
+
+        if (operation is IWithOperation { Type: INamedTypeSymbol { IsRecord: true, IsReferenceType: true } record })
+        {
+            var copy = record.InstanceConstructors.First(constructor => constructor.Parameters is [{ Type: var copied }] && SymbolEqualityComparer.Default.Equals(copied, record));
+            yield return new Found(at, copy, Added.Copy);
+        }
+    }
+
+    private static void Disposals(SemanticModel model, IOperation resources, bool isAsynchronous, List<(SyntaxNode, IMethodSymbol?)> members)
+    {
+        var declared = resources is IVariableDeclarationGroupOperation group
+            ? group.Declarations.SelectMany(declaration => declaration.Declarators).Select(declarator => (declarator.Syntax, Type: (ITypeSymbol?)declarator.Symbol.Type))
+            : [(resources.Syntax, resources.Type)];
+        var contract = model.Compilation.GetTypeByMetadataName(isAsynchronous ? "System.IAsyncDisposable" : "System.IDisposable")!;
+        var required = (IMethodSymbol)contract.GetMembers().Single();
+        foreach (var (at, type) in declared)
+        {
+            var pattern = isAsynchronous || type!.IsRefLikeType
+                ? type!.GetMembers(required.Name).OfType<IMethodSymbol>().FirstOrDefault(method => method.Parameters.Length == 0 && method.DeclaredAccessibility == Accessibility.Public)
+                : null;
+            members.Add((at, pattern ?? type!.FindImplementationForInterfaceMember(required) as IMethodSymbol));
+        }
+    }
+
+    private static void Deconstructions(DeconstructionInfo info, SyntaxNode at, List<(SyntaxNode, IMethodSymbol?)> members)
+    {
+        members.Add((at, info.Method));
+        foreach (var nested in info.Nested.IsDefault ? [] : info.Nested)
+        {
+            Deconstructions(nested, at, members);
+        }
     }
 
     private static bool IsDeconstructionTarget(ITupleOperation tuple)
@@ -306,7 +549,7 @@ internal static class BuildCalls
             MethodKind.LocalFunction => $"<{definition.ContainingSymbol.Name}>{definition.Name}",
             _ => definition.MetadataName.Split('`')[0],
         };
-        var parameters = string.Join(",", definition.Parameters.Select(parameter => Display(parameter.Type)));
+        var parameters = string.Join(",", definition.Parameters.Select(parameter => Display(parameter.Type) + (parameter.RefKind == RefKind.None ? "" : "&")));
         return $"{Display(definition.ContainingType)}.{name}({parameters})";
     }
 

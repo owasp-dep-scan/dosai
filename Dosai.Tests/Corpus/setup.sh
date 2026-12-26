@@ -1611,4 +1611,280 @@ dotnet restore "${ISSUE165}/Vb/VbDesk.vbproj" -v quiet
 
 echo "==> issue165 fixture ready (unbuilt) at ${ISSUE165}"
 
+# Writes the programs of the review of pull request #190: one construct in the try of each method
+# (catch), an old `out` value (refill), a parameter read through its reference (helper), a Visual
+# Basic extension method (basic), cipher names with a mode and padding (cipher), and a call that is
+# missing on a converted receiver (receiver). The first three are built, with an unbuilt copy of
+# catch and refill beside them, because the source pass and the assembly pass must agree on them.
+echo "==> issue186-review (issue #186 and the review of its fix: what a try hands to its catch, and five smaller reports)"
+ISSUE186="${CORPUS_ROOT}/issue186-review"
+rm -rf "${ISSUE186}"
+mkdir -p "${ISSUE186}"/{catch,refill,helper,basic,cipher,receiver}
+
+cat > "${ISSUE186}/catch/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/catch/Program.cs" <<'PROGRAM'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+class Pair
+{
+    public string Value;
+    public Pair(string value) { Value = value; }
+    public void Deconstruct(out string first, out string second) { throw new InvalidOperationException(Value); }
+}
+
+class Program
+{
+    static void Find(string text) { }
+
+    static void Written()
+    {
+        var text = Console.ReadLine();
+        try { Find(text); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Interpolation()
+    {
+        var on = Console.ReadLine() == "on";
+        try { var line = $"is it on? {on}"; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Tuple()
+    {
+        var text = Console.ReadLine();
+        try { var pair = (text, 1); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void ToNullable()
+    {
+        var on = Console.ReadLine() == "on";
+        bool? copy = null;
+        try { copy = on; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void SwitchOnText()
+    {
+        var text = Console.ReadLine();
+        try { switch (text) { case "a": case "b": case "c": case "d": case "e": case "f": case "g": case "h": Environment.ExitCode = 1; break; } }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Range()
+    {
+        var text = Console.ReadLine();
+        try { var rest = text[1..]; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void ListPattern()
+    {
+        var list = new List<string> { Console.ReadLine() };
+        try { if (list is [var first, ..]) Environment.ExitCode = 1; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Lock()
+    {
+        object gate = Console.ReadLine();
+        try { lock (gate) { Environment.ExitCode = 1; } }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void ConcatObject()
+    {
+        object value = Console.ReadLine();
+        try { var line = "got " + value; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void ConcatBool()
+    {
+        var on = Console.ReadLine() == "on";
+        try { var line = "on: " + on; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Deconstruction()
+    {
+        var pair = new Pair(Console.ReadLine());
+        try { var (first, second) = pair; }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+}
+PROGRAM
+
+cat > "${ISSUE186}/refill/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/refill/Program.cs" <<'PROGRAM'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+class Program
+{
+    static readonly Dictionary<string, string> Settings = new Dictionary<string, string>();
+
+    static void Refill(out string text) { text = "x"; }
+
+    static void Check(ref string text) { if (text != "x") throw new ArgumentException(text); }
+
+    static void OwnMethod()
+    {
+        var text = Console.ReadLine();
+        try { Refill(out text); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void FrameworkMethod()
+    {
+        var text = Console.ReadLine();
+        try { Settings.TryGetValue("key", out text); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void ByReference()
+    {
+        var text = Console.ReadLine();
+        try { Check(ref text); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+}
+PROGRAM
+
+cat > "${ISSUE186}/helper/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/helper/Program.cs" <<'PROGRAM'
+using System;
+using System.Diagnostics;
+
+class Program
+{
+    static void Start()
+    {
+        var text = Console.ReadLine();
+        Run(ref text);
+    }
+
+    static void Run(ref string text)
+    {
+        try { Find(text); }
+        catch (Exception e) { Process.Start(e.Message); }
+    }
+
+    static void Find(string key) { throw new InvalidOperationException(key); }
+}
+PROGRAM
+
+cat > "${ISSUE186}/basic/app.vbproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/basic/Program.vb" <<'PROGRAM'
+Imports System
+Imports System.Diagnostics
+Imports System.Runtime.CompilerServices
+
+Module Programs
+    <Extension> Sub Launch(program As String)
+        Process.Start(program)
+    End Sub
+End Module
+
+Module Program
+    Sub OnReceiver()
+        Dim program = Console.ReadLine()
+        program.Launch()
+    End Sub
+
+    Sub ByFullName()
+        Dim program = Console.ReadLine()
+        Programs.Launch(program)
+    End Sub
+End Module
+PROGRAM
+
+cat > "${ISSUE186}/cipher/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/cipher/Ciphers.cs" <<'PROGRAM'
+using Org.BouncyCastle.Security;
+
+public static class Ciphers
+{
+    public static void Use()
+    {
+        CipherUtilities.GetCipher("DES");
+        CipherUtilities.GetCipher("DES/ECB/PKCS7Padding");
+        CipherUtilities.GetCipher("RC2/CBC/PKCS5Padding");
+        var name = "DES-EDE3-CBC";
+    }
+}
+PROGRAM
+
+cat > "${ISSUE186}/receiver/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+CSPROJ
+cat > "${ISSUE186}/receiver/Program.cs" <<'PROGRAM'
+using System.Collections;
+using System.Linq;
+using System.Text.Json.Serialization;
+
+record Order(int Id);
+
+[JsonSerializable(typeof(Order))]
+partial class AppJson : JsonSerializerContext;
+
+class Program
+{
+    static void Start()
+    {
+        (new[] { 1 }.Select(x => AppJson.Default.Order.Type.Name) as IEnumerable).Missing();
+    }
+}
+PROGRAM
+
+cp -R "${ISSUE186}/catch" "${ISSUE186}/catch-unbuilt"
+cp -R "${ISSUE186}/refill" "${ISSUE186}/refill-unbuilt"
+for project in catch refill helper; do
+    dotnet build "${ISSUE186}/${project}/app.csproj" -c Release -v quiet
+done
+dotnet restore "${ISSUE186}/cipher/app.csproj" -v quiet
+
+echo "==> issue186-review fixture ready at ${ISSUE186}"
+
 echo "==> Corpus ready at ${CORPUS_ROOT}"

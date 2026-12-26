@@ -526,6 +526,8 @@ Anonymous and local functions are call-graph nodes of their own: the enclosing m
 
 The source walker also emits explicit inferred evidence for common callback and framework patterns. Delegate creation, event subscription, lambda callbacks, DI registrations such as `AddSingleton`, service resolution helpers such as `GetRequiredService`, and simple reflection forms such as `Activator.CreateInstance<T>()` or `typeof(T).GetMethod("Name")` are represented as `FrameworkModel` or `ReflectionHeuristic` edges rather than folded into direct Roslyn calls.
 
+The calls the compiler adds have rows of their own (issue #176): `ImplicitCalls` asks Roslyn which methods a `using`, `foreach`, `await`, operator, conversion, deconstruction, pattern, collection expression or implicit base constructor call binds to. The source walker lists those declared in source or in a package, and every implicit base constructor call; the reach seeds of `--dependency-flows reachable` read the same list.
+
 ```text
 Invocation Operation
         │

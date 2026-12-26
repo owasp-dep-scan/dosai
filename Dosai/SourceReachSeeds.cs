@@ -40,6 +40,9 @@ internal sealed class SourceReachSeeds
     ];
 
     private readonly HashSet<Call> _calls = [];
+    // The member references of a `nameof` operand, which is never evaluated. The walk reaches
+    // the `nameof` before the operand.
+    private readonly HashSet<IOperation> _named = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<(string Type, string Name)> _readFields = [];
     private readonly HashSet<string> _instantiatedTypes = new(StringComparer.Ordinal);
 
@@ -67,8 +70,24 @@ internal sealed class SourceReachSeeds
 
     public void Add(IOperation operation)
     {
+        if (_named.Contains(operation))
+        {
+            return;
+        }
+
+        if (operation.SemanticModel is { } model)
+        {
+            foreach (var call in ImplicitCalls.For(operation, model))
+            {
+                AddCall(call.Method);
+            }
+        }
+
         switch (operation)
         {
+            case INameOfOperation nameOf:
+                AddNamed(nameOf.Argument);
+                break;
             case IInvocationOperation invocation:
                 AddCall(invocation.TargetMethod);
                 break;
@@ -101,9 +120,6 @@ internal sealed class SourceReachSeeds
             case IForEachLoopOperation loop:
                 _calls.UnionWith(IsAwaited(loop) ? AsyncEnumeration : Enumeration);
                 break;
-            default:
-                AddCall(OperatorOf(operation));
-                break;
         }
     }
 
@@ -133,15 +149,29 @@ internal sealed class SourceReachSeeds
         }
     }
 
+    private void AddNamed(IOperation? operand)
+    {
+        while (operand is not null)
+        {
+            _named.Add(operand);
+            operand = operand switch
+            {
+                IMemberReferenceOperation member => member.Instance,
+                IConversionOperation conversion => conversion.Operand,
+                _ => null
+            };
+        }
+    }
+
     private void AddAccessors(IPropertyReferenceOperation reference)
     {
-        var isAssigned = IsAssigned(reference);
-        if (!isAssigned)
+        foreach (var accessor in ImplicitCalls.Accessors(reference, reference.Property))
         {
-            AddCall(reference.Property.GetMethod);
+            AddCall(accessor);
         }
 
-        if (isAssigned || reference.Parent is ICompoundAssignmentOperation or ICoalesceAssignmentOperation or IIncrementOrDecrementOperation or ITupleOperation or IInvalidOperation)
+        // A tuple or an assignment that does not bind may write the property.
+        if (reference.Parent is ITupleOperation or IInvalidOperation)
         {
             AddCall(reference.Property.SetMethod);
         }
@@ -154,16 +184,6 @@ internal sealed class SourceReachSeeds
     /// <summary>Whether the reference is the target of a plain assignment, which does not read it.</summary>
     private static bool IsAssigned(IOperation reference) =>
         reference.Parent is ISimpleAssignmentOperation assignment && assignment.Target == reference;
-
-    private static IMethodSymbol? OperatorOf(IOperation operation) => operation switch
-    {
-        IConversionOperation conversion => conversion.OperatorMethod,
-        IBinaryOperation binary => binary.OperatorMethod,
-        IUnaryOperation unary => unary.OperatorMethod,
-        IIncrementOrDecrementOperation step => step.OperatorMethod,
-        ICompoundAssignmentOperation compound => compound.OperatorMethod,
-        _ => null
-    };
 
     /// <summary>
     ///     Records a type with its type arguments and every type it derives from: a type of the

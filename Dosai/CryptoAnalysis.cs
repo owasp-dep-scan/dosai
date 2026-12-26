@@ -6,10 +6,13 @@ using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.CodeAnalysis.VisualBasic;
 using CSharpSyntax = Microsoft.CodeAnalysis.CSharp.Syntax;
 using System.Globalization;
 using VisualBasicSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax;
+using CSharpSyntaxKind = Microsoft.CodeAnalysis.CSharp.SyntaxKind;
+using VisualBasicSyntaxKind = Microsoft.CodeAnalysis.VisualBasic.SyntaxKind;
 
 namespace Depscan;
 
@@ -838,6 +841,7 @@ public static partial class CryptoAnalyzer
             lines = BlankComments(lines, language);
         }
 
+        var binding = model is not null && tree is not null ? new FallbackBinding(model, tree) : null;
         var currentMethod = string.Empty;
         var currentClass = string.Empty;
         var currentNamespace = string.Empty;
@@ -851,25 +855,12 @@ public static partial class CryptoAnalyzer
                 continue;
             }
             UpdateTextContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
-            var symbolCandidates = IsLikelyDeclarationLine(line, language) ? Enumerable.Empty<string>() : ExtractSymbolCandidates(line, language);
-            foreach (var symbol in symbolCandidates)
+            if (!IsLikelyDeclarationLine(line, language))
             {
-                if (result.ArgumentClassifiedTokens.Contains((file, index + 1, symbol.ToUpperInvariant())))
+                foreach (var (symbol, column) in SymbolUses(line, language, index, binding, file, result))
                 {
-                    continue;
+                    RecordCryptoUse(symbol, line, basePath, file, index + 1, column, currentNamespace, currentClass, currentMethod, reachability, result, source: language);
                 }
-
-                // On a compiled tree the text candidate may name something that is not a
-                // crypto API at all — an enum member called Random, a source class called
-                // Random — and the binding already proved it (issue #182). A candidate that
-                // binds to nothing keeps the text judgement this fallback exists for.
-                var column = Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1);
-                if (model is not null && tree is not null && BoundToNonCrypto(model, tree, index, column))
-                {
-                    continue;
-                }
-
-                RecordCryptoUse(symbol, line, basePath, file, index + 1, Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1), currentNamespace, currentClass, currentMethod, reachability, result, source: language);
             }
 
             DetectLiteralMaterial(line, basePath, file, index + 1, currentNamespace, currentClass, currentMethod, reachability, result);
@@ -878,46 +869,249 @@ public static partial class CryptoAnalyzer
     }
 
     /// <summary>
-    ///     Whether the identifier at (<paramref name="lineIndex" />, <paramref name="column" />)
-    ///     binds to a symbol that is not a crypto framework API: an enum member, a
-    ///     source-declared type, any bound non-crypto member. Anything that binds to nothing
-    ///     keeps the text classification.
+    ///     The crypto words of one line with their columns, one per name. With a syntax tree
+    ///     each match is judged where it stands, and a name is taken at its first match that
+    ///     counts; without one, a name is taken where its text first occurs.
     /// </summary>
-    private static bool BoundToNonCrypto(SemanticModel model, SyntaxTree tree, int lineIndex, int column)
+    private static IEnumerable<(string Symbol, int Column)> SymbolUses(string line, string language, int lineIndex, FallbackBinding? binding, string file, CryptoAnalysisResult result)
     {
-        try
+        if (binding is null)
         {
-            var text = tree.GetText();
-            if (lineIndex < 0 || lineIndex >= text.Lines.Count)
+            foreach (var symbol in ExtractSymbolCandidates(line, language))
             {
-                return false;
+                if (!result.ArgumentClassifiedTokens.Contains((file, lineIndex + 1, symbol.ToUpperInvariant())))
+                {
+                    yield return (symbol, Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1));
+                }
             }
 
-            var position = Math.Min(text.Length, text.Lines[lineIndex].Start + column - 1);
-            var token = tree.GetRoot().FindToken(position);
-            ISymbol? symbol = token.Parent switch
-            {
-                Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier => model.GetSymbolInfo(identifier).Symbol,
-                Microsoft.CodeAnalysis.VisualBasic.Syntax.IdentifierNameSyntax identifier => model.GetSymbolInfo(identifier).Symbol,
-                Microsoft.CodeAnalysis.CSharp.Syntax.EnumMemberDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
-                Microsoft.CodeAnalysis.VisualBasic.Syntax.EnumMemberDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
-                Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration),
-                _ => token.Parent is null ? null : model.GetDeclaredSymbol(token.Parent),
-            };
-            if (symbol is null || symbol is ITypeSymbol { TypeKind: TypeKind.Error })
-            {
-                return false;
-            }
-
-            var containing = symbol as INamedTypeSymbol ?? symbol.ContainingType;
-            return containing is not null &&
-                   containing.TypeKind != TypeKind.Error &&
-                   !IsCryptoFrameworkType(containing);
+            yield break;
         }
-        catch (Exception)
+
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var judged = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match match in ManagedApiRegex().Matches(line))
         {
+            var symbol = match.Value;
+            if (taken.Contains(symbol) || result.ArgumentClassifiedTokens.Contains((file, lineIndex + 1, symbol.ToUpperInvariant())))
+            {
+                continue;
+            }
+
+            var count = judged.GetValueOrDefault(symbol);
+            judged[symbol] = count + 1;
+            if (count < MaxJudgedMatches && binding.IsNotAUse(lineIndex, match))
+            {
+                continue;
+            }
+
+            taken.Add(symbol);
+            yield return (symbol, match.Index + 1);
+        }
+    }
+
+    /// <summary>
+    ///     The most matches of one name on one line that are looked up in the syntax tree; a
+    ///     match past them keeps the text judgement, so a hostile line costs a bound.
+    /// </summary>
+    private const int MaxJudgedMatches = 256;
+
+    /// <summary>The longest string literal that is read as an algorithm name.</summary>
+    private const int MaxAlgorithmNameLength = 128;
+
+    /// <summary>The words <see cref="ManagedApiRegex" /> matches that name an algorithm: a string literal that names one is a use.</summary>
+    private static readonly HashSet<string> AlgorithmNames = new(StringComparer.Ordinal)
+    {
+        "AesGcm", "AesCcm", "Aes", "DES", "TripleDES", "RC2", "MD5", "SHA1", "SHA256", "SHA384", "SHA512", "RSA", "DSA",
+        "ECDsa", "ECDiffieHellman", "X25519DiffieHellman", "X25519", "HMACMD5", "HMACSHA1", "HMACSHA256", "HMACSHA384",
+        "HMACSHA512", "HMACSHA3_256", "HMACSHA3_384", "HMACSHA3_512", "Kmac128", "Kmac256", "KmacXof128", "KmacXof256",
+        "HKDF", "SHA3_256", "SHA3_384", "SHA3_512", "Shake128", "Shake256", "Rijndael", "ChaCha20Poly1305",
+        "CompositeMLKem", "CompositeMLDsa", "MLDsa", "MLKem", "SlhDsa", "Hpke"
+    };
+
+    /// <summary>
+    ///     What the syntax tree of one file says about the words the line fallback matched
+    ///     (issue #182). Positions are found by the line breaks the fallback's lines were split
+    ///     on (CR and LF), which are fewer than the compiler's own.
+    /// </summary>
+    private sealed class FallbackBinding(SemanticModel model, SyntaxTree tree)
+    {
+        private readonly SourceText _text = tree.GetText();
+        private List<int>? _lineStarts;
+        private List<TextSpan>? _nameOfOperands;
+
+        /// <summary>
+        ///     Whether a match is known not to be a use of a crypto API: a name bound outside
+        ///     the crypto framework, a word of a string that is more than an algorithm name, a
+        ///     <c>nameof</c> operand, or directive text. A name that binds to nothing and text
+        ///     in an inactive block are not known.
+        /// </summary>
+        public bool IsNotAUse(int lineIndex, Match match)
+        {
+            // The last identifier of the match is the one it names: ECB in CipherMode.ECB.
+            _lineStarts ??= LineStarts(_text);
+            if (lineIndex >= _lineStarts.Count || _lineStarts[lineIndex] + match.Index + match.Length > _text.Length)
+            {
+                return false;
+            }
+
+            var position = _lineStarts[lineIndex] + match.Index + match.Length - 1;
+            var root = tree.GetRoot();
+            var token = root.FindToken(position);
+            if (!token.Span.Contains(position))
+            {
+                return root.FindTrivia(position).IsDirective;
+            }
+
+            if (InNameOf(position))
+            {
+                return true;
+            }
+
+            if (IsStringText(token))
+            {
+                return !IsAlgorithmName(token, match.Value);
+            }
+
+            // A member too deep to bind keeps the text judgement, as its operations are skipped.
+            return token.Parent is { } node && OperationDepthGuard.IsSafe(node) && IsBoundToNonCrypto(node);
+        }
+
+        private static List<int> LineStarts(SourceText text)
+        {
+            var starts = new List<int> { 0 };
+            for (var index = 0; index < text.Length; index++)
+            {
+                if (text[index] == '\n' || text[index] == '\r' && (index + 1 >= text.Length || text[index + 1] != '\n'))
+                {
+                    starts.Add(index + 1);
+                }
+            }
+
+            return starts;
+        }
+
+        private bool InNameOf(int position)
+        {
+            _nameOfOperands ??= NameOfOperands();
+            var low = 0;
+            var high = _nameOfOperands.Count - 1;
+            while (low <= high)
+            {
+                var middle = low + (high - low) / 2;
+                if (position < _nameOfOperands[middle].Start)
+                {
+                    high = middle - 1;
+                }
+                else if (position >= _nameOfOperands[middle].End)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    return true;
+                }
+            }
+
             return false;
         }
+
+        /// <summary>The operand spans of the file's <c>nameof</c> expressions, outermost only, in document order.</summary>
+        private List<TextSpan> NameOfOperands()
+        {
+            var spans = new List<TextSpan>();
+            foreach (var node in tree.GetRoot().DescendantNodes(node => !IsNameOf(node)).Where(IsNameOf))
+            {
+                spans.Add(node is VisualBasicSyntax.NameOfExpressionSyntax visualBasic
+                    ? visualBasic.Argument.Span
+                    : ((CSharpSyntax.InvocationExpressionSyntax)node).ArgumentList.Span);
+            }
+
+            return spans;
+        }
+
+        private bool IsNameOf(SyntaxNode node) => node is VisualBasicSyntax.NameOfExpressionSyntax
+            // C# has no node for it: a method called nameof binds, the operator does not.
+            || node is CSharpSyntax.InvocationExpressionSyntax { Expression: CSharpSyntax.IdentifierNameSyntax { Identifier.Text: "nameof" }, ArgumentList.Arguments.Count: 1 } invocation
+            && (!OperationDepthGuard.IsSafe(invocation) || model.GetSymbolInfo(invocation).Symbol is null);
+
+        private static bool IsStringText(SyntaxToken token) => token.RawKind is
+            (int)CSharpSyntaxKind.StringLiteralToken or (int)CSharpSyntaxKind.Utf8StringLiteralToken
+            or (int)CSharpSyntaxKind.SingleLineRawStringLiteralToken or (int)CSharpSyntaxKind.MultiLineRawStringLiteralToken
+            or (int)CSharpSyntaxKind.Utf8SingleLineRawStringLiteralToken or (int)CSharpSyntaxKind.Utf8MultiLineRawStringLiteralToken
+            or (int)CSharpSyntaxKind.InterpolatedStringTextToken
+            or (int)VisualBasicSyntaxKind.StringLiteralToken or (int)VisualBasicSyntaxKind.InterpolatedStringTextToken;
+
+        /// <summary>
+        ///     Whether the whole value of the literal is an algorithm name that holds the matched
+        ///     one: the name itself, the full name <c>CryptoConfig</c> takes, or a name that
+        ///     <see cref="CryptoTransformationName" /> reads, as in <c>HMAC-SHA1</c> or
+        ///     <c>DES/ECB/PKCS7Padding</c>. An interpolated string has a value only when its one
+        ///     part is text.
+        /// </summary>
+        private static bool IsAlgorithmName(SyntaxToken token, string name)
+        {
+            if (token.Parent is CSharpSyntax.InterpolatedStringTextSyntax text
+                    && !(text.Parent is CSharpSyntax.InterpolatedStringExpressionSyntax { Contents.Count: 1 })
+                || token.Parent is VisualBasicSyntax.InterpolatedStringTextSyntax basicText
+                    && !(basicText.Parent is VisualBasicSyntax.InterpolatedStringExpressionSyntax { Contents.Count: 1 })
+                // The format of an interpolation, {value:DES}, is not a string of its own.
+                || token.Parent is CSharpSyntax.InterpolationFormatClauseSyntax
+                    or VisualBasicSyntax.InterpolationFormatClauseSyntax)
+            {
+                return false;
+            }
+
+            var value = token.ValueText;
+            if (!AlgorithmNames.Contains(name) || value.Length > MaxAlgorithmNameLength)
+            {
+                return false;
+            }
+
+            return value == "System.Security.Cryptography." + name
+                || CryptoTransformationName.Names(value, name, AlgorithmNames);
+        }
+
+        /// <summary>
+        ///     Whether the name at <paramref name="node" /> binds to a symbol that is not a
+        ///     crypto framework surface: a namespace outside it, or a type, or a member of a
+        ///     type, that is not one of <see cref="IsCryptoFrameworkType" />.
+        /// </summary>
+        private bool IsBoundToNonCrypto(SyntaxNode node)
+        {
+            // A tuple element's name in a tuple literal is a label of the tuple, not a use.
+            if (node.Parent is CSharpSyntax.NameColonSyntax { Parent: CSharpSyntax.ArgumentSyntax { Parent: CSharpSyntax.TupleExpressionSyntax } })
+            {
+                return true;
+            }
+
+            var symbol = SymbolAt(node);
+            if (symbol is IAliasSymbol alias)
+            {
+                symbol = alias.Target;
+            }
+
+            switch (symbol)
+            {
+                case null or ITypeSymbol { TypeKind: TypeKind.Error }:
+                    return false;
+                case INamespaceSymbol space:
+                    return !IsCryptoFrameworkNamespace(space);
+                default:
+                    var containing = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+                    return containing is not null && containing.TypeKind != TypeKind.Error && !IsCryptoFrameworkType(containing);
+            }
+        }
+
+        private ISymbol? SymbolAt(SyntaxNode node) => node switch
+        {
+            // The name an alias or an anonymous type member declares.
+            CSharpSyntax.IdentifierNameSyntax { Parent: CSharpSyntax.NameEqualsSyntax { Parent: CSharpSyntax.UsingDirectiveSyntax directive } } => model.GetDeclaredSymbol(directive)?.Target,
+            CSharpSyntax.IdentifierNameSyntax { Parent: CSharpSyntax.NameEqualsSyntax { Parent: CSharpSyntax.AnonymousObjectMemberDeclaratorSyntax member } } => model.GetDeclaredSymbol(member),
+            VisualBasicSyntax.ImportAliasClauseSyntax { Parent: VisualBasicSyntax.SimpleImportsClauseSyntax clause } => model.GetSymbolInfo(clause.Name).Symbol,
+            CSharpSyntax.SimpleNameSyntax or VisualBasicSyntax.SimpleNameSyntax => model.GetSymbolInfo(node).Symbol,
+            _ => model.GetDeclaredSymbol(node)
+        };
     }
 
     /// <summary>
@@ -1641,8 +1835,13 @@ public static partial class CryptoAnalyzer
             return true;
         }
 
+        return IsCryptoFrameworkNamespace(type.ContainingNamespace);
+    }
+
+    private static bool IsCryptoFrameworkNamespace(INamespaceSymbol? space)
+    {
         var segments = new List<string>();
-        for (var ns = type.ContainingNamespace; ns is not null && !ns.IsGlobalNamespace; ns = ns.ContainingNamespace)
+        for (var ns = space; ns is not null && !ns.IsGlobalNamespace; ns = ns.ContainingNamespace)
         {
             segments.Add(ns.Name);
         }
@@ -1878,7 +2077,7 @@ public static partial class CryptoAnalyzer
         if (HasCryptoToken(symbolText, "X25519DiffieHellman", "X25519")) return Classify("X25519", "key-agreement", "strong", "key-agreement", "RFC 7748");
         if (HasCryptoToken(symbolText, "SHA256", "SHA384", "SHA512", "EVP_sha256", "EVP_sha512")) return Classify(symbolText.Contains("512", StringComparison.Ordinal) ? "SHA-512" : "SHA-2", "hash", "strong");
         if (HasCryptoToken(symbolText, "RandomNumberGenerator", "RNGCryptoServiceProvider", "RAND_bytes")) return Classify("CSPRNG", "random", "strong", "random");
-        if (HasCryptoToken(symbolText, "System.Random", "Random", "rand", "srand")) return Classify("Non-cryptographic RNG", "random", "weak", "random", rule: "DOSAI-CRYPTO-INSECURE-RNG", severity: "Medium", summary: "Non-cryptographic random number generator was detected.", recommendation: "Use RandomNumberGenerator for security-sensitive randomness.");
+        if (HasCryptoToken(symbolText, "System.Random", "Random", "rand", "srand")) return Classify("Non-cryptographic RNG", "random", "weak", "random", rule: "DOSAI-CRYPTO-INSECURE-RNG", severity: "Low", summary: "Non-cryptographic random number generator was detected.", recommendation: "Use RandomNumberGenerator for security-sensitive randomness.");
         if (HasCryptoToken(symbolText, "X509Certificate2", "X509CertificateLoader", "X509_STORE", "CertificateRequest")) return Classify("X.509", "certificate", "unknown", "certificate");
         if (HasCryptoToken(symbolText, "SslStream", "SSL_CTX", "SslProtocols", "SecurityProtocolType", "TlsContext", "TlsSession", "TlsBufferSession", "TlsSocketSession", "TlsOperationStatus", "TLS")) return Classify("TLS", "protocol", "acceptable", "transport-security", "TLS");
         if (HasCryptoToken(symbolText, "SecurityAlgorithms.None")) return Classify("JWT none", "signature", "weak", "sign", rule: "DOSAI-CRYPTO-JWT-NONE", severity: "High", summary: "JWT 'none' algorithm was detected.", recommendation: "Require strong token signing and validation.");
@@ -2122,13 +2321,6 @@ public static partial class CryptoAnalyzer
     /// </summary>
     private static List<(SourceFamilies.FamilyPlan Plan, List<PortableExecutableReference> References)> GetFamilyMetadataReferences(string path, List<string> diagnostics, SourceFamilies.PartitionPlan partition, out Func<SourceFamilies.AliasPlan, IReadOnlyList<MetadataReference>> aliasReferences)
     {
-        PortableExecutableReference? CreateReference(string referencePath)
-        {
-            if (!File.Exists(referencePath)) return null;
-            try { return CompilationReferenceSet.CreateFromTreeFile(referencePath); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException) { diagnostics.Add($"Could not add metadata reference {referencePath}: {ex.Message}"); return null; }
-        }
-
         void AddDiagnostic(string? diagnostic)
         {
             if (diagnostic is not null && !diagnostics.Contains(diagnostic, StringComparer.Ordinal))
@@ -2181,7 +2373,7 @@ public static partial class CryptoAnalyzer
             var set = new CompilationReferenceSet(familyBase.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in (aliasBuildOutputs ??= CollectBuildOutputs()).Where(offer => (family is null || partition.Offers(family, offer)) && partition.OffersAliasPlan(plan, offer)))
             {
-                set.AddBuildOutput(offer, CreateReference);
+                set.AddBuildOutput(offer);
             }
 
             var restoreOffers = family is null
@@ -2208,7 +2400,7 @@ public static partial class CryptoAnalyzer
             var references = new CompilationReferenceSet(frameworkReferences.References, path) { RestoreOffers = NuGetRestoreCache.GetReferencePaths(path) };
             foreach (var offer in CollectBuildOutputs().Where(partition.OffersShared))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             // Restored-but-unbuilt trees: resolve the same package assemblies the compiler would
@@ -2240,7 +2432,7 @@ public static partial class CryptoAnalyzer
             // A family compiles against the output of its own projects only.
             foreach (var offer in buildOutputsOnce.Where(offer => partition.Offers(plan, offer) && partition.OffersShared(offer)))
             {
-                references.AddBuildOutput(offer, CreateReference);
+                references.AddBuildOutput(offer);
             }
 
             foreach (var offer in partition.RestoreOffersFor(plan, path, references).Where(cacheAssembly => !TreeFrameworks.IsBuiltFromSource(path, cacheAssembly)))

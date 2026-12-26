@@ -76,6 +76,7 @@ internal sealed class CompilationReferenceSet
     private readonly SortedDictionary<string, string> _droppedOlder = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _equalVersionTies = new(StringComparer.OrdinalIgnoreCase);
     private readonly SortedDictionary<string, string> _runtimeImplementations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SortedSet<string> _unreadBuildOutputs = new(StringComparer.Ordinal);
     private int _droppedOlderCount;
     private int _equalVersionTieCount;
     private int _droppedQuietly;
@@ -129,24 +130,51 @@ internal sealed class CompilationReferenceSet
     public bool Holds(string name) => _byName.ContainsKey(name);
 
     /// <summary>Offers a managed assembly found under the scanned tree (build output).</summary>
+    public void AddBuildOutput(string path) => Offer(path, Origin.BuildOutput, ReadBuildOutput);
+
+    /// <summary>Offers build output that <paramref name="create" /> makes the reference of.</summary>
     public void AddBuildOutput(string path, Func<string, PortableExecutableReference?> create) => Offer(path, Origin.BuildOutput, create);
 
     /// <summary>Offers a package assembly the tree's restore output names in the NuGet cache.</summary>
     public void AddRestoreCache(string path, Func<string, PortableExecutableReference?> create) => Offer(path, Origin.RestoreCache, create);
 
     /// <summary>
-    ///     A metadata reference from the bytes a tree file gives through the confined open,
-    ///     read from the handle instead of a mapped path: a mapped path stays locked for the
-    ///     process lifetime on Windows, and the confined open refuses a tree file whose
-    ///     resolved location leaves the tree. Throws like the path-based
-    ///     <see cref="MetadataReference.CreateFromFile(string)" /> it replaces, so the callers'
-    ///     skip-and-report handling is unchanged.
+    ///     A metadata reference from the bytes of a build-output file, or null when the file cannot
+    ///     be read: a build may replace or delete it during the scan. The bytes come from the
+    ///     confined open, which refuses a file outside the tree, and not from a mapped path, which
+    ///     stays locked on Windows for as long as the process runs.
     /// </summary>
-    internal static PortableExecutableReference CreateFromTreeFile(string path)
+    private PortableExecutableReference? ReadBuildOutput(string path)
     {
-        var bytes = SafeFileRead.TryReadAllBytes(path)
-            ?? throw new FileNotFoundException("the assembly could not be read through the confined open", path);
-        return MetadataReference.CreateFromImage(System.Collections.Immutable.ImmutableArray.Create(bytes));
+        try
+        {
+            if (SafeFileRead.TryReadAllBytes(path) is { } bytes)
+            {
+                return MetadataReference.CreateFromImage(System.Collections.Immutable.ImmutableArray.Create(bytes));
+            }
+        }
+        catch (BadImageFormatException)
+        {
+            // Reported below, like a file that could not be opened.
+        }
+
+        _unreadBuildOutputs.Add(NameForDiagnostic(path));
+        return null;
+    }
+
+    /// <summary>The diagnostic for build-output files that could not be read, or null when all were.</summary>
+    public string? UnreadBuildOutputDiagnostic()
+    {
+        if (_unreadBuildOutputs.Count == 0)
+        {
+            return null;
+        }
+
+        var names = string.Join(", ", _unreadBuildOutputs.Take(MaxNamesInDiagnostic))
+                    + (_unreadBuildOutputs.Count > MaxNamesInDiagnostic ? ", ..." : string.Empty);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{_unreadBuildOutputs.Count} build-output assembly file(s) could not be read and were left out of the "
+            + $"source compilation ({names}): calls into those assemblies may not bind.");
     }
 
     /// <summary>
@@ -225,6 +253,11 @@ internal sealed class CompilationReferenceSet
         if (_packageFolderSkips > 0)
         {
             diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{_packageFolderSkips} assembly file(s) inside a restored NuGet package folder in the tree (such as {NameForDiagnostic(_packageFolderExample!)}) were not offered as build output: the folder is a restore cache, which the package's restore assets select from."));
+        }
+
+        if (UnreadBuildOutputDiagnostic() is { } unread)
+        {
+            diagnostics.Add(unread);
         }
 
         if (_runtimeImplementationCount > 0)

@@ -200,8 +200,8 @@ public sealed class Issue155IlInventoryPathTests
         Emit(p2, "Foo", "public class Foo { public void Other() { } }", "Foo.cs");
 
         var set = new CompilationReferenceSet([], fixture.Path);
-        set.AddBuildOutput(Path.Combine(p1, "Foo.dll"), static path => CompilationReferenceSet.CreateFromTreeFile(path));
-        set.AddBuildOutput(Path.Combine(p2, "Foo.dll"), static path => CompilationReferenceSet.CreateFromTreeFile(path));
+        set.AddBuildOutput(Path.Combine(p1, "Foo.dll"));
+        set.AddBuildOutput(Path.Combine(p2, "Foo.dll"));
 
         var diagnostics = string.Join(Environment.NewLine, set.Diagnostics());
         Assert.Contains("kept pkgs/p1/bin/Foo.dll, left out pkgs/p2/bin/Foo.dll", diagnostics, StringComparison.Ordinal);

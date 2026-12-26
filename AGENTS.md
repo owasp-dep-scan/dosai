@@ -419,6 +419,15 @@ review and change it without an agent.
   round a loop, each pass is a new visit key, and the method runs into its state budget with
   a truncated result. A dequeued worklist state belongs to that step alone - successors get
   copies except the last, which takes it over - so never enqueue a state and keep mutating it.
+  Both interpreters queue successors only through `IlControlFlow`, which owns exception regions:
+  handlers, filters, the finally blocks a `leave` exits and what a `rethrow` raises again. Read
+  what a call hands to a handler (`HandedToHandlers`) before the call pops its operands. The
+  source pass keeps the same exception rule in `DataFlowExceptions.cs`, and in
+  `UnwrittenCallOperands.cs` for the calls the compiler adds; change them together. The members
+  that hand over nothing are listed once, in `NeverRaisesItsOperands`.
+- A call that the compiler adds comes from `ImplicitCalls`, which the call graph and
+  `SourceReachSeeds` share. Add a new construct there, never in one of them alone, and add it to
+  the `implicit-calls` case of the build reference tests.
 - The methods and data-flow outputs are written by `ParallelJsonWriter`, byte-identical to
   `JsonSerializer.Serialize(stream, value, options)`: the root object and its object-valued
   properties are written from the serializer's contract, and every large `List<T>` is cut into
@@ -740,8 +749,8 @@ dotnet test ./Dosai.sln
 ```
 
 Building requires the .NET 11 SDK (11.0.x); a .NET 10 SDK cannot build the current target
-frameworks. Run the suite on Windows as well when touching assembly loading or file I/O: file
-locking and path semantics differ there and CI only covers Linux.
+frameworks. CI runs the suite on Linux and on Windows, where file locking and path semantics
+differ, and does not cover macOS.
 
 For CLI smoke tests:
 
@@ -787,6 +796,18 @@ nothing through `DataFlowAnalyzer.BindsNothing`, never inline: the summary colle
 the graph walk's matcher and the sink text fallback share it, and `ReceiverIsFieldOrUnbound`
 sits beside it so both matchers apply the receiver rule alike, method summaries included: a
 helper reading `input.Value` off a parameter seeds no `webforms` source across the boundary.
+
+The source pass keys a slice on the sink's file and syntax span (`DataFlowGraphBuilder.AddSlice`),
+never on the sink node's id, which every evaluation in a loop or guard mints anew. A call that
+does not bind is judged alike by the summary collector and the graph walk: both take its
+candidates from `UnboundCalls.Classify`, map its arguments with `CandidateArguments`, and match
+its text only when Roslyn names no candidate, so a sink found directly is also found through a
+helper. Match arguments to a summary by `CallArgument.Index`, the parameter's ordinal, not by the
+order they are written in.
+
+The roots of a Visual Basic file are its `MethodBlockBaseSyntax` nodes, and both walkers resolve the
+method of a block through `DataFlowAnalyzer.MethodOfBlock`: the enclosing symbol at the start of a
+Visual Basic body is the type, not the method. `UnboundCalls` reads C# syntax only.
 
 A slice's `Confidence` is the lower of its source's and its sink's pattern confidences, and the
 severity demotion applies once whichever endpoint is Low (issue #167). Each pass records the
