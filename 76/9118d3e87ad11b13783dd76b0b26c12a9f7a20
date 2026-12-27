@@ -1,0 +1,19 @@
+Dosai/Crypto/CryptoAnalysis.cs
+  s_34b6354e32c842::t_3ce661acb25d0e 868-869,1999-2002
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "769118d3e87ad11b13783dd76b0b26c12a9f7a20",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
