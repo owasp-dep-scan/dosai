@@ -748,16 +748,21 @@ public class CorpusTests
     /// <summary>The methods of one issue186-review tree whose value reaches a sink.</summary>
     private static List<string?> Issue186SinkMethods(string tree, string assembly = "")
     {
-        var result = DataFlowAnalyzer.Analyze(Path.Combine(CorpusLocation.PathOrSkip($"issue186-review/{tree}"), assembly));
+        var result = DataFlowAnalyzer.Analyze(
+            Path.Combine(CorpusLocation.PathOrSkip($"issue186-review/{tree}"), assembly));
         var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        return result.Slices.Select(slice => nodes[slice.SinkId].MethodName).Distinct().Order(StringComparer.Ordinal).ToList();
+        return result.Slices.Select(slice => nodes[slice.SinkId].MethodName)
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToList();
     }
 
     [SkippableTheory]
     [InlineData("catch/bin/Release/net10.0", "app.dll")]
     [InlineData("catch-unbuilt", "")]
     public void Corpus_Issue186_Catch_TheBuildAndTheSourceHandOverTheSame(string tree, string assembly) =>
-        Assert.Equal(["ConcatObject", "Deconstruction", "ListPattern", "Range", "Written"], Issue186SinkMethods(tree, assembly));
+        Assert.Equal(["ConcatObject", "Deconstruction", "ListPattern", "Range", "Written"],
+            Issue186SinkMethods(tree, assembly));
 
     [SkippableTheory]
     [InlineData("refill/bin/Release/net10.0", "app.dll")]
@@ -786,7 +791,9 @@ public class CorpusTests
     {
         var slice = Depscan.Dosai.GetMethodsSlice(CorpusLocation.PathOrSkip("issue186-review/receiver"));
 
-        Assert.Equal("Missing", Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved).CalledMethod);
+        Assert.Equal("Missing",
+            Assert.Single(slice.MethodCalls!, call => call.EvidenceKind == AnalysisEvidenceKind.SourceUnresolved)
+                .CalledMethod);
     }
 
     // Issue #129: after same-site collapsing, every PackageReachability EdgeId names an edge

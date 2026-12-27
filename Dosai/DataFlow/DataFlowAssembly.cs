@@ -2162,7 +2162,8 @@ public static partial class DataFlowAnalyzer
 
             if (TryGetLdargIndex(opCode, instruction.Operand, out var ldargIndex))
             {
-                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null, state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
+                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null,
+                    state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
@@ -5326,7 +5327,8 @@ public static partial class DataFlowAnalyzer
         ///     every argument as dangerous.
         /// </summary>
         public string[]? ParameterNames(MetadataReader reader, int token, AssemblyMemberInfo member) =>
-            CalleeParameters(reader, token, member, reportMissing: true) is { } parameters && !parameters.Any(parameter => string.IsNullOrEmpty(parameter.Name))
+            CalleeParameters(reader, token, member, reportMissing: true) is { } parameters &&
+            !parameters.Any(parameter => string.IsNullOrEmpty(parameter.Name))
                 ? parameters.Select(parameter => parameter.Name!).ToArray()
                 : null;
 
@@ -5336,8 +5338,10 @@ public static partial class DataFlowAnalyzer
         ///     framework; a callee elsewhere answers false, so its argument is handed over.
         /// </summary>
         public bool IsOutParameter(MetadataReader reader, int token, AssemblyMemberInfo member, int index) =>
-            (member.DeclaringAssembly is not { } declaring || declaring == OwnAssemblyName(reader) || IsFrameworkReference(declaring)) &&
-            CalleeParameters(reader, token, member, reportMissing: false) is { } parameters && index < parameters.Length && parameters[index].IsOut;
+            (member.DeclaringAssembly is not { } declaring || declaring == OwnAssemblyName(reader) ||
+             IsFrameworkReference(declaring)) &&
+            CalleeParameters(reader, token, member, reportMissing: false) is { } parameters &&
+            index < parameters.Length && parameters[index].IsOut;
 
         private HashSet<string>? _frameworkReferenceNames;
 
@@ -5346,7 +5350,8 @@ public static partial class DataFlowAnalyzer
             _frameworkReferenceNames ??= FrameworkReferences.ForTree(basePath).References
                 .Select(entry => Path.GetFileNameWithoutExtension(entry.Reference.FilePath ?? entry.Key))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return FrameworkReferences.IsFrameworkAssemblyName(assemblyName) || _frameworkReferenceNames.Contains(assemblyName);
+            return FrameworkReferences.IsFrameworkAssemblyName(assemblyName) ||
+                _frameworkReferenceNames.Contains(assemblyName);
         }
 
         /// <summary>
@@ -5355,7 +5360,8 @@ public static partial class DataFlowAnalyzer
         ///     framework reference set), following type forwarders. Null when the definition cannot
         ///     be found.
         /// </summary>
-        private CalleeParameter[]? CalleeParameters(MetadataReader reader, int token, AssemblyMemberInfo member, bool reportMissing)
+        private CalleeParameter[]? CalleeParameters(MetadataReader reader, int token, AssemblyMemberInfo member,
+            bool reportMissing)
         {
             var handle = MetadataTokens.EntityHandle(token);
             if (handle.Kind == HandleKind.MethodSpecification)
@@ -6652,7 +6658,7 @@ public static partial class DataFlowAnalyzer
     // Only parameters (and whether a source is held) tell summary states apart: field reads are
     // on almost every path of an instance method, and telling states apart by them ran large
     // package bodies into the state budget. A field read joins whichever state reaches it first.
-    private static string SummaryTaintSignature(AssemblySummaryTaint? taint) => taint is null || taint.ParameterIndexes.Count == 0 && (taint.Sources?.Count ?? 0) == 0
-        ? "_"
+    private static string SummaryTaintSignature(AssemblySummaryTaint? taint) =>
+        taint is null || taint.ParameterIndexes.Count == 0 && (taint.Sources?.Count ?? 0) == 0 ? "_"
         : string.Join('+', taint.ParameterIndexes.Order()) + (taint.Sources is { Count: > 0 } ? "s" : string.Empty);
 }

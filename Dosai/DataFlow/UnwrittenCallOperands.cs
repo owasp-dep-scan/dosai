@@ -69,10 +69,16 @@ public static partial class DataFlowAnalyzer
         IListPatternOperation { IndexerSymbol: IPropertySymbol { ContainingType.SpecialType: not SpecialType.System_String } } list
             when list.Patterns.Any(pattern => pattern is not (IDiscardPatternOperation or ISlicePatternOperation)) => MatchedValue(list),
         ISlicePatternOperation { Pattern: not (null or IDiscardPatternOperation) } => MatchedValue(operation),
-        IImplicitIndexerReferenceOperation { IndexerSymbol: not IPropertySymbol { ContainingType.SpecialType: SpecialType.System_String } } indexer =>
+        IImplicitIndexerReferenceOperation
+        {
+            IndexerSymbol: not IPropertySymbol { ContainingType.SpecialType: SpecialType.System_String }
+        } indexer =>
             [indexer.Instance, indexer.Argument],
         // An array has no slicing method: the compiler calls RuntimeHelpers.GetSubArray.
-        IArrayElementReferenceOperation { Indices: [{ Type: { Name: "Range", ContainingNamespace.Name: "System" } } range] } element =>
+        IArrayElementReferenceOperation
+        {
+            Indices: [{ Type: { Name: "Range", ContainingNamespace.Name: "System" } } range]
+        } element =>
             [element.ArrayReference, range],
         _ => null
     };
@@ -108,11 +114,22 @@ public static partial class DataFlowAnalyzer
             case IInterpolatedStringOperation { Parent: not IConversionOperation { Type.SpecialType: SpecialType.None } } text:
                 return text.Parts.OfType<IInterpolationOperation>().Select(part => part.Expression).Where(MayRaiseWhenFormatted);
             // Visual Basic concatenates an Object at run time, and the exception can name either operand.
-            case IBinaryOperation { OperatorMethod: null, OperatorKind: BinaryOperatorKind.Concatenate, Type.SpecialType: SpecialType.System_Object } late:
+            case IBinaryOperation
+            {
+                OperatorMethod: null, OperatorKind: BinaryOperatorKind.Concatenate,
+                Type.SpecialType: SpecialType.System_Object
+            } late:
                 return [late.LeftOperand, late.RightOperand];
-            case IBinaryOperation { OperatorMethod: null, OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Concatenate, Type.SpecialType: SpecialType.System_String } joined:
+            case IBinaryOperation
+            {
+                OperatorMethod: null, OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Concatenate,
+                Type.SpecialType: SpecialType.System_String
+            } joined:
                 return new[] { joined.LeftOperand, joined.RightOperand }.Where(MayRaiseWhenFormatted);
-            case ICompoundAssignmentOperation { OperatorMethod: null, Type.SpecialType: SpecialType.System_String } appended:
+            case ICompoundAssignmentOperation
+            {
+                OperatorMethod: null, Type.SpecialType: SpecialType.System_String
+            } appended:
                 return new[] { appended.Value }.Where(MayRaiseWhenFormatted);
             default:
                 return [];

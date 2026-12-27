@@ -3190,7 +3190,8 @@ public static partial class DataFlowAnalyzer
         }
 
         private bool TryGetCalleeSummary(IMethodSymbol method, out DataFlowMethodSummary summary) =>
-            summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) || summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
+            summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) ||
+            summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
 
         /// <summary>
         ///     Records what an assignment writes: a local takes the value's derivation, and a
@@ -4383,7 +4384,8 @@ public static partial class DataFlowAnalyzer
             ProcessCodeSink(operation, operation.Arguments);
             if (operation.Instance is not null)
             {
-                ApplyMemberWrites(target, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(target, arguments), operation.Syntax, operation);
+                ApplyMemberWrites(target, ReceiverKeyFor(operation.Instance), TaintsByOrdinal(target, arguments),
+                    operation.Syntax, operation);
             }
 
             base.VisitInvocation(operation);
@@ -5635,7 +5637,8 @@ public static partial class DataFlowAnalyzer
             return false;
         }
 
-        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod, IReadOnlyList<CallArgument> argumentList, IOperation? receiver)
+        private IReadOnlyList<TaintTrace?> ProcessSink(IOperation operation, IMethodSymbol? targetMethod,
+            IReadOnlyList<CallArgument> argumentList, IOperation? receiver)
         {
             if (targetMethod is null)
             {
@@ -5669,7 +5672,8 @@ public static partial class DataFlowAnalyzer
 
             var sinkCategory = matchedSinkPatterns.FirstOrDefault()?.Category;
             if (receiver is not null && IsSinkArgument(matchedSinkPatterns, null) &&
-                GetTaint(receiver) is { } receiverTaint && !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
+                GetTaint(receiver) is { } receiverTaint &&
+                !SuppressedAtSink(receiverTaint, sinkCategory, operation.Syntax))
             {
                 var sinkNode = graph.AddNode("Sink", targetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod,
                     isSource: false,
@@ -5679,8 +5683,10 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(targetMethod),
                     typeName: Normalize(targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath, "receiver");
-                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(receiver.Syntax), -1);
+                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath,
+                    "receiver");
+                graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(),
+                    SyntaxText(receiver.Syntax), -1);
             }
 
             for (var index = 0; index < argumentList.Count; index++)
@@ -6357,13 +6363,18 @@ public static partial class DataFlowAnalyzer
                 {
                     // The taints above in the order of the declared arguments. Asking for them again
                     // would double the work at every level of a nested call.
-                    List<TaintTrace?> declaredTaints = declaredArguments.Count > argumentTaints.Count ? [receiverTaint, .. argumentTaints] : argumentTaints;
-                    var tainted = declaredArguments.Where((_, position) => declaredTaints[position] is not null).Select(argument => argument.Index).ToHashSet();
+                    List<TaintTrace?> declaredTaints = declaredArguments.Count > argumentTaints.Count
+                        ? [receiverTaint, .. argumentTaints]
+                        : argumentTaints;
+                    var tainted = declaredArguments.Where((_, position) => declaredTaints[position] is not null)
+                        .Select(argument => argument.Index)
+                        .ToHashSet();
                     var matchingIndexes = invocationSummary.ReturnParameterIndexes.Where(tainted.Contains).ToList();
                     if (matchingIndexes.Count > 0 && Combine(declaredTaints) is { } declaredTaint)
                     {
                         var node = graph.AddNode("CallSummary", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                        graph.AddEdges(declaredTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax, sourceFilePath, string.Join(",", matchingIndexes));
+                        graph.AddEdges(declaredTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax,
+                            sourceFilePath, string.Join(",", matchingIndexes));
                         return declaredTaint.Append(node.Id);
                     }
                 }
@@ -7542,7 +7553,10 @@ public static partial class DataFlowAnalyzer
     ///     summary does not.
     /// </summary>
     private static int SummaryCellCount(DataFlowMethodSummary summary) =>
-        2 + summary.ReturnParameterIndexes.Count + summary.SinkParameterIndexes.Count + summary.OutParameterIndexes.Count + summary.OutSourceCategories.Sum(entry => 1 + entry.Value.Count) + summary.SinkCategories.Count + summary.TaintKinds.Count + summary.FieldPaths.Count +
+        2 + summary.ReturnParameterIndexes.Count + summary.SinkParameterIndexes.Count +
+        summary.OutParameterIndexes.Count +
+        summary.OutSourceCategories.Sum(entry => 1 + entry.Value.Count) + summary.SinkCategories.Count +
+        summary.TaintKinds.Count + summary.FieldPaths.Count +
         summary.ReturnSourceCategories.Count + summary.ReturnMembers.Count + summary.ReceiverSinkMembers.Count + summary.MemberWrites.Sum(entry => 1 + entry.Value.Count) + summary.MemberSources.Sum(entry => 1 + entry.Value.Count);
 
     /// <summary>Per-summary cell counts, so a fixpoint round can tell which summaries grew and walk only their callers.</summary>

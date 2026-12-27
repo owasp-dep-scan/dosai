@@ -125,11 +125,17 @@ public sealed class Issue186ExceptionFlowTests
             static void Refill(out string s) { s = "x"; }
             static void Check(ref string s) { if (s != "x") throw new ArgumentException(s); }
             static void Mixed(string kept, out string s) { s = "x"; throw new ArgumentException(kept); }
-            static void OutOwnMethod_NO() { var t = Console.ReadLine()!; try { Refill(out t); } catch (Exception e) { Process.Start(e.Message); } }
-            static void OutFrameworkMethod_NO() { var t = Console.ReadLine(); var d = new System.Collections.Generic.Dictionary<string, string>(); try { d.TryGetValue("key", out t); } catch (Exception e) { Process.Start(e.Message); } }
-            static void OutBesideArgument_YES() { var t = Console.ReadLine()!; string s; try { Mixed(t, out s); } catch (Exception e) { Process.Start(e.Message); } }
-            static void RefArgument_YES() { var t = Console.ReadLine()!; try { Check(ref t); } catch (Exception e) { Process.Start(e.Message); } }
-            static void WrapOut(ref string s) { try { Refill(out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutOwnMethod_NO() { var t = Console.ReadLine()!;
+                try { Refill(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutFrameworkMethod_NO() { var t = Console.ReadLine();
+                var d = new System.Collections.Generic.Dictionary<string, string>();
+                try { d.TryGetValue("key", out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutBesideArgument_YES() { var t = Console.ReadLine()!; string s;
+                try { Mixed(t, out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void RefArgument_YES() { var t = Console.ReadLine()!;
+                try { Check(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrapOut(ref string s) {
+                try { Refill(out s); } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryOut_NO() { var t = Console.ReadLine()!; WrapOut(ref t); }
 
             // A summary reads a parameter through its reference.
@@ -137,7 +143,8 @@ public sealed class Issue186ExceptionFlowTests
             static void SummaryRef_YES() { var t = Console.ReadLine()!; WrapRef(ref t); }
             static void WrapIn(in string s) { try { Lookup(s); } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryIn_YES() { var t = Console.ReadLine()!; WrapIn(in t); }
-            static void WrapRefBranch(ref bool b) { try { if (b) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrapRefBranch(ref bool b) {
+                try { if (b) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryRefBranch_NO() { var t = Console.ReadLine() == "on"; WrapRefBranch(ref t); }
         }
 
@@ -297,7 +304,8 @@ public sealed class Issue186ExceptionFlowTests
     [Fact]
     public void DataFlows_OutArgumentOfALibrary_IsHandedToTheCatchVariable()
     {
-        const string library = "namespace Lib { public static class Filler { public static void Fill(out string s) { s = \"x\"; } } }";
+        const string library =
+            "namespace Lib { public static class Filler { public static void Fill(out string s) { s = \"x\"; } } }";
         const string source = """
             using System;
             using System.Diagnostics;

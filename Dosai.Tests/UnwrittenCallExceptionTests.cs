@@ -161,7 +161,8 @@ public sealed partial class UnwrittenCallExceptionTests
     public void DataFlows_VisualBasicBuild_FollowsWhatTextConversionThrows()
     {
         using var tree = new TempTree("unwritten-call-vb-build");
-        EmitFixture.EmitApplicationVisualBasic(Path.Combine(tree.Root, "app.dll"), "app", ("Program.vb", VisualBasicSource));
+        EmitFixture.EmitApplicationVisualBasic(Path.Combine(tree.Root, "app.dll"), "app",
+            ("Program.vb", VisualBasicSource));
         AssertNamedMethods(VisualBasicSource, DataFlowAnalyzer.Analyze(tree.Root, null));
     }
 
@@ -171,7 +172,9 @@ public sealed partial class UnwrittenCallExceptionTests
         // An async method's source node can carry the state machine's name, <Awaited_YES>d__0.
         var reached = result.Slices.Select(slice => nodes[slice.SourceId])
             .Select(node => CaseName().Match(node.MethodName + " " + node.ClassName).Value).Where(name => name.Length > 0);
-        var expected = CaseName().Matches(source).Select(match => match.Value).Where(name => name.EndsWith("_YES", StringComparison.Ordinal));
+        var expected = CaseName().Matches(source)
+            .Select(match => match.Value)
+            .Where(name => name.EndsWith("_YES", StringComparison.Ordinal));
         Assert.Equal(expected.Order(StringComparer.Ordinal), reached.Distinct().Order(StringComparer.Ordinal));
     }
 
