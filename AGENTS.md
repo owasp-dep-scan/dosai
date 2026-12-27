@@ -156,72 +156,26 @@ review and change it without an agent.
 ## Coding expectations
 
 - Prefer Roslyn `IOperation` over syntax-only analysis when semantic accuracy matters.
-- Parse C# only through `CSharpSourceParser.Parse`. Analyzed source may use a newer language
-  version than the referenced compiler's default, and a parse error silently drops the file from
-  every result, so the accepted language version stays a single decision per compilation plan.
-  Roslyn rejects one compilation whose trees carry different language versions, so
-  `SourceFamilies.PartitionSources` makes one plan per target family (plus one for file-based
-  apps and loose top-level-statements snippets) and every tree of a plan parses at one version:
-  the highest over the projects whose files the plan analyzes and the projects bridged into it
-  (`LanguageVersionDetection.OwnVersion` per file; callers parse with
-  `PartitionPlan.ParseVersion`). A tree never parses below its own project's version, because
-  below C# 9 `record` is an identifier and below C# 14 an `extension` block is no declaration, so
-  a lower parse changes the tree's shape and loses the calls into it. A bridged file whose
-  receiving version equals its home tree's reuses that tree, any other is parsed again on the
-  worker team (`SourceFamilies.CompilationTrees`, `CSharpSourceParser.AtLanguageVersion`), and
-  bridged trees are never analyzed there. The app plan binds the modern base of its own target,
-  bridges only the projects its `#:project` directives name, never raises a family's version and
-  takes no Visual Basic. A path can name several tree instances: identify a file by path, never
-  by tree reference, and read the analyzed tree from the file's home compilation
-  (`CSharpHomeByPath`). Under a confinement scope the above-root `Directory.Build` lookup stops
-  at the confined root. The parser also
-  enables the `FileBasedProgram` feature so file-based app `#:` directives parse as trivia;
-  `#:package` lines surface as dependencies in `GetSourceMethods`, and an exact
-  `#:package Id@Version` (or F# `#r "nuget: Id, Version"`) pins its purl through
-  `Dependency.DeclaredPurl`, ahead of the restore tables: a script restores outside the tree.
-- Conditional compilation resolves against preprocessor symbols derived from the analyzed
-  project's detected target framework (`TargetFrameworkDetection.ForFile` feeding the per-file
-  `CSharpSourceParser` parse options and the F# line frontend's `#if`/`#elif` tracking). A file
-  resolves against its nearest project (`.csproj` for C#, `.fsproj` for F#) at or above it
-  within the scan root - that project's own target, else the nearest `Directory.Build.props`,
-  else `Directory.Build.targets` - and against the scan root's detection when it sits outside
-  every project or its project's target is an MSBuild property reference. MSBuild files are
-  read through `MsBuildImports` (issue #117): `<Import Project="...">` is followed wherever a
-  property or item is read, so a `TargetFramework` set only in an imported file is seen.
-  Relative import paths resolve against the importing file's directory (both separators on
-  every OS), the reserved `MSBuildThisFile*`/`MSBuildProjectDirectory` properties and the two
-  directory-chaining property functions (`GetPathOfFileAbove`, `GetDirectoryNameOfFileAbove`)
-  are expanded, and imports are followed only inside the scan root and outside build-output
-  directories - anything else, and any unresolved property or wildcard, is skipped with a
-  diagnostic (SDK, MSBuild-toolset and build-output imports are skipped silently). Import
-  diagnostics come from `MsBuildImports.DiagnosticsFor`, a pass over every project and
-  Directory.Build file of the tree, never from a list the readers fill as they run: readers
-  expand on the worker team, and the report must not depend on which ran first. An `Exists(...)` condition is evaluated; any other condition is followed but
-  marks what it brings as conditioned. Each
-  detected TFM contributes what its own build defines (`net8.0` -> `NET`, `NET8_0`, the
-  `NET5_0_OR_GREATER` chain, the `NETCOREAPP` family; `netstandard2.0` and `net472` -> their
-  families), a multi-target project resolves to one representative target (the most modern it
-  declares - never the union of all of them, which would hide every `#if !SYMBOL` arm), and with
-  no detectable TFM the fallback is the historical `FrameworkPreprocessorDefines.ModernNet` set
-  (`NET`, `NET11_0`, the modern chain) so bare-directory scans behave as before. Detected TFMs
-  surface in `Metadata.TargetFrameworks`, the root-wide representative as
-  `Metadata.GuardTargetFramework`, each project's decision on a multi-project tree in
-  `Metadata.ProjectGuardTargetFrameworks`, and the fallback appends a `Diagnostics` note. `DEBUG`/`TRACE` stay undefined - a
-  Release-shaped build. The F# frontend also ignores `#:`-prefixed lines (FS-1337). Bump the
-  ceiling with `TargetFramework`.
-- Never leave an inspected file locked. Metadata readers open with
-  `FileShare.ReadWrite | FileShare.Delete`, and inspected assemblies are loaded by value
-  (`InspectionAssemblyLoadContext`), because a mapped path stays locked on Windows for the
-  process lifetime even after a collectible context is unloaded. One context is shared by
-  every inspected file of a directory and released after that directory's last file (issue
-  #76): a per-assembly context reloaded each shared dependency once per inspected assembly,
-  and on Windows every `LoadFromStream` pays an `AmsiScanBuffer` call. Sharing changes how
-  many times an assembly loads, never which file a reference resolves to (dependencies
-  probe their own directory first, so keep the cache keyed by directory, not one context
-  for the whole tree). A live context holds by-value copies of everything its directory
-  loaded, so contexts are released in a `finally` as well as after their directory's last
-  file: a collectible context stays rooted until `Unload`, and the MCP server scans many
-  trees in one process.
+- Parse C# only through `CSharpSourceParser.Parse`. Every tree of a compilation plan parses at the
+  plan's language version (`PartitionPlan.ParseVersion`), and never below the version of the file's
+  own project: a lower parse loses declarations without an error. A path can name several trees.
+  Identify a file by its path, never by a tree reference, and read the analyzed tree from the file's
+  home compilation (`CSharpHomeByPath`). A scan confined to a root reads no `Directory.Build` file
+  above it. See "Source compilation model" in docs/compiler-engineering.md.
+- Take the preprocessor symbols of a file from its nearest project
+  (`TargetFrameworkDetection.ForFile`): those of the most modern target it declares, never the union
+  of all targets, which hides every `#if !SYMBOL` arm. `DEBUG` and `TRACE` stay undefined. Bump the
+  ceiling with `TargetFramework`. Read MSBuild properties and items only through `MsBuildImports`,
+  which follows imports inside the scan root and outside build output and reports the rest, and take
+  import diagnostics from `MsBuildImports.DiagnosticsFor`, never from the readers, which run in
+  parallel. See "Source compilation model" and, for the imports, "Tree framework references and
+  global usings" in docs/compiler-engineering.md.
+- Never leave an inspected file locked. Open it through `SafeFileRead.OpenRead`, and load it by
+  value through `InspectionAssemblyLoadContext.LoadWithoutLockingFile`. Use one context per
+  directory, never one for the whole tree: a dependency must resolve to the copy beside it (issue
+  #76). Release it after the directory's last file, and release what is left in a `finally`, since
+  the MCP server scans many trees in one process. See "Assembly IL analysis" in
+  docs/compiler-engineering.md.
 - Never hand a reference assembly (`ReferenceAssemblyAttribute`) to the runtime loader:
   `InspectionAssemblyLoadContext.LoadWithoutLockingFile` refuses it in managed code with the
   runtime's own exception (`ReferenceAssemblyImage`). The runtime registers the image in a
@@ -385,19 +339,11 @@ review and change it without an agent.
   whose every node does is `Scope: dependency` with severity capped at low
   (`TransparencyBuilder.DependencySeverity`), and every derived fact that ranks findings
   (weaknesses, dangerous-API and package reachability, agent context, diff) must honour it.
-- Both IL passes (data flow, and the `methods` call graph) analyze each distinct file once (issue
-  #83): a build copies every referenced project's assembly (and, in test and executable outputs,
-  every package's) into each referencing project's output. `AssemblyCopies.Collapse` groups
-  candidates by length and module version id, then confirms a copy by SHA-256 - never collapse on
-  the id or the assembly identity alone (a patched file keeps both, and Debug/Release or
-  per-target builds are distinct code that is all analyzed). A ReadyToRun image of a build keeps
-  its metadata and IL in other bytes, so files sharing an id that are IL-only or ReadyToRun
-  compare by `IlContentHash` (RVA columns zeroed, bodies, field data, resources); keep every part
-  the IL passes read in that hash. The analyzed copy is ranked by a PDB beside it, then a place
-  inside the directory of a project that builds it, then IL-only over ReadyToRun, then tree order
-  (`AssemblyCopies.TreeOrder`), never the enumeration order;
-  `DependencyAssemblies.TreatAsOneAssembly` classifies the copies together, and the call graph
-  maps inventory methods of any copy onto the analyzed one (`AssemblyCopies.AnalyzedByFullPath`).
+- Both IL passes analyze each distinct file once (issue #83). Let `AssemblyCopies.Collapse` decide
+  what a copy is, never the module version id or the assembly identity alone: a patched file keeps
+  both. Keep every part that the IL passes read in `IlContentHash`, and break the last tie between
+  copies by `AssemblyCopies.TreeOrder`, never by the order a directory lists them in. See "Assembly
+  IL analysis" in docs/compiler-engineering.md.
 - The data-flow IL pass must give the same flows in every file and method order (a second copy
   used to hide the order dependence as an accidental second pass). Build every assembly's method
   summaries before any body, callee assemblies first (`CalleesFirst`), and re-analyze bodies whose
@@ -569,122 +515,36 @@ review and change it without an agent.
   user-supplied `--patterns` regexes, the bounded ReDoS detector, the `dotnet --list-runtimes`
   output parse, and the lookaround splitters that only ever see one identifier or one rendered
   display string.
-- A mixed tree compiles one Roslyn compilation per reference-pack family (issue #146), and a
-  single-family tree keeps exactly the one compilation it always had:
-  `SourceFamilies.PartitionSources` groups the tree's C# and VB files by the family of the
-  target each file's nearest project builds, and `PartitionPlan.IsSingleFamily` is the
-  byte-parity contract - when it holds, the caller builds the same compilation (references and
-  tree order included) as before the partition existed. netstandard files are their own family
-  and analyze against the netstandard reference assemblies (issue #154). A library several
-  families reference also compiles into the other families as a bridge (never analyzed twice):
-  every file bridges into each family its project declares a target of (`net48;net8.0`
-  analyzes modern and bridges into net48), a netstandard project bridges into every family,
-  and a modern-only or net4x-only project is never bridged. A bridge tree's semantic model comes
-  from its home family (`FrameworkContext.IndexTreesByCompilation` reads
-  `SourceCompilations.CSharpHomeByPath`, and the pipelines' home maps decide the analysis).
-  Every family's compilation has the same name, so no output carries a family moniker. A
-  family compiles against its own projects' build output and restore assets only
-  (`PartitionPlan.Offers`/`OffersProject`, `NuGetRestoreCache.GetReferenceOffersByProject`),
-  except for an assembly one of its projects references by an absent hint path and the family
-  has no copy of: that one comes from another family's restore output
-  (`PartitionPlan.RestoreOffersFor`, issue #181).
-  Dispatch candidates for a call in a bridged file are merged across the families it bridges
-  into (`SourceIndex.LookupAcross`), so keep new dispatch inference behind the index. Each family resolves its base through
-  `FrameworkReferences.ForFamily(root, moniker)` (same resolution as `ForTree`, pinned to the
-  family's own most modern target). The partition's diagnostics replace the old mixed-tree note.
-- Extern aliases (issue #157) are per project in a build, so a project that gives a reference
-  an alias compiles on its own (`PartitionPlan.AliasPlans`, built at the end of
-  `PartitionSources`; with none, nothing below runs and the partition is unchanged). Aliases
-  come from `ExternAliases.ForTree` (`Aliases` on `PackageReference`, `Reference` and
-  `ProjectReference`, read through `MsBuildImports`, attribute or child element) and from the
-  compile assets' `aliases` (`NuGetRestoreCache.GetCompileAliasesByProject`). The family
-  compilation keeps every tree, so the other projects bind as before; `AliasCompilations.Add`
-  builds the plan's compilation from its own tree instances, its family's references with its
-  aliases applied by simple name (`CompilationReferenceSet.References(aliases)`), and the
-  family compilation without those trees as a `CompilationReference`. An aliased
-  `ProjectReference` is a binding-only compilation of that project's trees, referenced with its
-  aliases. The home map moves the plan's files onto its compilation, and every pipeline
-  (methods, dataflows, crypto) does the same. A DLL under an aliased project's directory is
-  offered to that project's compilation only (`OffersShared`/`OffersAliasPlan`). An
-  `extern alias` that no reference of its home compilation carries (an alias set by a target
-  on `ReferencePath`, as in Hangfire) is named by `ExternAliases.UnappliedDiagnostic`; keep
-  `ExternAliases.ResetCache` in the MCP per-call reset.
-- Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`
-  (or `ForFamily` for one family of a mixed tree; methods, dataflows and crypto all do), never
-  from `typeof(object).Assembly.Location` or
-  `TRUSTED_PLATFORM_ASSEMBLIES` directly: a self-contained single-file Dosai has neither
-  (issue #67), and the provider falls back to the bundled runtime's in-memory metadata (names
-  embedded at build time by the `EmbedFrameworkAssemblyNames` target) and then to the newest
-  installed shared framework. On top of that base, `ForTree` resolves the tree's own framework
-  reference packs (issue #74): frameworks detected by `TreeFrameworks.Detect` (SDK attribute,
-  `<FrameworkReference>` items, `UseWindowsForms`/`UseWPF`, project.assets.json
-  `frameworkReferences`, `*.runtimeconfig.json`) resolve to
-  `dotnet packs/<Name>.Ref/<ver>/ref/<tfm>` and the NuGet cache copy (`NUGET_PACKAGES`, else
-  `~/.nuget/packages`), gathered together, then the installed shared framework only when no
-  pack of any major exists, version-matched to the tree's representative target framework
-  (exact major, else the nearest major above, else below; highest patch, releases over
-  prereleases; a non-exact major always names the version used in the set's diagnostic). A
-  pack of version N carries only `ref/netN.0`: read another major's pack from its own moniker,
-  never the analyzed one. A base pack of Dosai's own major is skipped (the process-wide set is
-  that major). Per-root caches (`TargetFrameworkDetection`, `GlobalUsings`,
-  `FrameworkReferences.ForTree`, `TreeFrameworks.SourceAssemblyNames`) are reset before each
-  MCP tool call; keep any new per-root cache in that reset. Never reference a metadata copy of
-  an assembly the tree builds from source (`TreeFrameworks.IsBuiltFromSource`: a project's
-  `<AssemblyName>`, else its file name): not from a pack (the base pack excepted), the tree's
-  own `bin/` output, or the NuGet cache. The duplicate types made calls ambiguous, and Roslyn
-  settled them by evaluation timing, so output changed with the worker count (issue #65 on
-  dotnet/runtime and OrchardCore); the skipped count is a slice diagnostic. Build output and restore-cache assemblies join the
-  framework set through `CompilationReferenceSet` (every source compilation does): still one
-  reference per simple name, the highest assembly version winning, equal versions keeping the
-  earlier claim (framework, build output, restore output, then ordinal path), so a package's
-  newer copy of a framework assembly in `bin/` never sits beside the pack's (issue #81). The
-  runtime's own files in a Blazor WebAssembly or self-contained output never join (issue #113):
-  a `System.Private.*` name is skipped, and a copy that references `System.Private.CoreLib`
-  never replaces a reference that does not (a second corlib beside a pack is CS0518). One set
-  serves a whole family, so name the projects whose own closure has another version than the
-  bound copy (`PackageUrlResolver.UnionBindingDiagnostic` over `TreeBindings`), and report
-  equal-version build-output files of other content: both are choices, not copies. Within the
-  framework set, exactly one reference per assembly simple name survives, claimed in a
-  fixed order - target-matched `Microsoft.NETCore.App.Ref` (only when its major differs from
-  Dosai's own runtime), the tree's other packs sorted by name, then the process-wide set
-  filling. For a net4x or netstandard target, the reference assemblies found for it are the
-  whole framework set, except for the `netstandard` facades that some net4x packages lack: a
-  facade of Dosai's own runtime would take the place of a package's assembly (issue #154).
-  When a base reference pack owns the corlib, the fallback must not add its
-  `System.Private.*` companions: a second `System.Private.CoreLib` of another major beside a
-  pack's core makes every predefined type report CS0518. A missing pack is a diagnostic, never
-  a failure, and the binding-failure diagnostic never advises restore/build for a pack problem.
-  `FrameworkReferences.Current` stays as the process-wide base and the `OverrideForTesting`
-  hook wins the whole `ForTree` decision. Every build references the same set: trusted platform
-  assemblies are filtered to the core library's directory (a non-bundled host also lists
-  Dosai's own dependencies), and the bundled names are followed into the `System.Private.*`
-  implementations their facades forward to. Surface `FrameworkReferences.ForTree(path)`
-  `.Diagnostic` in the command's diagnostics. The `smoke-self-contained` CI job runs a
-  published `-full` build with no `dotnet` reachable (pack resolution then degrades to the
-  process-wide set with a diagnostic).
-- Global usings come from `GlobalUsings` (issue #74), not a hardcoded list: per project, the
-  SDK lists verified on disk (base C#, Web, Worker, Blazor Web Assembly, Windows Forms - see the
-  provenance comment in `Dosai/Projects/GlobalUsings.cs`; Razor and WPF add none), the project's and
-  nearest `Directory.Build.props/targets`' `<Using>` items (Include/Remove/Static/Alias;
-  unevaluable conditions are applied with a diagnostic), and MSBuild's generated
-  `obj/**/<Project>.GlobalUsings.g.cs` when it exists for the resolved target and is no older
-  than the project file. Properties and items are read through `MsBuildImports` (issue #117):
-  the nearest Directory.Build file, the project file and everything they `<Import>` are seen in
-  MSBuild evaluation order, and single properties resolve by last definition wins, so a
-  `test/Directory.Build.props` that imports the root one keeps the test project's implicit
-  usings (issue #117's regression). Import paths resolve against the importing file's directory
-  (both separators on every OS), and only inside the scan root; an unresolved path or one
-  outside the tree or in build output is skipped with a diagnostic, and an `Exists(...)`
-  condition is evaluated while any other condition marks what it brings as conditioned. A
-  file-based app (a C# file outside every project's directory that
-  opens with `#!` or `#:` directives, or holds top-level statements) contributes the usings of
-  the virtual project the SDK generates for it: `ImplicitUsings` enabled, the SDK's own target
-  framework, its `#:sdk` and `#:property` values (`FileBasedAppTests`). When projects disagree,
-  only the usings they all share are global. `CSharpSourceParser.Parse` writes the rest of a
-  project's set into each of its files, because one global set of them all made `ILogger`
-  ambiguous in a library beside a web project (issue #110). A diagnostic names the projects that
-  differ. A using that resolves nowhere errors alone - it never stops other bindings (pinned by
-  test).
+- A mixed tree compiles one Roslyn compilation per target family (issue #146). A single-family tree
+  keeps the one compilation it had, with the same references and trees in the same order
+  (`PartitionPlan.IsSingleFamily`). Give a family only the build output (`PartitionPlan.Offers`) and
+  restore assets (`OffersProject`) of its own projects, the assemblies that lie under no project,
+  and what `RestoreOffersFor` lends it (issue #181). Read a bridged tree's semantic model from its
+  home family, and keep new dispatch inference behind `SourceIndex.LookupAcross`. See "Tree
+  framework references and global usings" in docs/compiler-engineering.md.
+- A project that gives a reference an extern alias compiles on its own (`PartitionPlan.AliasPlans`,
+  issue #157), and a tree without aliases gives the same partition as before. Keep
+  `ExternAliases.ResetCache` in the MCP per-call reset. See "Projects with extern aliases" in
+  docs/compiler-engineering.md.
+- Seed every Roslyn compilation of analyzed source from `FrameworkReferences.ForTree(path)`, or from
+  `ForFamily` for one family of a mixed tree, never from `typeof(object).Assembly.Location` or
+  `TRUSTED_PLATFORM_ASSEMBLIES`, which a self-contained single-file Dosai does not have (issue #67).
+  Keep one reference per assembly name: build output and restore assemblies join through
+  `CompilationReferenceSet`, where the highest assembly version wins and a tie keeps the earlier one
+  (issue #81). Never add a metadata copy of an assembly that the tree builds from source
+  (`TreeFrameworks.IsBuiltFromSource`, issue #65), except from the Microsoft.NETCore.App pack or the
+  process-wide set, and never a second corlib beside a pack's, which makes every predefined type
+  report CS0518 (issue #113). The reference assemblies found for a net4x or netstandard target are
+  the whole framework set, except for the `netstandard` facades that some net4x packages lack (issue
+  #154). Read a pack from its own `ref/netN.0`, never from the analyzed target's. A missing pack is
+  a diagnostic, never a failure. Its message advises a restore when the net4x or netstandard
+  reference assemblies are missing, and installing the SDK or runtime when a shared framework's pack
+  is. Surface the set's `.Diagnostic`, and put a new per-root cache in the reset before each MCP
+  tool call. See "Tree framework references and global usings" in docs/compiler-engineering.md.
+- Take global usings from `GlobalUsings`, never from a hardcoded list, and keep each project's set
+  apart. One set for all projects made `ILogger` ambiguous in a library beside a web project (issue
+  #110). See "Tree framework references and global usings" and its part "Per-project usings in one
+  compilation" in docs/compiler-engineering.md.
 - Partition parsed C# trees through `ReferenceSources.Partition` before creating a
   compilation (methods, data-flow and crypto all do): reference-assembly source (GenAPI
   API-surface stubs, `throw null` bodies or the `aka.ms/api-review` header) loses its
