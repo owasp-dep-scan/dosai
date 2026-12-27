@@ -387,13 +387,23 @@ plus the diagnostics additions.
 - `DOSAI-CRYPTO-INSECURE-RNG` has severity `Low`, down from `Medium`, for `System.Random` and
   for `rand` and `srand`. Most uses of a non-cryptographic generator protect nothing, and the
   rule does not see what the value is for. Its confidence stays `High` (issue #182).
-- The line fallback judges each word where it stands. A namespace, a `using` directive or an
-  alias, a generic class, a `nameof` operand and a word in a longer string give no finding. A
-  string counts when its whole value is an algorithm name, `"MD5"`, such names joined by
-  hyphens, `"HMAC-SHA1"`, or one with a key size, mode or padding, `"DES/ECB/PKCS7Padding"` or
-  `"DES-EDE3-CBC"`. Every part must be a known mode or padding, so a path such as
-  `"DES/index.html"` and a sentence such as an SQL query that calls `MD5(...)` do not count. A name that binds to nothing and code in an inactive `#if` block are
-  still judged by their text (issue #182).
+- The line fallback judges each word where it stands. A namespace, a `using` directive or an alias,
+  a generic class, a `nameof` operand and a word in a longer string give no finding. A string
+  counts when its whole value names an algorithm, and it then gives every algorithm it names:
+  `"DES-CBC3-SHA"` is 3DES and SHA-1, and `"RC4-MD5"` is RC4 and MD5. The names are those of
+  BouncyCastle (`"DES/CBC/WithCTS"`, `"SHA-256withRSAandMGF1"`), of the ciphers, digests, suites
+  and cipher lists of OpenSSL, of the IANA TLS suites, of JOSE (`"RSA-OAEP-256"`, `"HS256"`), of
+  .NET (class names such as `"SHA1Managed"`, the names `CryptoConfig` accepts and the XML-DSig and
+  XML-Enc URIs of `SignedXml`), `arcfour` and `ecdsa-sha2-nistp256` of SSH, and `PBKDF2With...` of
+  Java. An item that a cipher list excludes with `!` or `-` is not a use. Case does not matter in a
+  name joined from several parts, such as `"des-ede3-cbc"`. A single word, or a digest and its
+  size, counts only in upper case or in the spelling of .NET or BouncyCastle (`"MD5"`, `"SHA-256"`,
+  `"TripleDES"`, not `"md5"` or `"sha-256"`). Every part must be a known word, so a path such as
+  `"DES/index.html"` and a sentence such as an SQL query that calls `MD5(...)` do not count. A
+  concatenation of constants is read as the one string it makes, and in any other concatenation
+  each literal is read by itself. A literal on the line of a declaration, such as
+  `=> Use("DES-ECB")`, is read too. A name that binds to nothing and code in an inactive `#if` block
+  are still judged by their text (issue #182).
 - A call to a method of a referenced type that is not itself a crypto type is a
   crypto operation when the method's declared signature names a crypto type. The
   crypto type its call returns now counts as well: a referenced `RSA Load(string)`

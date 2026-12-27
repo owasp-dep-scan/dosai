@@ -120,7 +120,7 @@ public sealed class CryptoFallbackBindingTests
     [InlineData("settings.Algorithm = \"DES/ECB/PKCS7Padding\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"RC2/CBC/PKCS5Padding\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"DES/CBC/NoPadding\";", "DES/RC2/RC4")]
-    [InlineData("settings.Algorithm = \"DES-EDE3-CBC\";", "DES/RC2/RC4")]
+    [InlineData("settings.Algorithm = \"DES-EDE3-CBC\";", "3DES")]
     [InlineData("settings.Algorithm = \"RC2-40-CBC\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"RSA/ECB/OAEPWithSHA-256AndMGF1Padding\";", "RSA")]
     [InlineData("settings.Algorithm = @\"DES\";", "DES/RC2/RC4")]
