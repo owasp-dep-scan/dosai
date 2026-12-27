@@ -71,14 +71,19 @@ resolved for every tree with a detectable modern target, not only trees that dec
 shared framework (issue #127): the root-wide representative target decides the
 Microsoft.NETCore.App major, so a plain net9.0 tree on a machine with only 8.x and 10.x packs
 binds against the 10.x base, a consistent pair, rather than the newest shared runtime, and every
-command's report carries a diagnostic naming the base used. Exactly one reference per assembly simple
+command's report carries a diagnostic naming the base used. A base pack of Dosai's own major is
+never added, since the process-wide set is of that major already.
+Exactly one reference per assembly simple
 name survives: the pack that matches the analyzed target claims shared names (this is what keeps
 .NET 11's nine `Microsoft.Extensions.*` assemblies from colliding with an ASP.NET Core 8/9/10
-pack), and every dropped duplicate is reported. A base reference pack owns the corlib: the
+pack), and every dropped duplicate is reported. The base pack claims its names first, then the
+tree's other packs sorted by name, and the process-wide set fills the rest.
+A base reference pack owns the corlib: the
 process-wide fallback then skips its `System.Private.*` companions, because a second
 `System.Private.CoreLib` of another major makes Roslyn report CS0518 for every predefined type.
 Missing packs degrade to diagnostics, never failures, and the reference resolution is cached per
-scan root so it is deterministic across the run.
+scan root so it is deterministic across the run. In tests, `FrameworkReferences.OverrideForTesting`
+replaces the whole answer, the tree's packs included.
 
 A net4x tree reads the .NET Framework reference assemblies from the NuGet cache (issue #127):
 restore auto-fetches `microsoft.netframework.referenceassemblies.<tfm>`, and the exact package
@@ -174,6 +179,14 @@ reference a newer tree copy replaced, and an older build-output copy that was le
 slice diagnostic. The methods, data-flow, crypto and standalone framework compilations all build
 their references this way.
 
+An assembly that the tree also builds from source (`TreeFrameworks.IsBuiltFromSource`: a project's
+`<AssemblyName>`, else its file name) is not referenced from a framework pack, the tree's build
+output or the restore cache. With both copies in the compilation some calls were ambiguous, and
+Roslyn settled them differently from run to run and between worker counts (issue #65). The
+Microsoft.NETCore.App pack is exempt, because the process-wide set would supply the same names.
+`Diagnostics` counts the pack copies that were left out, and in `methods` also those from build
+output and the restore cache.
+
 The runtime's own implementation assemblies never reach the compilation from the tree (issue
 #113). A built Blazor WebAssembly client or a self-contained publish carries
 `System.Private.CoreLib` and its facades, and beside a base reference pack, which has no core
@@ -185,7 +198,8 @@ packs, so the corlib always comes from the framework references; the skipped fil
 in a slice diagnostic.
 
 `GlobalUsings` resolves the synthetic implicit-usings tree per scan root: the SDK lists verified
-from the SDKs' own .props files (base C#, Web's nine, Worker's four, Windows Forms' two; the
+from the SDKs' own .props files (base C#, Web's nine, Worker's four, Blazor WebAssembly's three,
+Windows Forms' two, none for Razor and WPF; the
 11 SDKs add `System.Net.Http.Json` for .NET 11+ targets, and .NET Framework targets drop
 `System.Net.Http`), `<Using>` items with `Remove`/`Static`/`Alias`, and MSBuild's generated
 `GlobalUsings.g.cs` as the authoritative set when it matches the resolved target and is no older
@@ -275,7 +289,8 @@ framework's documented default (net8.0 builds C# 12, netstandard2.0 C# 7.3, net4
 (`dotnet run app.cs`) parse as trivia instead of reporting CS9298 on every directive line.
 The parse options also define the preprocessor symbols of the file's target framework (see the
 nearest-project rule below), so `#if NET8_0_OR_GREATER`-style multi-target guards analyze as
-visible code instead of becoming disabled text. With no detectable target they fall back to
+visible code instead of becoming disabled text. A modern target also gets the `NETCOREAPP` symbols
+that its build defines. With no detectable target the symbols fall back to
 `FrameworkPreprocessorDefines.ModernNet` (`NET`, `NET11_0`, and the `NETx_0_OR_GREATER` chain),
 where the legacy `NETFRAMEWORK`/`NETSTANDARD` families stay undefined; `DEBUG`/`TRACE` are never
 defined, matching a Release-shaped build. The F# line frontend's conditional-region tracking resolves conditions
@@ -341,7 +356,8 @@ one identity and unions their aliases, so one compilation per family cannot give
 its own. `ExternAliases.ForTree` reads, per C# project, the `aliases` its
 `project.assets.json` writes on a package's compile assets (only the direct package's assets
 carry them; `NuGetRestoreCache.GetCompileAliasesByProject` parses only an assets file that holds
-the text `"aliases"`), and the `Aliases` of its `<PackageReference>`, `<Reference>` and
+the text `"aliases"`), and the `Aliases`, attribute or child element, of its
+`<PackageReference>`, `<Reference>` and
 `<ProjectReference>` items through `MsBuildImports`, so items from imported files and
 `Directory.Build` files count. A project expansion without the word `Aliases` is not scanned
 for items.
@@ -366,7 +382,8 @@ compilation only binds. Because a call into it binds a symbol of another assembl
 id, so the edge reaches the analyzed node.
 
 Assemblies follow their owner. A DLL under an aliased project's directory (its `lib/`, its
-build output) is offered to that project's compilation and to no other, which is what keeps a
+build output) is offered to that project's compilation. The family's takes it too only when another
+project references that very file and the owner gives it no alias (`OffersShared`), which keeps a
 vendored `FakeNoda.dll` out of the plain projects' compilation where it made `NodaTime.Instant`
 ambiguous. Every other offer reaches the aliased project's compilation as it reaches its
 family's. A tree without aliases has no alias plan, its family compilations take exactly the
@@ -393,7 +410,8 @@ File-based apps are analyzed like any other C# file: the `#:` directives become 
 top-level statements report the compiler-synthesized `<Main>$` entry point, and a `#:package
 Id@Version` directive surfaces in `Dependencies[]` (namespace `nuget`, module `FileBasedApp`)
 the way `#r "nuget: ..."` does for F# scripts, because a file-based app declares its NuGet
-references nowhere else.
+references nowhere else. An exact version in either gives the purl, ahead of the restore tables, since
+a script restores outside the tree.
 
 Parsing runs on the same dedicated large-stack worker team as the per-file symbol loop
 (`DedicatedStack.ForEach`), one file per index, results stored by index: the tree order every
@@ -431,12 +449,14 @@ otherwise.
 References are populated from:
 
 1. framework references (`FrameworkReferences`, resolved once per process): the host's
-   `TRUSTED_PLATFORM_ASSEMBLIES` in the core library's directory for a framework-dependent Dosai
-   (a non-bundled host also lists Dosai's own dependencies, which no released build references);
+   `TRUSTED_PLATFORM_ASSEMBLIES` for a framework-dependent Dosai, kept to the framework's own
+   assembly names (a non-bundled host also lists Dosai's own dependencies, which no released build
+   references);
    for a self-contained single-file Dosai, which has no framework files on disk (issue #67), the
    bundled runtime's own assemblies, loaded by the names the build embedded from its reference
    pack plus the `System.Private.*` implementations those facades forward to, and referenced
-   through their in-memory metadata; otherwise the newest installed
+   through their in-memory metadata (the `smoke-self-contained` job in CI runs such a build in a
+   container without .NET); otherwise the newest installed
    `Microsoft.NETCore.App` shared framework of any version. With none, a `Diagnostics` entry
    says so, and the unresolved-call diagnostic stops recommending a restore
 2. managed assemblies under the inspected tree
@@ -615,7 +635,7 @@ The methods inventory (`InspectAssemblyMethods`) reads each assembly identity on
 
 Assembly file discovery and application scoping are centralized in `AssemblyScope`, which asks the same `DependencyAssemblies` classification the data-flow pass uses (nearest `.deps.json` at or above the assembly, else restore metadata, else the package repository folder the file sits in, issue #160, and a project built from source is always the application's) and falls back to the application-name heuristic only for an assembly nothing names (issue #107; a root `.deps.json` is no longer required, and a copy of one changes nothing). Methods and the assembly call graph drop dependency assemblies; the data-flow pass keeps them (`includeDependencies`) and tags their nodes. `DependencyFlowScope` (`--dependency-flows all|reachable`, `DOSAI_DEPENDENCY_FLOWS`) lets the data-flow pass interpret only the dependency methods that application code reaches (`PruneUnreachableDependencyMethods`: call, `newobj` and `ldftn` targets matched by open member name, static constructors of reached types, and the stores of fields that reached code reads; overrides are not followed because the interpreter's summary lookup never is; no pruning when no application assembly is among the files). A built source tree defaults to `all`, which keeps every package flow as issue #78 specified, and an assembly-only input defaults to `reachable` (`DependencyFlowScope.For`). The assembly call graph path folds source-file detection into the same recursive enumeration used to collect candidate assemblies, and methods identity enrichment reuses the source-mode result from source enumeration instead of walking the filesystem again.
 
-Assembly inspection loads the files of each inspected directory through one shared `InspectionAssemblyLoadContext`, released after that directory's last file rather than per assembly (issue #76). Loading stays by value — `LoadFromStream` under `FileShare.ReadWrite | FileShare.Delete` with the stream closed as soon as the load returns — so inspected files remain deletable and replaceable during and after the scan on every OS. Sharing removes the redundant dependency loads: a per-assembly context reloaded every shared dependency once per inspected file, and on Windows each in-memory load pays an `AmsiScanBuffer` scan (on the OrchardCore web-app corpus this phase loaded 6,048 assemblies per run where 542 suffice, and warm inspection dropped by the difference). Sharing is keyed by directory on purpose: a dependency reference probes its own directory first, so two directories that each carry a private build of the same dependency still resolve to their own copy, exactly as a per-assembly context would. `System.Reflection.MetadataLoadContext` was evaluated for the same problem and rejected: its metadata-only loading needs no AMSI scan, but it renders `Type.FullName` as null where the runtime loader returns a name, orders `GetInterfaces` and named attribute arguments differently, surfaces pseudo-custom attributes the runtime hides, and measured slower than the runtime loader on the same corpus — five byte-identity rewrites for a performance loss.
+Assembly inspection loads the files of each inspected directory through one shared `InspectionAssemblyLoadContext`, released after that directory's last file rather than per assembly (issue #76). Loading stays by value — `LoadFromStream` under `FileShare.ReadWrite | FileShare.Delete` with the stream closed as soon as the load returns — so inspected files remain deletable and replaceable during and after the scan on every OS. An assembly loaded by path would stay locked on Windows until its context has been collected, and `Unload` only starts that. A context keeps everything it loaded in memory until it is unloaded, so the contexts that are left when the inspection ends or fails are unloaded in a `finally`: the MCP server scans many trees in one process. Sharing removes the redundant dependency loads: a per-assembly context reloaded every shared dependency once per inspected file, and on Windows each in-memory load pays an `AmsiScanBuffer` scan (on the OrchardCore web-app corpus this phase loaded 6,048 assemblies per run where 542 suffice, and warm inspection dropped by the difference). Sharing is keyed by directory on purpose: a dependency reference probes its own directory first, so two directories that each carry a private build of the same dependency still resolve to their own copy, exactly as a per-assembly context would. `System.Reflection.MetadataLoadContext` was evaluated for the same problem and rejected: its metadata-only loading needs no AMSI scan, but it renders `Type.FullName` as null where the runtime loader returns a name, orders `GetInterfaces` and named attribute arguments differently, surfaces pseudo-custom attributes the runtime hides, and measured slower than the runtime loader on the same corpus — five byte-identity rewrites for a performance loss.
 
 ## Endpoint extraction
 
