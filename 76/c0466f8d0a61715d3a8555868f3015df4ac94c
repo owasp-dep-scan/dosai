@@ -1,0 +1,30 @@
+Dosai.Tests/CorpusTests.cs
+  h_6a4cc5cdf68def 751-752,754-757,764-765,794-796
+Dosai.Tests/Issue186ExceptionFlowTests.cs
+  h_6a4cc5cdf68def 128-138,146-147,307-308
+Dosai.Tests/SourceExceptionFlowTests.cs
+  h_6a4cc5cdf68def 55-60
+Dosai.Tests/UnwrittenCallExceptionTests.cs
+  h_6a4cc5cdf68def 164-165,175-177
+Dosai.Tests/VisualBasicSummaryTests.cs
+  h_6a4cc5cdf68def 202-205
+Dosai/DataFlow/DataFlow.cs
+  h_6a4cc5cdf68def 3193-3194,4387-4388,5640-5641,5675-5676,5686-5689,6366-6371,6376-6377,7556-7559
+Dosai/DataFlow/DataFlowAssembly.cs
+  h_6a4cc5cdf68def 2165-2166,5330-5331,5341-5344,5353-5354,5363-5364,6661-6662
+Dosai/DataFlow/DataFlowExceptions.cs
+  h_6a4cc5cdf68def 268-269,310-311,442-443
+Dosai/DataFlow/UnwrittenCallOperands.cs
+  h_6a4cc5cdf68def 72-75,78-81,117-121,123-127,129-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "76c0466f8d0a61715d3a8555868f3015df4ac94c",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
