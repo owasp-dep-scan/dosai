@@ -1,5 +1,9 @@
 using System.Text.Json;
-using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.Source;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 

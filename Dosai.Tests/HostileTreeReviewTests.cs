@@ -1,5 +1,9 @@
 using System.Text.Json;
 using Depscan;
+using Depscan.CallGraphs;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Infrastructure;
 using Xunit;
 
 namespace Depscan.Tests;

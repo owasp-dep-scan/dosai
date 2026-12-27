@@ -1,3 +1,7 @@
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.References;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;

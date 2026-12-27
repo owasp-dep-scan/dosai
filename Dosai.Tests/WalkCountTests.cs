@@ -1,4 +1,6 @@
 using Depscan;
+using Depscan.Crypto;
+using Depscan.Infrastructure;
 using Dosai.Tests;
 using Xunit;
 

@@ -1,4 +1,8 @@
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.References;
+using Depscan.Reports;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using System.Text.Json;

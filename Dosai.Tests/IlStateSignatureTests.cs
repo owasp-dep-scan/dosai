@@ -1,4 +1,5 @@
 using Depscan;
+using Depscan.DataFlow;
 using Microsoft.CodeAnalysis;
 using Xunit;
 

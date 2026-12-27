@@ -14,18 +14,18 @@ public class ConfinedReadGuardTests
     // named in their comments.
     private static readonly (string File, string Marker, string Reason)[] Allowlist =
     [
-        ("Dosai/SafeFileRead.cs", "", "the confined open itself owns the raw handles"),
-        ("Dosai/FrameworkPackageOverrides.cs", "", "the reference pack's data/PackageOverrides.txt: machine content by construction"),
-        ("Dosai/FrameworkReferences.cs", "", "reference packs, shared frameworks and the NuGet cache: machine content by construction, read while the MCP server is confined"),
-        ("Dosai/CompilationReferenceSet.cs", "Origin.Framework => new FileStream", "framework-pack files are machine content"),
-        ("Dosai/DataFlowAssembly.cs", "new FileStream(local, FileMode.Open", "the pack or shared-framework copy FindInstalledAssembly named: machine content, the tree copy is confined above it"),
+        ("Dosai/Infrastructure/SafeFileRead.cs", "", "the confined open itself owns the raw handles"),
+        ("Dosai/References/FrameworkPackageOverrides.cs", "", "the reference pack's data/PackageOverrides.txt: machine content by construction"),
+        ("Dosai/References/FrameworkReferences.cs", "", "reference packs, shared frameworks and the NuGet cache: machine content by construction, read while the MCP server is confined"),
+        ("Dosai/References/CompilationReferenceSet.cs", "Origin.Framework => new FileStream", "framework-pack files are machine content"),
+        ("Dosai/DataFlow/DataFlowAssembly.cs", "new FileStream(local, FileMode.Open", "the pack or shared-framework copy FindInstalledAssembly named: machine content, the tree copy is confined above it"),
         ("Dosai/CommandLine.cs", "new FileStream(outputFile, FileMode.Create", "the JSON output file this process writes"),
-        ("Dosai/DataFlow.cs", "new FileStream(outputFile, FileMode.Create", "the JSON output file this process writes"),
+        ("Dosai/DataFlow/DataFlow.cs", "new FileStream(outputFile, FileMode.Create", "the JSON output file this process writes"),
         ("Dosai/Dosai.cs", "new FileStream(outputFile, FileMode.Create", "the JSON output file this process writes"),
         ("Dosai/Dosai.cs", "Directory.GetDirectories(frameworkRoot)", "the machine's shared-framework directories"),
         ("Dosai/Dosai.cs", "FileVersionInfo.GetVersionInfo", "no handle form; the read is skipped while a confinement scope is active, see the comment there"),
-        ("Dosai/NuGetRestoreCache.cs", "XDocument.Load(configFile)", "the user-level NuGet.Config in the user profile: machine configuration"),
-        ("Dosai/PackageUrlResolver.cs", "XDocument.Load(stream)", "the stream is SafeFileRead.OpenRead's confined handle on the project file"),
+        ("Dosai/References/NuGetRestoreCache.cs", "XDocument.Load(configFile)", "the user-level NuGet.Config in the user profile: machine configuration"),
+        ("Dosai/References/PackageUrlResolver.cs", "XDocument.Load(stream)", "the stream is SafeFileRead.OpenRead's confined handle on the project file"),
     ];
 
     private const string BannedMarkers = """

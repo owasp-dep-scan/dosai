@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Depscan;
+using Depscan.DataFlow;
 using Depscan.Frameworks;
 using Xunit;
 using static Dosai.Tests.Roadmap.RoadmapStubs;

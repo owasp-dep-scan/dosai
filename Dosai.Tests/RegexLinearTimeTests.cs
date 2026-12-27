@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Depscan;
+using Depscan.Crypto;
 using Xunit;
 
 namespace Depscan.Tests;
@@ -22,13 +23,13 @@ public class RegexLinearTimeTests
     // one identifier or one rendered display string.
     private static readonly (Type DeclaringType, string Member, string Reason)[] Allowlist =
     [
-        (typeof(Depscan.DataFlowAnalyzer.ReDoSAnalyzer), "NestedQuantifierRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
-        (typeof(Depscan.DataFlowAnalyzer.ReDoSAnalyzer), "OverlappingAlternationRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
+        (typeof(Depscan.DataFlow.DataFlowAnalyzer.ReDoSAnalyzer), "NestedQuantifierRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
+        (typeof(Depscan.DataFlow.DataFlowAnalyzer.ReDoSAnalyzer), "OverlappingAlternationRegex", "parses user-supplied pattern strings, bounded to 200 characters"),
         // The user-pattern matcher compiles --patterns regexes once with a match timeout; the
         // constructor is not a static Regex member, so this entry documents the reason the
         // timeout exists rather than excusing a scan.
 
-        (typeof(Depscan.GraphIdNormalizer), "PredefinedTypeNameRegex", "lookarounds have no NonBacktracking form; runs on rendered display strings, bounded by name length"),
+        (typeof(Depscan.CallGraphs.GraphIdNormalizer), "PredefinedTypeNameRegex", "lookarounds have no NonBacktracking form; runs on rendered display strings, bounded by name length"),
     ];
 
     [Fact]
@@ -105,16 +106,16 @@ public class RegexLinearTimeTests
     // PathExclusions (patterns over CLI arguments).
     private static readonly (string File, string Marker, string Reason)[] StaticCallAllowlist =
     [
-        ("Dosai/DataFlow.cs", "UserPatternRegex.IsMatch(value, pattern)", "user-supplied --patterns regexes keep their backtracking semantics, compiled once with a one-second match timeout"),
-        ("Dosai/DataFlow.cs", "pattern.CompiledRegex = new Regex(pattern.Pattern, RegexOptions.CultureInvariant, MatchTimeout)", "the user-pattern compile: the --patterns regex with its match timeout"),
-        ("Dosai/DataFlow.cs", "compiled = new Regex(pattern.Pattern, RegexOptions.CultureInvariant);", "a built-in pattern that uses a lookaround or backreference, which NonBacktracking cannot express: repo-authored, matched against short extracted names"),
-        ("Dosai/DataFlowAssembly.cs", "UserPatternRegex.IsMatch(value, pattern)", "user-supplied --patterns regexes keep their backtracking semantics, compiled once with a one-second match timeout"),
+        ("Dosai/DataFlow/DataFlow.cs", "UserPatternRegex.IsMatch(value, pattern)", "user-supplied --patterns regexes keep their backtracking semantics, compiled once with a one-second match timeout"),
+        ("Dosai/DataFlow/DataFlow.cs", "pattern.CompiledRegex = new Regex(pattern.Pattern, RegexOptions.CultureInvariant, MatchTimeout)", "the user-pattern compile: the --patterns regex with its match timeout"),
+        ("Dosai/DataFlow/DataFlow.cs", "compiled = new Regex(pattern.Pattern, RegexOptions.CultureInvariant);", "a built-in pattern that uses a lookaround or backreference, which NonBacktracking cannot express: repo-authored, matched against short extracted names"),
+        ("Dosai/DataFlow/DataFlowAssembly.cs", "UserPatternRegex.IsMatch(value, pattern)", "user-supplied --patterns regexes keep their backtracking semantics, compiled once with a one-second match timeout"),
         ("Dosai/Dosai.cs", "Regex.Matches(output, @\"\\[(.*?)\\]\")", "the output of `dotnet --list-runtimes`, not tree content"),
-        ("Dosai/PathExclusions.cs", "new Regex(regex.ToString(), options)", "the --exclude glob compiler: patterns over CLI arguments"),
-        ("Dosai/MsBuildImports.cs", "PropertyRegexes.GetOrAdd(propertyName, static name => new Regex(", "the name is Regex.Escaped into the pattern, which then runs NonBacktracking"),
-        ("Dosai/MsBuildImports.cs", "ItemRegexes.GetOrAdd(itemName, static name => new Regex(", "the name is Regex.Escaped into the pattern, which then runs NonBacktracking"),
-        ("Dosai/MsBuildImports.cs", "ReservedPropertyRegexes.GetOrAdd(property, static name => new Regex(Regex.Escape(name)", "an escaped literal that runs NonBacktracking"),
-        ("Dosai/CryptoAnalysis.cs", "Regex.Matches(identifier,", "the CamelCase splitter: one identifier per call, see its comment"),
+        ("Dosai/Infrastructure/PathExclusions.cs", "new Regex(regex.ToString(), options)", "the --exclude glob compiler: patterns over CLI arguments"),
+        ("Dosai/Projects/MsBuildImports.cs", "PropertyRegexes.GetOrAdd(propertyName, static name => new Regex(", "the name is Regex.Escaped into the pattern, which then runs NonBacktracking"),
+        ("Dosai/Projects/MsBuildImports.cs", "ItemRegexes.GetOrAdd(itemName, static name => new Regex(", "the name is Regex.Escaped into the pattern, which then runs NonBacktracking"),
+        ("Dosai/Projects/MsBuildImports.cs", "ReservedPropertyRegexes.GetOrAdd(property, static name => new Regex(Regex.Escape(name)", "an escaped literal that runs NonBacktracking"),
+        ("Dosai/Crypto/CryptoAnalysis.cs", "Regex.Matches(identifier,", "the CamelCase splitter: one identifier per call, see its comment"),
     ];
 
     [Fact]

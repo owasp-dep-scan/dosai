@@ -1,3 +1,5 @@
+using Depscan.Model;
+
 namespace Depscan.Frameworks;
 
 /// <summary>

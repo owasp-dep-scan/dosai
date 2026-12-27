@@ -1,6 +1,10 @@
 using System.Reflection;
 using System.Text.Json;
 using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Reports;
 using Xunit;
 using static Dosai.Tests.Roadmap.RoadmapStubs;
 

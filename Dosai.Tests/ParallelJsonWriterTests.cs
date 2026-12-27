@@ -1,7 +1,9 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Depscan;
+using Depscan.CallGraphs;
+using Depscan.Model;
+using Depscan.Reports;
 using Xunit;
 
 namespace Dosai.Tests;

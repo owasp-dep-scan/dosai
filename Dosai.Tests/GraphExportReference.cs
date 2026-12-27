@@ -14,6 +14,10 @@
 using System.Globalization;
 using System.Security;
 using System.Text;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.Reports;
 
 namespace Depscan.Tests;
 

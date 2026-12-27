@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using Depscan.Infrastructure;
+using Depscan.Model;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
