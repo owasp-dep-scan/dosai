@@ -1,0 +1,41 @@
+Dosai.Tests/ByReferenceWriteTests.cs
+  s_34b6354e32c842::t_e26278a9c34585 15,17-25,46,141-248,259-270,305-333
+Dosai.Tests/StateBudgetJoinTests.cs
+  s_34b6354e32c842::t_1c0e39749e9c0f 94-139,216
+Dosai/DataFlow/DataFlow.cs
+  s_34b6354e32c842::t_9f9bf041146ec5 7639
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_34b6354e32c842::t_b9857e7855a5b2 2116-2118,2120,2172,2197-2199,2362,2433,2548-2549,2556-2558,2611,2691,2695,3177-3178,3183,3187,3230,3301,3401,3451-3452,3470-3471,3480,3491-3492,3575,3578-3580,3582,3584,3586,3588-3590,5944-5959,6699-6703,6795-6799,6850-6871,6874,6896-6902,6921
+Dosai/DataFlow/DataFlowExceptions.cs
+  s_34b6354e32c842::t_c911d06627f310 217-222
+Dosai/DataFlow/DataFlowReferenceWrites.cs
+  s_34b6354e32c842::t_61f53fff2cf117 7,14,48-49
+Dosai/DataFlow/DataFlowReferences.cs
+  s_34b6354e32c842::t_3ec947f7cd0c8a 4,10-12,81-82,85,91,100,108-112,124-126,128-129,131-145,150,153-154,156,158-168,170,176-179,181,183,185-186,188-200,204-232,234
+Dosai/DataFlow/IlControlFlow.cs
+  s_34b6354e32c842::t_65e90384b80a3d 13,23-31
+Dosai/DataFlow/IlStateJoin.cs
+  s_34b6354e32c842::t_5352aecf2d83e4 7-13,16-23,49,53-59,61-62,64,66,70-73,95,97,99-101,103-112,115,117-118,122,124,126,128,132,135-141,143-159,178,181,184,189,194-199,201,204,206-211,214-252,266-271,277-286,288-290,292-299,301-303,305-308,311,314-316,319,321-326,332-351,354-372,378,380-382,385-389,395,397-399,411-461
+Dosai/DataFlow/ParameterOverwrites.cs
+  s_34b6354e32c842::t_1e6b9e17b1160e 4-5,13-16,18,20-21,25,27,33-34,37-40,43,46,49,51,54-65,68-73,75-99,144,167,220,222-232,243
+docs/compiler-engineering.md
+  s_34b6354e32c842::t_fe12b4e962431f 564,604
+docs/migration-5.2.0.md
+  s_34b6354e32c842::t_aabe18a1ddf033 250-254,258-267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "12fcfc2730ef1f638b263515df06bfede6366b30",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
