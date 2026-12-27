@@ -1,0 +1,23 @@
+Dosai/DataFlow/OperandSafeMembers.cs
+  s_34b6354e32c842::t_55e7fa4f3c6da6 204
+docs/crypto-cbom.md
+  s_34b6354e32c842::t_f200028a8ba5f0 67
+docs/migration-5.2.0.md
+  s_34b6354e32c842::t_da28c31ab47974 222-226,229-230,266,290-293,387-391,396-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "27d8488b1878a461e71a7b43e02c5ff5aa106b0e",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
