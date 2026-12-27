@@ -1,0 +1,29 @@
+AGENTS.md
+  s_34b6354e32c842::t_28f0683ddc3bd3 19-37,235-238,422-423,430,706
+docs/agent-workflows.md
+  s_34b6354e32c842::t_40548aad89cdd3 110-121,214-220
+docs/commands.md
+  s_34b6354e32c842::t_bf2ac8f3cd4e41 164
+docs/compiler-engineering.md
+  s_34b6354e32c842::t_d989960ac777dc 564,604,614
+docs/crypto-cbom.md
+  s_34b6354e32c842::t_e60a139959a5d1 67
+docs/migration-5.2.0.md
+  s_34b6354e32c842::t_e2b3bae9f771e2 220-232,246-258,287-294,384-393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3fbf6a820bcc1f84d1e96c247fd22bd380aedddd",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
