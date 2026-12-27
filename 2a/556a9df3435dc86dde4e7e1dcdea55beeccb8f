@@ -1,0 +1,46 @@
+AGENTS.md
+  h_6a4cc5cdf68def 19-37,235-238,707
+Dosai.Tests/AssemblyInventoryLossTests.cs
+  h_6a4cc5cdf68def 1-412
+Dosai.Tests/Issue166CliEntryPointTests.cs
+  h_6a4cc5cdf68def 10
+Dosai.Tests/Issue76AssemblyLoadingTests.cs
+  h_6a4cc5cdf68def 456-457,501-504,506-522,542-592
+Dosai/Assemblies/AssemblyAttributeReader.cs
+  h_6a4cc5cdf68def 1-225
+Dosai/Assemblies/AssemblyImage.cs
+  h_6a4cc5cdf68def 1-185
+Dosai/Assemblies/AssemblyInventory.cs
+  h_6a4cc5cdf68def 1-415
+Dosai/Assemblies/AssemblyInventoryLosses.cs
+  h_6a4cc5cdf68def 1-130
+Dosai/Assemblies/AssemblyMemberReader.cs
+  h_6a4cc5cdf68def 1-303
+Dosai/Assemblies/AssemblyRead.cs
+  h_6a4cc5cdf68def 1-178
+Dosai/Dosai.cs
+  h_6a4cc5cdf68def 551-552,570,2063,2414,6535
+Dosai/Infrastructure/SourceDocumentPaths.cs
+  h_6a4cc5cdf68def 103-124
+Dosai/McpServer.cs
+  h_6a4cc5cdf68def 239-240,248,261
+docs/agent-workflows.md
+  h_6a4cc5cdf68def 110-121,214-220
+docs/commands.md
+  h_6a4cc5cdf68def 164
+docs/compiler-engineering.md
+  h_6a4cc5cdf68def 614
+docs/migration-5.2.0.md
+  h_6a4cc5cdf68def 294-303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a556a9df3435dc86dde4e7e1dcdea55beeccb8f",
+  "prompts": {},
+  "humans": {
+    "h_6a4cc5cdf68def": {
+      "author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
