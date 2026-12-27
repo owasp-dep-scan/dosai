@@ -1,0 +1,35 @@
+Dosai.Tests/CorpusTests.cs
+  s_6d9b79d23cc192::t_eab179e3fcae96 751-752,754-757,764-765,794-796
+Dosai.Tests/Issue186ExceptionFlowTests.cs
+  s_6d9b79d23cc192::t_03e9bbda9bfbf3 128-138,146-147,307-308
+Dosai.Tests/SourceExceptionFlowTests.cs
+  s_6d9b79d23cc192::t_50912d53095795 55-60
+Dosai.Tests/UnwrittenCallExceptionTests.cs
+  s_6d9b79d23cc192::t_8cf0040a1bac9f 164-165,175-177
+Dosai.Tests/VisualBasicSummaryTests.cs
+  s_6d9b79d23cc192::t_082fef8e8dc6b8 202-205
+Dosai/DataFlow/DataFlow.cs
+  s_6d9b79d23cc192::t_db1fb420ab7310 3193-3194,4387-4388,5640-5641,5675-5676,5686-5689,6366-6371,6376-6377,7556-7559
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_6d9b79d23cc192::t_eb0057bb4eb3f1 2165-2166,5330-5331,5341-5344,5353-5354,5363-5364,6661-6662
+Dosai/DataFlow/DataFlowExceptions.cs
+  s_6d9b79d23cc192::t_5f9d2c106d2b76 268-269,310-311,442-443
+Dosai/DataFlow/UnwrittenCallOperands.cs
+  s_6d9b79d23cc192::t_03621eca35a612 72-75,78-81,117-121,123-127,129-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f5ebaed692077eb68796c6f834aa3d2507cc7dd",
+  "prompts": {},
+  "sessions": {
+    "s_6d9b79d23cc192": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8d1701a-3470-493a-83d2-bf94a6da4961",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
