@@ -290,6 +290,16 @@ setter, and a deconstruction into properties lists the setters, where each liste
 before. The call-graph node of a Visual Basic constructor with parameters is spelled as its call
 rows spell it, so the constructor has one node where it could have two.
 
+## A partly readable assembly keeps the members that can be read (issue #196, fix)
+
+`methods` left out a whole assembly, or all members of a type, when one member named a type from an
+assembly that is not there, and said nothing about it. Each member is now read on its own, and so
+is each attribute of a member. A type whose base type, interface, struct field or generic
+constraint cannot be loaded still loses its members. Every dll that is left out or read in part is
+named, with what it lost, in a line of `Diagnostics` that starts with `Assembly inventory:`. The
+MCP tools `dosai.services`, `dosai.ai_components` and `dosai.reachability` return `diagnostics` as
+well.
+
 ## Narrower rows in the named shapes
 
 The changes below narrow the rows of the sections above, or fix shapes found in their review.

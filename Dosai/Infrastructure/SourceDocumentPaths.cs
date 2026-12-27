@@ -100,6 +100,28 @@ internal static class SourceDocumentPaths
         }
     }
 
+    /// <summary>
+    ///     The file's full path, and its path under <paramref name="root" /> or null when it is
+    ///     outside it. Null as a whole when there is no root or the path cannot be resolved.
+    /// </summary>
+    public static (string? Relative, string FullPath)? UnderScanRoot(string? root, string file)
+    {
+        if (root is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(file);
+            return (UnderRoot(root, fullPath), fullPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     private static string? UnderRoot(string root, string fullPath)
     {
         var relative = RelativePath(root, fullPath);

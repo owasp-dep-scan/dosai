@@ -236,7 +236,8 @@ public static class McpServer
         {
             services = slice.Services,
             frameworks = slice.Frameworks,
-            endpoints = slice.ApiEndpoints
+            endpoints = slice.ApiEndpoints,
+            diagnostics = slice.Diagnostics
         };
     }
 
@@ -244,7 +245,7 @@ public static class McpServer
     private static object AiComponentsPayload(string path)
     {
         var slice = Dosai.GetMethodsSlice(path);
-        return new { aiComponents = slice.AiComponents };
+        return new { aiComponents = slice.AiComponents, diagnostics = slice.Diagnostics };
     }
 
     /// <summary>
@@ -257,7 +258,7 @@ public static class McpServer
         var reachability = string.IsNullOrWhiteSpace(nodeId)
             ? slice.Reachability
             : (slice.Reachability ?? []).Where(facts => string.Equals(facts.NodeId, nodeId, StringComparison.Ordinal)).ToList();
-        return new { reachability, deadCode = slice.DeadCode };
+        return new { reachability, deadCode = slice.DeadCode, diagnostics = slice.Diagnostics };
     }
 
     private static string LoadQueryInput(JsonElement arguments, string? path, string? patternsPath, string? patternPacks)

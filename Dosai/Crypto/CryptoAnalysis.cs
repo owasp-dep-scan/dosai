@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
 using Depscan.DataFlow;
 using Depscan.Infrastructure;
 using Depscan.Model;
@@ -3186,6 +3187,11 @@ public static partial class CryptoAnalyzer
         {
             diagnostics ??= [];
             if (slice is null) return Empty;
+            // Reachability is matched against the assembly rows, so what they lack is said here too.
+            diagnostics.AddRange((slice.Diagnostics ?? [])
+                .Where(line => line.StartsWith(AssemblyInventoryLosses.Prefix, StringComparison.Ordinal))
+                .Except(diagnostics, StringComparer.Ordinal)
+                .ToList());
             var methods = slice.Methods ?? [];
             var callGraph = slice.CallGraph ?? new CallGraph();
             var entryPoints = slice.EntryPoints ?? [];
