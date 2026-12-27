@@ -1,0 +1,39 @@
+Dosai.Tests/CompilerAddedCallFlowTests.cs
+  s_34b6354e32c842::t_ed7aa48467f737 42-75,268-322,485-502,531-559
+Dosai.Tests/ConditionalAccessFlowTests.cs
+  s_34b6354e32c842::t_1948991870eae9 1-133
+Dosai.Tests/ExtensionMemberFlowTests.cs
+  s_34b6354e32c842::t_03798f336c9813 65-72
+Dosai.Tests/OperandSafeMemberTests.cs
+  s_34b6354e32c842::t_2f32a07ed88f90 46-51,191-219,352-370
+Dosai/DataFlow/DataFlow.cs
+  s_34b6354e32c842::t_3d5c8906bfef64 1350-1374,3905,3908,6745,6748
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_34b6354e32c842::t_57b1a7ee31e2d3 2300,2423,2439,2441,2445-2447,2693-2697,3387,3454,3586-3591,3805-3824,5507-5510
+Dosai/DataFlow/DataFlowExceptions.cs
+  s_34b6354e32c842::t_3028675543069c 28-45,49-50,299-300,447-448
+Dosai/DataFlow/IlControlFlow.cs
+  s_34b6354e32c842::t_ce5ab124b76ae2 423-424,429-430,447-465
+Dosai/DataFlow/IlOperandTypes.cs
+  s_34b6354e32c842::t_9f0597003f91f2 67-84,194-198
+Dosai/DataFlow/OperandSafeMembers.cs
+  s_34b6354e32c842::t_c48a750fdca38b 63-64,77-79,98-100,106-108,166-185
+Dosai/DataFlow/UnwrittenCallOperands.cs
+  s_34b6354e32c842::t_f3166808ae8de2 114-116,150-151,156-217,220-221,244-250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ef5a1bc428694ac77e632482bfb5269f357a6335",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
