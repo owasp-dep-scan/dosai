@@ -1,0 +1,37 @@
+Dosai.Tests/ByReferenceWriteTests.cs
+  s_34b6354e32c842::t_919e93ea2e3404 1-267
+Dosai.Tests/StateBudgetJoinTests.cs
+  s_34b6354e32c842::t_dd30afaf420212 1-171
+Dosai/DataFlow/DataFlow.cs
+  s_34b6354e32c842::t_6e67b0cced2a0b 189-194,3171-3176,3179-3182,3268-3273,3352,3512-3513,4434,4445-4446,4458-4459,4461,4471,4474-4475,4484,4523,4529,4553,7602
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_34b6354e32c842::t_099f86cb3213d1 2115,2117-2118,2120,2122,2129,2131-2134,2136-2137,2140,2142-2147,2168-2170,2227,2246,2343-2344,2347-2351,2356,2424-2428,2536,2539,2545-2549,2602,2682,2692-2710,3166-3168,3172-3173,3175-3177,3180,3182,3184-3187,3189,3192-3195,3198-3202,3218-3219,3264-3279,3284-3292,3336-3337,3349-3350,3389,3437-3442,3456-3458,3461,3467,3480,3562-3583,3722-3769,6161-6173,6235-6242,6470-6472,6589-6591,6735-6740,6753-6755
+Dosai/DataFlow/DataFlowExceptions.cs
+  s_34b6354e32c842::t_d1b58aa80dac6a 197,209
+Dosai/DataFlow/DataFlowReferenceWrites.cs
+  s_34b6354e32c842::t_ec464ea4711593 1-180
+Dosai/DataFlow/DataFlowReferences.cs
+  s_34b6354e32c842::t_b159db7f6bf9bb 1-185
+Dosai/DataFlow/IlControlFlow.cs
+  s_34b6354e32c842::t_325bac5ec0087d 68-90,226,239,342
+Dosai/DataFlow/IlStateJoin.cs
+  s_34b6354e32c842::t_29b24f9e57e538 1-311
+Dosai/DataFlow/ParameterOverwrites.cs
+  s_34b6354e32c842::t_9c549c7764d7ba 1-324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d57332f941d074a9c0f987d7465f76b19ffa24b8",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
