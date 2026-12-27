@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Depscan;
 using Depscan.Frameworks;
+using Depscan.Model;
 using Depscan.Tests;
 using Dosai.Tests.Roadmap;
 using Microsoft.CodeAnalysis;

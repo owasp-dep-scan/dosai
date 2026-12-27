@@ -1,6 +1,8 @@
 using System.Reflection.Metadata;
 using System.Text;
-using Depscan;
+using Depscan.Assemblies;
+using Depscan.Model;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;

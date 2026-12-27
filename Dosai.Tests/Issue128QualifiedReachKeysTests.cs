@@ -1,6 +1,8 @@
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Depscan;
+using Depscan.DataFlow;
+using Depscan.References;
 using Xunit;
 
 namespace Depscan.Tests;

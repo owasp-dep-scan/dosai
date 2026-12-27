@@ -1,5 +1,6 @@
 using System.Text.Json;
-using Depscan;
+using Depscan.Infrastructure;
+using Depscan.Model;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -147,8 +148,8 @@ public class ReadFailureAccountingTests
         var tree = CreateTreeWithFifos(2);
         try
         {
-            var dataFlowAlone = Depscan.DataFlowAnalyzer.Analyze(tree).Diagnostics.Select(FailureCount).Max();
-            var crypto = Depscan.CryptoAnalyzer.Analyze(tree);
+            var dataFlowAlone = Depscan.DataFlow.DataFlowAnalyzer.Analyze(tree).Diagnostics.Select(FailureCount).Max();
+            var crypto = Depscan.Crypto.CryptoAnalyzer.Analyze(tree);
 
             // The data-flow pass inside the crypto run used to consume the count the crypto
             // report prints at its end, so the crypto report named only what was read after it.

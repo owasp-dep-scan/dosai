@@ -1,5 +1,7 @@
-using Depscan;
 using Depscan.Frameworks;
+using Depscan.Model;
+using Depscan.Projects;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;

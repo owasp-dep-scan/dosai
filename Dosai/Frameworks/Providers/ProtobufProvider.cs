@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Depscan.Infrastructure;
+using Depscan.Model;
 
 namespace Depscan.Frameworks.Providers;
 

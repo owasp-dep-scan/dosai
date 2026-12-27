@@ -1,4 +1,5 @@
-using Depscan;
+using Depscan.DataFlow;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;

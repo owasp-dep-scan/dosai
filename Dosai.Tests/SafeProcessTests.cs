@@ -1,4 +1,6 @@
-using Depscan;
+using Depscan.Infrastructure;
+using Depscan.Projects;
+using Depscan.Source;
 using System.Runtime.Versioning;
 using Xunit;
 
@@ -73,7 +75,7 @@ case "$*" in *{stamp}*) printf ran > '{marker}';; esac
 
         var originalPath = Environment.GetEnvironmentVariable("PATH");
         var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
-        (List<Depscan.Method> Methods, List<Depscan.Dependency> Dependencies, List<Depscan.MethodCalls> Calls) result;
+        (List<Depscan.Model.Method> Methods, List<Depscan.Model.Dependency> Dependencies, List<Depscan.Model.MethodCalls> Calls) result;
         try
         {
             // Rscript is never resolved from PATH; naming the in-tree file through the opt-in
@@ -152,7 +154,7 @@ run <- function(input) {
 
         var originalRscript = Environment.GetEnvironmentVariable("DOSAI_RSCRIPT");
         var originalTimeout = Environment.GetEnvironmentVariable("DOSAI_R_PARSE_TIMEOUT_MS");
-        (List<Depscan.Method> Methods, List<Depscan.Dependency> Dependencies, List<Depscan.MethodCalls> Calls) result;
+        (List<Depscan.Model.Method> Methods, List<Depscan.Model.Dependency> Dependencies, List<Depscan.Model.MethodCalls> Calls) result;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {

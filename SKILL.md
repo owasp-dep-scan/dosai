@@ -116,10 +116,10 @@ dotnet run --project ./Dosai -- dataflows \
 ## Development workflow
 
 1. Read relevant source:
-   - `Dosai/DataFlow.cs`
+   - `Dosai/DataFlow/DataFlow.cs`
    - `Dosai/Dosai.cs`
-   - `Dosai/ApiEndpoint.cs`
-   - `Dosai/PackageUrlResolver.cs`
+   - `Dosai/Frameworks/ApiEndpoint.cs`
+   - `Dosai/References/PackageUrlResolver.cs`
 2. Add tests in `Dosai.Tests/DosaiTests.cs`.
 3. Run `dotnet test`.
 4. Run at least one CLI smoke test.
@@ -128,7 +128,7 @@ dotnet run --project ./Dosai -- dataflows \
 ## Data-flow performance guardrails
 
 - CI should keep a full-project data-flow smoke run against `./Dosai` so performance regressions are visible on normal pull requests.
-- `Dosai/DataFlow.cs` uses `DataFlowPatternIndex` to pre-split source, sink, passthrough, and sanitizer patterns by hot lookup kind. Add new repeated pattern scans to that index instead of filtering the full pattern lists in tight loops.
+- `Dosai/DataFlow/DataFlow.cs` uses `DataFlowPatternIndex` to pre-split source, sink, passthrough, and sanitizer patterns by hot lookup kind. Add new repeated pattern scans to that index instead of filtering the full pattern lists in tight loops.
 - The operation walker caches syntax text and only materializes code strings for code-like pattern matching. Avoid unconditional `SyntaxNode.ToString()` calls when symbol, name, type, namespace, parameter, or attribute matching is enough.
 - Slice construction depends on de-duplicated edges and an outgoing-edge index keyed by source node. Preserve this shape so creating each slice does not scan the whole data-flow edge list.
 
@@ -136,7 +136,7 @@ dotnet run --project ./Dosai -- dataflows \
 
 ### Add a source pattern
 
-- Edit `CreateDefaultPatterns()` in `Dosai/DataFlow.cs`.
+- Edit `CreateDefaultPatterns()` in `Dosai/DataFlow/DataFlow.cs`.
 - Add a `DataFlowPatternTarget.Source` entry.
 - Add a test with a source-to-sink flow.
 
@@ -148,12 +148,12 @@ dotnet run --project ./Dosai -- dataflows \
 
 ### Add an endpoint shape
 
-- Edit `Dosai/ApiEndpoint.cs`.
+- Edit `Dosai/Frameworks/ApiEndpoint.cs`.
 - Prefer syntax-based extraction to keep endpoint analysis robust when references are missing.
 
 ### Add PURL mapping behavior
 
-- Edit `Dosai/PackageUrlResolver.cs`.
+- Edit `Dosai/References/PackageUrlResolver.cs`.
 - PURL logic must be best-effort.
 - Add tests using generated `project.assets.json` fixtures.
 

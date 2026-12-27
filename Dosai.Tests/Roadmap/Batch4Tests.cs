@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Depscan;
+using Depscan.DataFlow;
+using Depscan.Reports;
 using Xunit;
 using static Dosai.Tests.Roadmap.RoadmapStubs;
 

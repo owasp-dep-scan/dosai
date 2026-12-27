@@ -1,4 +1,7 @@
-using Depscan;
+using Depscan.CallGraphs;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;

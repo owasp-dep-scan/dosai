@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Depscan;
+using Depscan.Projects;
 using Xunit;
 
 namespace Depscan.Tests;

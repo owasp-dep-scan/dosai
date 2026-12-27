@@ -1,5 +1,6 @@
-using Depscan;
 using Depscan.Frameworks;
+using Depscan.References;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;

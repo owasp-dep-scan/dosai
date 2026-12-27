@@ -1,5 +1,7 @@
 using System.Globalization;
 using Depscan;
+using Depscan.DataFlow;
+using Depscan.References;
 using Xunit;
 
 namespace Depscan.Tests;

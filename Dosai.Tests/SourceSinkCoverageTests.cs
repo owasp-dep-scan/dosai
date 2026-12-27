@@ -1,4 +1,5 @@
 using Depscan;
+using Depscan.DataFlow;
 using Xunit;
 
 namespace Dosai.Tests;

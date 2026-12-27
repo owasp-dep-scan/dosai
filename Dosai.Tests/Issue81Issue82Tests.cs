@@ -1,4 +1,7 @@
-using Depscan;
+using Depscan.Crypto;
+using Depscan.DataFlow;
+using Depscan.Model;
+using Depscan.References;
 using Microsoft.CodeAnalysis;
 using Xunit;
 

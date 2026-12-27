@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Depscan;
+using Depscan.DataFlow;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
