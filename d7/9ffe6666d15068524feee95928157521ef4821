@@ -1,0 +1,41 @@
+Dosai.Tests/AssemblyInventoryLossTests.cs
+  s_34b6354e32c842::t_4d8df408a22107 31-32,53,94-102,277-331
+Dosai.Tests/CryptoAlgorithmNameTests.cs
+  s_34b6354e32c842::t_8a6ea48adecd07 136-176,261-292,357-404,413-414
+Dosai/Assemblies/AssemblyAttributeReader.cs
+  s_34b6354e32c842::t_008fcdfad24d62 1-225
+Dosai/Assemblies/AssemblyInventory.cs
+  s_34b6354e32c842::t_3e419926e17cd4 290-291,403-404
+Dosai/Assemblies/AssemblyInventoryLosses.cs
+  s_34b6354e32c842::t_0246a39fe668ec 7,16-17,65-70,103
+Dosai/Assemblies/AssemblyMemberReader.cs
+  s_34b6354e32c842::t_75ab6749b6ea26 24-25,28,226-228,230,263-264,268,272-273,277,279-281,283,286-287,289,291-292,294-302
+Dosai/Crypto/CryptoAnalysis.cs
+  s_34b6354e32c842::t_aaa51e81012717 866,868,880-881,888,891,898,961,1032,1998
+Dosai/Crypto/CryptoCipherList.cs
+  s_34b6354e32c842::t_f55189117fdc08 1-142
+Dosai/Crypto/CryptoFrameworkNames.cs
+  s_34b6354e32c842::t_cf2da366b900a3 1-111
+Dosai/Crypto/CryptoLiteralNames.cs
+  s_34b6354e32c842::t_3a845e60537dc7 1-143
+Dosai/Crypto/CryptoTransformationName.cs
+  s_34b6354e32c842::t_50b7736dcc9fcb 4-5,7,15-17,21-25,45,92,96-104,107,119-135,142,144-146,150,154-156,222-224,305-308,314-319,328,334,343-345
+Dosai/Infrastructure/SourceDocumentPaths.cs
+  s_34b6354e32c842::t_6dcb4b44f4268e 103-124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d79ffe6666d15068524feee95928157521ef4821",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}

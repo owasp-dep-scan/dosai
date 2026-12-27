@@ -1,0 +1,25 @@
+Dosai.Tests/AssemblyInventoryLossTests.cs
+  s_34b6354e32c842::t_0aa27ff702ac96 315,328-329
+Dosai.Tests/CryptoAlgorithmNameTests.cs
+  s_34b6354e32c842::t_a44cb7de3313c1 357,362-365,383-393
+Dosai/Assemblies/AssemblyInventoryLosses.cs
+  s_34b6354e32c842::t_c78e7f7cd020e4 7,63
+Dosai/Crypto/CryptoLiteralNames.cs
+  s_34b6354e32c842::t_9988fefb9fabfd 11-13,18,43-49,54-64,66,69-72,75-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f04af7a2a91d135e76a72874851bdc2983f88f70",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "unknown"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
