@@ -1,0 +1,37 @@
+Dosai.Tests/CryptoAlgorithmNameTests.cs
+  s_6d9b79d23cc192::t_3ba11b70bd65f4 1-439
+Dosai.Tests/CryptoFallbackBindingTests.cs
+  s_6d9b79d23cc192::t_981bd593eb8266 123
+Dosai.Tests/Issue134WeakHashTests.cs
+  s_6d9b79d23cc192::t_ef48d4d729ee7e 301-303
+Dosai/Crypto/CryptoAnalysis.cs
+  s_6d9b79d23cc192::t_a07fab25e0c750 866,868-869,879-882,886-889,892-894,899-906,908-912,932,936-937,962,964,1029-1034,1999-2002,2010
+Dosai/Crypto/CryptoCipherList.cs
+  s_6d9b79d23cc192::t_51a48b3d27d9c2 1-142
+Dosai/Crypto/CryptoFrameworkNames.cs
+  s_6d9b79d23cc192::t_e2bba8ac3a20c8 1-111
+Dosai/Crypto/CryptoLiteralNames.cs
+  s_6d9b79d23cc192::t_cca0226a7be2c3 1-149
+Dosai/Crypto/CryptoTransformationName.cs
+  s_6d9b79d23cc192::t_3e7aa3d1f8af73 4-17,21-55,57-60,63-64,66-75,78-117,119-122,124-152,154-158,160-161,164-174,176-178,180,183-288,293-353,355-373,376-387,390-391,393-395
+docs/crypto-cbom.md
+  s_6d9b79d23cc192::t_ef905b5ba95398 67
+docs/migration-5.2.0.md
+  s_6d9b79d23cc192::t_18ef756e225f60 391-407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "71364137237ccb2e99924d7442a9f5eb97ef83b5",
+  "prompts": {},
+  "sessions": {
+    "s_6d9b79d23cc192": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8d1701a-3470-493a-83d2-bf94a6da4961",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
