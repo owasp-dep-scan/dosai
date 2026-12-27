@@ -1,0 +1,83 @@
+AGENTS.md
+  s_34b6354e32c842::t_ae79fefd5b203b 422-425
+  s_6d9b79d23cc192::t_9c21c880600b3a 19-37,235-238,707
+Dosai.Tests/ByReferenceWriteTests.cs
+  s_34b6354e32c842::t_c3ccb38ec000b2 1-240,241-390
+Dosai.Tests/CompilerAddedCallFlowTests.cs
+  s_34b6354e32c842::t_135ff76e33b402 1-595
+Dosai.Tests/ExtensionMemberFlowTests.cs
+  s_34b6354e32c842::t_02ee5e469d97a6 1-120
+Dosai.Tests/StateBudgetJoinTests.cs
+  s_34b6354e32c842::t_86705e52d91ac7 1-217
+Dosai/DataFlow/DataFlow.cs
+  s_34b6354e32c842::t_ca84bab3a08150 3190-3195,3198-3201,3288-3293,3373,3533
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_34b6354e32c842::t_5546dccea657a0 2115-2118,2120-2121,2124,2126,2133-2135,2137-2140,2142-2143,2146,2148-2153,2200-2202,2234,2253,2352-2353,2356-2360,2365,2435-2436,2548,2551-2552,2558-2561,2614,2694-2696,2698,2709-2723,3179-3182,3186-3187,3189-3192,3195,3197,3199-3202,3204,3207-3210,3213-3217,3282-3283,3285-3290,3292-3295,3300-3307,3351,3364,3406,3456-3458,3472,3476,3482,3485,3496,3577-3582,3583-3584,3586-3596,5939-5954,6293-6302,6364,6592-6594,6695,6719-6721,6794-6798,6849-6870,6873,6891-6906
+Dosai/DataFlow/DataFlowReferenceWrites.cs
+  s_34b6354e32c842::t_e2f08e5b061520 1-106
+Dosai/DataFlow/DataFlowReferences.cs
+  s_34b6354e32c842::t_10b87ecd219e20 1-152,180-264
+Dosai/DataFlow/IlControlFlow.cs
+  s_34b6354e32c842::t_6b600b940f4c39 13,23-31,77-99,235-236,249,352-353
+Dosai/DataFlow/IlStateJoin.cs
+  s_34b6354e32c842::t_879623c154fc44 1-463
+Dosai/DataFlow/ParameterOverwrites.cs
+  s_34b6354e32c842::t_2cb66db1423f89 1-252
+docs/compiler-engineering.md
+  s_34b6354e32c842::t_d3c8ae4f2d3075 564,604
+  s_6d9b79d23cc192::t_c26dbada8396b3 614
+docs/migration-5.2.0.md
+  s_34b6354e32c842::t_59304a4c78b571 248-265
+Dosai.Tests/AssemblyInventoryLossTests.cs
+  s_6d9b79d23cc192::t_66c08a07ef73af 1-412
+Dosai.Tests/Issue166CliEntryPointTests.cs
+  s_6d9b79d23cc192::t_5c5cbfe14a8e0f 10
+Dosai.Tests/Issue76AssemblyLoadingTests.cs
+  s_6d9b79d23cc192::t_0514415411ccd6 456-457,501-504,506-522,542-592
+Dosai/Assemblies/AssemblyAttributeReader.cs
+  s_6d9b79d23cc192::t_2f7f2cc2e0cc11 1-225
+Dosai/Assemblies/AssemblyImage.cs
+  s_6d9b79d23cc192::t_6da0bcaa77190e 1-185
+Dosai/Assemblies/AssemblyInventory.cs
+  s_6d9b79d23cc192::t_9251c2bee39078 1-415
+Dosai/Assemblies/AssemblyInventoryLosses.cs
+  s_6d9b79d23cc192::t_5cc3b474799a7f 1-130
+Dosai/Assemblies/AssemblyMemberReader.cs
+  s_6d9b79d23cc192::t_2edca1b82e8187 1-303
+Dosai/Assemblies/AssemblyRead.cs
+  s_6d9b79d23cc192::t_f85315733db1c0 1-178
+Dosai/Dosai.cs
+  s_6d9b79d23cc192::t_4f4cba517e7688 551-552,570,2063,2414,6535
+Dosai/Infrastructure/SourceDocumentPaths.cs
+  s_6d9b79d23cc192::t_3f3c876b939e7f 103-124
+Dosai/McpServer.cs
+  s_6d9b79d23cc192::t_434695c6dd9827 239-240,248,261
+docs/agent-workflows.md
+  s_6d9b79d23cc192::t_cfc1a78231781b 110-121,214-220
+docs/commands.md
+  s_6d9b79d23cc192::t_dd098f22bbaf8b 164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0ec5ead0db444d25461fc7af2838e3561c140082",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_6d9b79d23cc192": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8d1701a-3470-493a-83d2-bf94a6da4961",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
