@@ -1,0 +1,21 @@
+AGENTS.md
+  s_34b6354e32c842::t_2b99e2ff1c06b3 423-425
+docs/migration-5.2.0.md
+  s_34b6354e32c842::t_177be16a5fe592 229-234,296-298,300-302,391-406
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "85a04b346988e9e015210b8efc92a9e16ef94f4b",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
