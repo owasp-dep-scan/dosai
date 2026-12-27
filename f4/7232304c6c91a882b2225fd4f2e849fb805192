@@ -1,0 +1,47 @@
+Dosai.Tests/AssemblyInventoryLossTests.cs
+  s_7bc4d839f93d80::t_a466ee9ceb527e 1-343
+Dosai.Tests/Issue166CliEntryPointTests.cs
+  s_34b6354e32c842::t_89de8dac4d89b1 10
+Dosai.Tests/Issue76AssemblyLoadingTests.cs
+  s_34b6354e32c842::t_703336f3d11352 452-453,497-499,501-516,536-585
+Dosai/AssemblyImage.cs
+  s_34b6354e32c842::t_eaa1cc2fe2b0bf 1-183
+Dosai/AssemblyInventory.cs
+  s_34b6354e32c842::t_56802b68337a09 1-431
+Dosai/AssemblyInventoryLosses.cs
+  s_34b6354e32c842::t_b40b1c553d3dc7 1-130
+Dosai/AssemblyMemberReader.cs
+  s_34b6354e32c842::t_9305939ebb45a9 1-293
+Dosai/AssemblyRead.cs
+  s_34b6354e32c842::t_cbfe69db002e3d 1-176
+Dosai/CryptoAnalysis.cs
+  s_34b6354e32c842::t_cdb31ce312714e 3182-3186
+Dosai/Dosai.cs
+  s_34b6354e32c842::t_928144a71e63de 537-538,556,2049,2400,6521
+Dosai/McpServer.cs
+  s_34b6354e32c842::t_9a7ae93105b12a 233-234,242,255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f47232304c6c91a882b2225fd4f2e849fb805192",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    },
+    "s_7bc4d839f93d80": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3951d8ee-38cf-44ac-b0ac-4df10bd2ff0a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
