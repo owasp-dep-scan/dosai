@@ -1,0 +1,21 @@
+Dosai/DataFlow/DataFlow.cs
+  s_34b6354e32c842::t_3e2ee41fa09a10 4462
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_34b6354e32c842::t_014b48ec813044 2432-2433,2443,2714-2715,3457-3458,5641,5668
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "98d8bf41827327d4331cef9653d7124c36498de4",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
