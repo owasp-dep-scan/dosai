@@ -1,0 +1,21 @@
+Dosai.Tests/CompilerAddedCallFlowTests.cs
+  s_34b6354e32c842::t_26b70a6246df7d 435
+Dosai.Tests/ExtensionMemberFlowTests.cs
+  s_34b6354e32c842::t_5d1cb7996903dc 95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be4bb641e3cc1b11a039b19a5ea6ec9056f598a5",
+  "prompts": {},
+  "sessions": {
+    "s_34b6354e32c842": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "80d61050-a316-4f5b-9b1a-2a088d3f2583",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
