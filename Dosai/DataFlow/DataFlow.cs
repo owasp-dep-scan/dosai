@@ -1284,12 +1284,13 @@ public static partial class DataFlowAnalyzer
     {
         var arguments = new List<CallArgument>();
         var offset = 0;
-        if (candidate.ReducedFrom is not null)
+        if (candidate.ReducedFrom is not null || TakesExtensionReceiver(candidate))
         {
             offset = 1;
             if (CandidateReceiver(operation) is { } receiver)
             {
-                arguments.Add(new CallArgument(0, receiver, receiver.Syntax, StaticForm(candidate).Parameters.FirstOrDefault()));
+                var first = DeclaredParameters(StaticForm(candidate)).FirstOrDefault();
+                arguments.Add(new CallArgument(0, receiver, receiver.Syntax, first));
             }
         }
 
@@ -1307,28 +1308,91 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     The method a call runs with the arguments it takes. Roslyn gives a Visual Basic extension
-    ///     method called on its receiver in the reduced form, without the first parameter; this
-    ///     gives the declared method with the receiver as its first argument, as for C#.
+    ///     The method a call runs with the arguments it takes. Roslyn gives an extension method
+    ///     called on its receiver in the reduced form, or as a member of an extension block,
+    ///     without the receiver parameter; this gives the method the source declares with the
+    ///     receiver as its first argument. A call of the static method that stands for an
+    ///     extension block member gives that member, whose body is what the source has.
     /// </summary>
     private static (IMethodSymbol Target, List<CallArgument> Arguments) DeclaredCall(IInvocationOperation call)
     {
         var arguments = BoundArguments(call.Arguments);
-        if (call.TargetMethod.ReducedFrom is null || call.Instance is not { } receiver)
+        if (ExtensionMemberImplementedBy(call.TargetMethod) is { } member)
+        {
+            var parameters = DeclaredParameters(member);
+            var mapped = arguments.Select(argument =>
+                argument with { Parameter = parameters.ElementAtOrDefault(argument.Index) });
+            return (member, mapped.ToList());
+        }
+
+        var reduced = call.TargetMethod.ReducedFrom is not null || TakesExtensionReceiver(call.TargetMethod);
+        if (!reduced || call.Instance is not { } receiver)
         {
             return (call.TargetMethod, arguments);
         }
 
         var target = StaticForm(call.TargetMethod);
+        var declared = DeclaredParameters(target);
         var shifted = arguments.Select(argument => argument with
         {
             Index = argument.Index + 1,
-            Parameter = target.Parameters.ElementAtOrDefault(argument.Index + 1)
+            Parameter = declared.ElementAtOrDefault(argument.Index + 1)
         });
-        return (target, [new CallArgument(0, receiver, receiver.Syntax, target.Parameters[0]), .. shifted]);
+        return (target, [new CallArgument(0, receiver, receiver.Syntax, declared[0]), .. shifted]);
+    }
+
+    /// <summary>
+    ///     The value a <c>?.</c> reads, where an operation is the placeholder that stands for it
+    ///     after the question mark; any other operation is itself.
+    /// </summary>
+    private static IOperation Accessed(IOperation operation)
+    {
+        while (operation is IConditionalAccessInstanceOperation)
+        {
+            var child = operation;
+            var parent = child.Parent;
+            while (parent is not null &&
+                   !(parent is IConditionalAccessOperation access && access.WhenNotNull == child))
+            {
+                child = parent;
+                parent = child.Parent;
+            }
+
+            if (parent is not IConditionalAccessOperation found) break;
+
+            operation = found.Operation;
+        }
+
+        return operation;
     }
 
     private static IMethodSymbol StaticForm(IMethodSymbol method) => method.GetConstructedReducedFrom() ?? method;
+
+    /// <summary>Whether a method is an instance member of an extension block, which takes a receiver.</summary>
+    private static bool TakesExtensionReceiver(IMethodSymbol method) =>
+        !method.IsStatic && method.ContainingType is { TypeKind: TypeKind.Extension, ExtensionParameter: not null };
+
+    /// <summary>
+    ///     The parameters a method's summary counts: those it declares, after the receiver for an
+    ///     instance member of an extension block, so that they are numbered as in the built method.
+    /// </summary>
+    private static ImmutableArray<IParameterSymbol> DeclaredParameters(IMethodSymbol method) =>
+        TakesExtensionReceiver(method)
+            ? method.Parameters.Insert(0, method.ContainingType.ExtensionParameter!)
+            : method.Parameters;
+
+    private static int ParameterIndex(IMethodSymbol method, IParameterSymbol parameter) =>
+        DeclaredParameters(method).IndexOf(parameter, 0, SymbolEqualityComparer.Default);
+
+    /// <summary>The extension block member that the static method <paramref name="method" /> stands for.</summary>
+    private static IMethodSymbol? ExtensionMemberImplementedBy(IMethodSymbol method) =>
+        method is { IsStatic: true, ContainingType: { MightContainExtensionMethods: true } container }
+            ? container.GetTypeMembers()
+                .Where(block => block.TypeKind == TypeKind.Extension)
+                .SelectMany(block => block.GetMembers().OfType<IMethodSymbol>())
+                .FirstOrDefault(member => SymbolEqualityComparer.Default.Equals(
+                    member.AssociatedExtensionImplementation, method.OriginalDefinition))
+            : null;
 
     /// <summary>The expression the call is made on, when it is a member or element access on a receiver.</summary>
     private static SyntaxNode? ReceiverSyntax(SyntaxNode syntax) => syntax switch
@@ -3122,7 +3186,7 @@ public static partial class DataFlowAnalyzer
                 switch (current)
                 {
                     case IParameterReferenceOperation parameterReference:
-                        var index = _currentMethod.Parameters.IndexOf(parameterReference.Parameter);
+                        var index = ParameterIndex(_currentMethod, parameterReference.Parameter);
                         if (index >= 0)
                         {
                             derivation.Parameters.Add(index);
@@ -3286,8 +3350,9 @@ public static partial class DataFlowAnalyzer
         public override void VisitInvocation(IInvocationOperation operation)
         {
             var (target, arguments) = DeclaredCall(operation);
-            var receiver = target.IsStatic ? null : operation.Instance;
-            RecordSinkSummary(operation, target, arguments.Select(argument => (argument.Value, argument.Parameter)), receiver);
+            var receiver = target.IsStatic || TakesExtensionReceiver(target) ? null : operation.Instance;
+            RecordSinkSummary(operation, target, arguments.Select(argument => (argument.Value, argument.Parameter)),
+                receiver);
             HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
             PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
             IndexCaller(target);
@@ -3351,7 +3416,9 @@ public static partial class DataFlowAnalyzer
             {
                 var target = StaticForm(candidate);
                 var arguments = CandidateArguments(operation, call, candidate);
-                var receiver = candidate.ReducedFrom is null ? CandidateReceiver(operation) : null;
+                var receiver = candidate.ReducedFrom is null && !TakesExtensionReceiver(candidate)
+                    ? CandidateReceiver(operation)
+                    : null;
                 RecordSinkSummary(MatchSymbol(target, operation.Syntax, patterns.Sinks).ToList(), arguments.Select(argument => (argument.Value, argument.Parameter)).ToList(), receiver);
                 PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
                 IndexCaller(target);
@@ -3442,7 +3509,7 @@ public static partial class DataFlowAnalyzer
             if (_currentMethod is not null &&
                 Strip(operation.Target) is IParameterReferenceOperation { Parameter.RefKind: RefKind.Out or RefKind.Ref } parameterReference)
             {
-                var parameterIndex = _currentMethod.Parameters.IndexOf(parameterReference.Parameter);
+                var parameterIndex = ParameterIndex(_currentMethod, parameterReference.Parameter);
                 if (parameterIndex >= 0)
                 {
                     var summary = GetSummary(_currentMethod);
@@ -3821,9 +3888,10 @@ public static partial class DataFlowAnalyzer
 
         private static IOperation Strip(IOperation operation)
         {
+            operation = Accessed(operation);
             while (operation is IConversionOperation conversion)
             {
-                operation = conversion.Operand;
+                operation = Accessed(conversion.Operand);
             }
             return operation;
         }
@@ -4372,12 +4440,12 @@ public static partial class DataFlowAnalyzer
         public override void VisitInvocation(IInvocationOperation operation)
         {
             var (target, arguments) = DeclaredCall(operation);
-            var receiver = target.IsStatic ? null : operation.Instance;
+            var receiver = target.IsStatic || TakesExtensionReceiver(target) ? null : operation.Instance;
             RecordMethodEdge(target);
             SeedLambdaArguments(operation);
             PropagateCollectionMutation(operation);
             PropagateCopyIntoMemory(operation);
-            PropagateOutArgumentTaint(operation);
+            PropagateOutArgumentTaint(operation, target, arguments, receiver);
             var argumentTaints = ProcessSink(operation, target, arguments, receiver);
             HandOverCallTaint(target, arguments, argumentTaints, receiver);
             ProcessReceiverMemberSink(operation);
@@ -4400,9 +4468,10 @@ public static partial class DataFlowAnalyzer
         ///     pattern-matched source mints that source at the call site. Neither rule fires for a
         ///     call with clean arguments and no source-writing summary, no phantom taint.
         /// </summary>
-        private void PropagateOutArgumentTaint(IInvocationOperation operation)
+        private void PropagateOutArgumentTaint(IInvocationOperation operation, IMethodSymbol target,
+            IReadOnlyList<CallArgument> arguments, IOperation? receiver)
         {
-            var writeBacks = operation.Arguments
+            var writeBacks = arguments
                 .Where(argument => argument.Parameter is { RefKind: RefKind.Out or RefKind.Ref })
                 .Select(argument => (Argument: argument, Symbol: ResolveWrittenSymbol(argument.Value)))
                 .Where(writeBack => writeBack.Symbol is not null)
@@ -4412,11 +4481,11 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var inTaint = Combine(operation.Arguments
+            var inTaint = Combine(arguments
                 .Where(argument => argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref })
                 .Select(argument => GetTaint(argument.Value))
-                .Append(GetTaint(operation.Instance)));
-            TryGetSummary(StaticForm(operation.TargetMethod), out var summary);
+                .Append(GetTaint(receiver)));
+            TryGetSummary(StaticForm(target), out var summary);
 
             // A forwarded-header TryGetValue fills its out local with the header value: the
             // forwarded source is minted on the written symbol, ahead of the receiver's generic
@@ -4425,7 +4494,9 @@ public static partial class DataFlowAnalyzer
             {
                 foreach (var (argument, symbol) in writeBacks)
                 {
-                    var forwardedNode = graph.AddNode("Source", symbol!.Name, argument, model, basePath, sourceFilePath, _currentMethod,
+                    var forwardedNode = graph.AddNode("Source", symbol!.Name, argument.Syntax, model,
+                        basePath, sourceFilePath,
+                        _currentMethod,
                         isSource: true,
                         isSink: false,
                         matchedPatterns: [forwardedTryGetValue],
@@ -4464,14 +4535,16 @@ public static partial class DataFlowAnalyzer
             {
                 if (inTaint is not null)
                 {
-                    var node = graph.AddNode("OutArgument", argument.Parameter?.Name ?? "out", argument, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol!.ToDisplayString(), typeName: GetSymbolType(symbol), code: SafeSyntaxText.Text(argument.Syntax));
+                    var node = graph.AddNode("OutArgument", argument.Parameter?.Name ?? "out", argument.Syntax, model,
+                        basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [],
+                        category: null, symbol: symbol!.ToDisplayString(), typeName: GetSymbolType(symbol),
+                        code: SafeSyntaxText.Text(argument.Syntax));
                     graph.AddEdges(inTaint.NodeIds, node.Id, "OutArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? "out");
                     _taintedSymbols[SymbolKey(symbol)] = inTaint.Append(node.Id);
                     continue;
                 }
 
-                // The reduced form of an extension method lacks the first parameter of the summarized one.
-                var parameterIndex = argument.Parameter is null ? -1 : operation.TargetMethod.Parameters.IndexOf(argument.Parameter) + (operation.TargetMethod.ReducedFrom is null ? 0 : 1);
+                var parameterIndex = argument.Index;
                 // Only the categories recorded for *this* parameter index seed it, a sibling out
                 // parameter fed from a source must not taint one that only receives a literal.
                 if (summary is null ||
@@ -4495,7 +4568,8 @@ public static partial class DataFlowAnalyzer
                     Confidence = summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"),
                     Description = "Out parameter seeded from a source-matched write in the callee summary"
                 };
-                var sourceNode = graph.AddNode("Source", symbol!.Name, argument, model, basePath, sourceFilePath, _currentMethod,
+                var sourceNode = graph.AddNode("Source", symbol!.Name, argument.Syntax, model, basePath, sourceFilePath,
+                    _currentMethod,
                     isSource: true,
                     isSink: false,
                     matchedPatterns: [sourcePattern],
@@ -6652,9 +6726,10 @@ public static partial class DataFlowAnalyzer
 
         private static IOperation Strip(IOperation operation)
         {
+            operation = Accessed(operation);
             while (operation is IConversionOperation conversion)
             {
-                operation = conversion.Operand;
+                operation = Accessed(conversion.Operand);
             }
             return operation;
         }

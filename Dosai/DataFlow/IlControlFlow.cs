@@ -395,22 +395,48 @@ public static partial class DataFlowAnalyzer
     ///     receiver, except the old value of an <c>out</c> argument, which the callee does not read.
     /// </summary>
     private static IEnumerable<TTaint> HandedOperands<TTaint>(MetadataReader reader, AssemblyInstruction instruction,
-        List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context) where TTaint : class
+        List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context, OperandOrigins origins,
+        int instructionIndex) where TTaint : class
     {
-        var count = Math.Min(OperandsHandedToHandlers(reader, instruction), stack.Count);
+        var count = Math.Min(OperandsHandedToHandlers(reader, instruction, context), stack.Count);
         for (var depth = count; depth > 0; depth--)
         {
-            if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context))
+            if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context)
+                && !IsOnlyWrittenOut(reader, instruction, depth, context, origins, instructionIndex))
             {
                 yield return taint;
             }
         }
     }
 
-    /// <summary>Whether the operand <paramref name="depth" /> places below the top of the stack is passed to an <c>out</c> parameter.</summary>
-    private static bool IsOutArgument(MetadataReader reader, AssemblyInstruction instruction, int depth, AssemblyDataFlowContext context) =>
-        instruction.OpCode != OpCodes.Calli && instruction.Operand is int token && ResolveMember(reader, token) is { } member &&
+    /// <summary>
+    ///     Whether the operand <paramref name="depth" /> places below the top of the stack is passed to an
+    ///     <c>out</c> parameter.
+    /// </summary>
+    private static bool IsOutArgument(MetadataReader reader, AssemblyInstruction instruction, int depth,
+        AssemblyDataFlowContext context) =>
+        instruction.OpCode != OpCodes.Calli && instruction.Operand is int token &&
+        ResolveMember(reader, token) is { } member &&
         depth <= member.ParameterCount && context.IsOutParameter(reader, token, member, member.ParameterCount - depth);
+
+    /// <summary>
+    ///     Whether <see cref="OnlyWritesOut" /> holds for the operand <paramref name="depth" /> places
+    ///     below the top of the stack, judged by every instruction that may have pushed it.
+    /// </summary>
+    private static bool IsOnlyWrittenOut(MetadataReader reader, AssemblyInstruction instruction, int depth,
+        AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex)
+    {
+        if (instruction.Operand is not int token ||
+            context.CalledMemberOf(reader, token, instruction.Constrained) is not { } called)
+        {
+            return false;
+        }
+
+        var parameter = called.Parameters.Count - depth;
+        return WritesObjectsOut(called, parameter) &&
+            origins.PushesPlainValue(instructionIndex, depth - 1,
+                box => OnlyWritesOut(called, parameter, context.BoxedTypeOf(reader, box)));
+    }
 
     /// <summary>
     ///     How many values on top of the stack the instruction may put into an exception it raises:
@@ -418,7 +444,8 @@ public static partial class DataFlowAnalyzer
     ///     without parameters that throws nothing stored, for an implicit conversion, or for a
     ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />).
     /// </summary>
-    private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction)
+    private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblyDataFlowContext context)
     {
         if (instruction.OpCode == OpCodes.Calli)
         {
@@ -427,36 +454,20 @@ public static partial class DataFlowAnalyzer
 
         if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt && instruction.OpCode != OpCodes.Newobj ||
             instruction.Operand is not int token || ResolveMember(reader, token) is not { } member ||
-            NeverRaisesItsOperands(member.ContainingType, member.Name, member.ParameterCount) || FormatsPlainValue(member) ||
             member.Name == "op_Implicit" || member.ParameterCount == 0 && member.Name.StartsWith("get_", StringComparison.Ordinal) && !RethrowsStoredException(member.ContainingType, member.Name))
         {
             return 0;
         }
 
-        // The handler of an interpolated string holds the text of the parts before this one.
-        var handsReceiver = member.HasThis && instruction.OpCode != OpCodes.Newobj && member.ContainingType != InterpolationHandler;
-        return member.ParameterCount + (handsReceiver ? 1 : 0);
-    }
-
-    private const string InterpolationHandler = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
-
-    /// <summary>
-    ///     The calls the compiler makes to turn a string, a number, a <c>char</c> or a <c>bool</c>
-    ///     into text: for a part of an interpolated string, and for an operand of <c>&amp;</c> in
-    ///     Visual Basic. The source pass asks <see cref="MayRaiseWhenFormatted" /> instead.
-    /// </summary>
-    private static bool FormatsPlainValue(AssemblyMemberInfo member)
-    {
-        var argument = member.ParameterTypes is { Count: > 0 } types ? types[0] : null;
-        if (member.ContainingType == "Microsoft.VisualBasic.CompilerServices.Conversions")
+        var called = context.CalledMemberOf(reader, token, instruction.Constrained);
+        if (called is not null && NeverRaisesItsOperands(called))
         {
-            return member.Name == "ToString" && argument is not null && PlainValueKeywords.Contains(argument);
+            return 0;
         }
 
-        const string append = "AppendFormatted";
-        return member.ContainingType == InterpolationHandler &&
-            (member.Name == append
-                ? argument is not null && PlainValueKeywords.Contains(argument)
-                : !member.Name.StartsWith(append, StringComparison.Ordinal) || PlainValueKeywords.Contains(member.Name[append.Length..].Trim('<', '>')));
+        // The handler of an interpolated string holds the text of the parts before this one.
+        var handsReceiver = member.HasThis && instruction.OpCode != OpCodes.Newobj &&
+            !(called is not null && FrameworkInterpolationHandlers.Contains(called.Type.Name));
+        return member.ParameterCount + (handsReceiver ? 1 : 0);
     }
 }

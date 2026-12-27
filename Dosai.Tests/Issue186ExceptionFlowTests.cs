@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using Depscan;
 using Depscan.DataFlow;
@@ -138,6 +139,30 @@ public sealed class Issue186ExceptionFlowTests
                 try { Refill(out s); } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryOut_NO() { var t = Console.ReadLine()!; WrapOut(ref t); }
 
+            // [Out] on a parameter passed by value does not keep the callee from reading it.
+            static void Inspect([System.Runtime.InteropServices.Out] string[] names) {
+                throw new ArgumentException(names[0]); }
+            static void OutAttributeByValue_YES() { var names = Console.ReadLine()!.Split(','); try { Inspect(names);
+                } catch (Exception e) { Process.Start(e.Message); } }
+
+            // `out` is read from the definition, also of a method on a generic type of this assembly.
+            static void OutOfGenericType_NO() { var t = Console.ReadLine()!; try { new Box<string>().Fill(out t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void RefOfGenericType_YES() { var t = Console.ReadLine()!; try { new Box<string>().Read(ref t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void GenericMethodOfGenericType_NO() { var t = Console.ReadLine()!;
+                try { new Box<string>().Both(1, out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void GenericMethodRefOfGenericType_YES() { var t = Console.ReadLine()!;
+                try { new Box<string>().Peek(1, ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OutOfNestedGenericType_NO() { var t = Console.ReadLine()!;
+                try { Box<string>.Inner<long>.Clear(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void ArrayOutOfGenericType_NO() { var t = Console.ReadLine()!.Split(',');
+                try { new Box<string[]>().Fill(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void SameNameElsewhere_YES() { var t = Console.ReadLine()!;
+                try { new Elsewhere.Box<string>().Fill(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void SameNameNested_YES() { var t = Console.ReadLine()!;
+                try { new Holder.Box<string>().Fill(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+
             // A summary reads a parameter through its reference.
             static void WrapRef(ref string s) { try { Lookup(s); } catch (Exception e) { Process.Start(e.Message); } }
             static void SummaryRef_YES() { var t = Console.ReadLine()!; WrapRef(ref t); }
@@ -148,9 +173,30 @@ public sealed class Issue186ExceptionFlowTests
             static void SummaryRefBranch_NO() { var t = Console.ReadLine() == "on"; WrapRefBranch(ref t); }
         }
 
+        public class Box<T>
+        {
+            public void Fill(out T value) { value = default!; }
+            public void Read(ref T value) { throw new InvalidOperationException(value!.ToString()); }
+            public void Both<U>(U other, out T value) { value = default!; }
+            public void Peek<U>(U other, ref T value) { throw new InvalidOperationException(value!.ToString()); }
+            public class Inner<U> { public static void Clear(out T value) { value = default!; } }
+        }
+
+        public static class Holder
+        {
+            public class Box<T> { public void Fill(ref T value) {
+                throw new InvalidOperationException(value!.ToString()); } }
+        }
+
         public static class Guard
         {
             public static void Equals(string s) { throw new InvalidOperationException(s); }
+        }
+
+        namespace Elsewhere
+        {
+            public class Box<T> { public void Fill(ref T value) {
+                throw new InvalidOperationException(value!.ToString()); } }
         }
         """;
 
@@ -215,6 +261,42 @@ public sealed class Issue186ExceptionFlowTests
         }
         """;
 
+    private const string ControllerSource = """
+        using System;
+        using Microsoft.AspNetCore.Mvc;
+
+        public static class Program { public static void Main() { } }
+        public enum Color { Red }
+        public struct Money { public override string ToString() => throw new Exception("money"); }
+
+        [ApiController, Route("orders")]
+        public class OrdersController : ControllerBase
+        {
+            [HttpGet("a")] public void GuidText_NO(Guid id) { try { var a = $"order {id}"; var b = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("b")] public void DateText_NO(DateTime id) { try { var a = $"order {id}"; var b = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("c")] public void EnumText_NO(Color id) { try { var a = $"order {id}"; var b = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("d")] public void DayText_NO(DayOfWeek id) { try { var a = $"order {id}"; var b = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("e")] public void NullableText_NO(int? id) { try { var a = $"order {id}"; var b = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("f")] public void StructText_YES(Money id) { try { var a = "order " + id;
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+            [HttpGet("g")] public void ObjectText_YES(object id) { try { var a = $"order {id}";
+                } catch (Exception e) { System.Diagnostics.Process.Start(e.Message); } }
+        }
+
+        namespace Microsoft.AspNetCore.Mvc
+        {
+            public abstract class ControllerBase { }
+            public sealed class ApiControllerAttribute : Attribute { }
+            public sealed class RouteAttribute : Attribute { public RouteAttribute(string template) { } }
+            public sealed class HttpGetAttribute : Attribute { public HttpGetAttribute(string template) { } }
+        }
+        """;
+
     private static readonly ConcurrentDictionary<(OptimizationLevel, string), Lazy<DataFlowResult>> Results = new();
 
     private static DataFlowResult Analyze(OptimizationLevel optimization, string source, bool unsafeCode = false) =>
@@ -254,7 +336,8 @@ public sealed class Issue186ExceptionFlowTests
     public static TheoryData<OptimizationLevel, string> Cases(string source)
     {
         var data = new TheoryData<OptimizationLevel, string>();
-        var names = System.Text.RegularExpressions.Regex.Matches(source, @"\b(\w+_(YES|NO))\(\)").Select(match => match.Groups[1].Value).Distinct().ToList();
+        var names = System.Text.RegularExpressions.Regex.Matches(source, @"\b(\w+_(YES|NO))\(")
+            .Select(match => match.Groups[1].Value).Distinct().ToList();
         foreach (var optimization in new[] { OptimizationLevel.Debug, OptimizationLevel.Release })
         {
             foreach (var name in names)
@@ -325,6 +408,115 @@ public sealed class Issue186ExceptionFlowTests
         var dll = EmitFixture.Emit(tree.Root, "App", source, Path.Combine(tree.Root, "Program.cs"), lib);
 
         Assert.Single(DataFlowAnalyzer.Analyze(dll).Slices);
+    }
+
+    public static TheoryData<OptimizationLevel, string> ControllerCases => Cases(ControllerSource);
+
+    [Theory]
+    [MemberData(nameof(ControllerCases))]
+    public void DataFlows_ActionParameter_HandsOverWhatItsTextCanRaise(OptimizationLevel optimization, string method) =>
+        AssertCase(Analyze(optimization, ControllerSource), method);
+
+    // Visual Basic writes [Out] as an attribute on ByRef or ByVal parameters.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DataFlows_VisualBasicOutByValue_IsHandedToTheCatchVariable(bool build)
+    {
+        const string source = """
+            Imports System
+            Imports System.Diagnostics
+            Imports System.Runtime.InteropServices
+
+            Public Module Program
+                Public Sub Main()
+                End Sub
+
+                Sub Inspect(<Out> name As String)
+                    Throw New ArgumentException(name)
+                End Sub
+
+                Sub Caller()
+                    Dim name = Console.ReadLine()
+                    Try
+                        Inspect(name)
+                    Catch e As Exception
+                        Process.Start(e.Message)
+                    End Try
+                End Sub
+            End Module
+            """;
+        using var tree = new TempTree("issue186-vb-out");
+        var dll = Path.Combine(tree.Root, "App.dll");
+        if (build) EmitFixture.EmitApplicationVisualBasic(dll, "App", ("Program.vb", source));
+        else File.WriteAllText(Path.Combine(tree.Root, "Program.vb"), source);
+
+        Assert.Single(DataFlowAnalyzer.Analyze(tree.Root, null).Slices);
+    }
+
+    // A parameter name outside the string heap must cost only itself: the flow through a caller of
+    // the damaged method stays, as does the one through a caller of the method beside it, and the
+    // damaged method's `out` parameter is still known to be one.
+    [Fact]
+    public void DataFlows_UnreadableParameterName_LeavesItsCallersAnalyzed()
+    {
+        const string source = """
+            using System;
+            using System.Diagnostics;
+
+            public static class Program
+            {
+                public static void Main() { }
+                static void Damaged(string damaged) { throw new InvalidOperationException(damaged); }
+                static void Good(string good) { throw new InvalidOperationException(good); }
+                static void Filled(out string filled) { filled = "x"; }
+                static void CallsDamaged_YES() { var t = Console.ReadLine()!; try { Damaged(t);
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void CallsGood_YES() { var t = Console.ReadLine()!; try { Good(t);
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void CallsFilled_NO() { var t = Console.ReadLine()!; try { Filled(out t);
+                    } catch (Exception e) { Process.Start(e.Message); } }
+            }
+            """;
+        using var tree = new TempTree("issue186-name");
+        var dll = EmitFixture.Emit(tree.Root, "App", source, Path.Combine(tree.Root, "Program.cs"));
+        DamageParameterNames(dll, "damaged", "filled");
+
+        var result = DataFlowAnalyzer.Analyze(dll);
+
+        AssertCase(result, "CallsDamaged_YES");
+        AssertCase(result, "CallsGood_YES");
+        AssertCase(result, "CallsFilled_NO");
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Contains("Calls", StringComparison.Ordinal));
+    }
+
+    /// <summary>Points the name of each listed parameter past the end of the string heap.</summary>
+    private static void DamageParameterNames(string dll, params string[] names)
+    {
+        var bytes = File.ReadAllBytes(dll);
+        var offsets = new List<(int Offset, int Size)>();
+        using (var peReader = new PEReader(new MemoryStream(bytes)))
+        {
+            var reader = peReader.GetMetadataReader();
+            var table = peReader.PEHeaders.MetadataStartOffset + reader.GetTableMetadataOffset(TableIndex.Param);
+            var rowSize = reader.GetTableRowSize(TableIndex.Param);
+            var parameters = reader.MethodDefinitions
+                .SelectMany(method => reader.GetMethodDefinition(method).GetParameters());
+            foreach (var handle in parameters)
+            {
+                if (!names.Contains(reader.GetString(reader.GetParameter(handle).Name))) continue;
+                // A row is its flags, its sequence number and the index of its name.
+                offsets.Add((table + (MetadataTokens.GetRowNumber(handle) - 1) * rowSize + 4, rowSize - 4));
+            }
+        }
+
+        Assert.Equal(names.Length, offsets.Count);
+        foreach (var (offset, size) in offsets)
+        {
+            for (var i = 0; i < size; i++) bytes[offset + i] = 0xFF;
+        }
+
+        File.WriteAllBytes(dll, bytes);
     }
 
     // Inspected assemblies are untrusted: exception clauses whose offsets overlap, miss an

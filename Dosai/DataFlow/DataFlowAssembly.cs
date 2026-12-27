@@ -2290,7 +2290,9 @@ public static partial class DataFlowAnalyzer
                 var guardBranch = FindSanitizerGuardBranch(instructions, instructionIndex);
                 var guard = guardBranch is not null ? TryDetectSanitizerGuard(reader, instruction, instructions, instructionIndex, context, state) : null;
                 // Read before the call pops its operands.
-                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+                var raised = flow.Covers(instructionIndex)
+                    ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                    : null;
                 ProcessAssemblyCall(reader, instruction, opCode, methodInfo, origins, assemblyPath, context, state, summaries, instructions, instructionIndex, functionPointerTargets);
 
                 if (guard is not null && guardBranch is var (branchIndex, inverted))
@@ -2421,19 +2423,25 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex)
+                ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                : null;
             ApplyDefaultStackBehaviour(reader, instruction, state);
             flow.Enqueue(instructionIndex, state, worklist, handed);
         }
     }
 
     /// <summary>The taint a call may put into an exception it raises, read before the call pops its operands.</summary>
-    private static AssemblyTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblyMethodState state, AssemblyDataFlowContext context) =>
-        CombineAssemblyTaints(HandedOperands(reader, instruction, state.Stack, taint => ResolveAddressTaint(taint, state), context));
+    private static AssemblyTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblyMethodState state, AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex) =>
+        CombineAssemblyTaints(HandedOperands(reader, instruction, state.Stack,
+            taint => ResolveAddressTaint(taint, state), context, origins, instructionIndex));
 
-    /// <summary>The summary interpreter's <see cref="HandedToHandlers(MetadataReader, AssemblyInstruction, AssemblyMethodState, AssemblyDataFlowContext)" />.</summary>
-    private static AssemblySummaryTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblySummaryState state, AssemblyDataFlowContext context) =>
-        CombineSummaryTaints(HandedOperands(reader, instruction, state.Stack, taint => taint, context));
+    /// <summary>What a call hands to its handlers, for the summary interpreter.</summary>
+    private static AssemblySummaryTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblySummaryState state, AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex) =>
+        CombineSummaryTaints(HandedOperands(reader, instruction, state.Stack, taint => taint, context, origins,
+            instructionIndex));
 
     /// <summary>
     ///     One-to-one opcodes that re-package the same value on the evaluation stack: downcasts
@@ -3330,7 +3338,9 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+                var raised = flow.Covers(instructionIndex)
+                    ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                    : null;
                 ProcessAssemblySummaryCall(reader, instruction, opCode, origins, context, state, summaries, summary, ownDelegate, instructions, instructionIndex);
                 flow.Enqueue(instructionIndex, state, worklist, raised);
                 continue;
@@ -3394,7 +3404,9 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex)
+                ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                : null;
             ApplyDefaultSummaryStackBehaviour(reader, instruction, state);
             flow.Enqueue(instructionIndex, state, worklist, handed);
         }
@@ -3651,6 +3663,26 @@ public static partial class DataFlowAnalyzer
         private List<string>? _localTypes;
         private AssemblySignatureInfo? _signature;
         private ILookup<int, int>? _arrivals;
+
+        /// <summary>
+        ///     Whether every instruction that may have pushed the operand at <paramref name="at" />
+        ///     boxes a type <paramref name="boxesPlainValue" /> accepts or loads a <c>string</c>.
+        /// </summary>
+        public bool PushesPlainValue(int at, int depth, Func<int, bool> boxesPlainValue)
+        {
+            try
+            {
+                return Pushers(at, depth) is { Count: > 0 } loads && loads.All(load =>
+                    load.OpCode == OpCodes.Box
+                        ? load.Operand is int token && boxesPlainValue(token)
+                        : load.OpCode == OpCodes.Ldstr || StaticTypeOf(load) == "string");
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException
+                                           or ArgumentOutOfRangeException or InvalidCastException)
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         ///     The instructions that may have loaded a call's argument when each of them loads what
@@ -4470,6 +4502,7 @@ public static partial class DataFlowAnalyzer
 
     private static IEnumerable<AssemblyInstruction> DecodeInstructions(BlobReader ilReader)
     {
+        int? constrained = null;
         while (ilReader.RemainingBytes > 0)
         {
             var offset = ilReader.Offset;
@@ -4520,7 +4553,8 @@ public static partial class DataFlowAnalyzer
                 yield break;
             }
 
-            yield return new AssemblyInstruction(offset, ilReader.Offset, opCode, operand);
+            yield return new AssemblyInstruction(offset, ilReader.Offset, opCode, operand, constrained);
+            constrained = opCode == OpCodes.Constrained ? operand as int? : null;
         }
     }
 
@@ -5317,6 +5351,77 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        private readonly Dictionary<(MetadataReader, int, int?), CalledMember?> _calledMembers = new();
+        private readonly Dictionary<(MetadataReader, TypeReferenceHandle), bool> _referencedEnums = new();
+
+        /// <summary><see cref="ReadCalledMember" />, read once for each instruction shape.</summary>
+        public CalledMember? CalledMemberOf(MetadataReader reader, int token, int? constrained)
+        {
+            if (!_calledMembers.TryGetValue((reader, token, constrained), out var called))
+            {
+                called = ReadCalledMember(reader, token, constrained, reference => IsReferencedEnum(reader, reference));
+                _calledMembers[(reader, token, constrained)] = called;
+            }
+
+            return called;
+        }
+
+        /// <summary><see cref="ReadBoxedType" /> with this context's enum lookup.</summary>
+        public OperandShape? BoxedTypeOf(MetadataReader reader, int token) =>
+            ReadBoxedType(reader, token, reference => IsReferencedEnum(reader, reference));
+
+        /// <summary>
+        ///     Whether the type a reference names is an enum, asked of its definition along the
+        ///     assembly's forwarders. False when the definition cannot be found.
+        /// </summary>
+        private bool IsReferencedEnum(MetadataReader reader, TypeReferenceHandle handle)
+        {
+            if (_referencedEnums.TryGetValue((reader, handle), out var known))
+            {
+                return known;
+            }
+
+            var found = false;
+            if (DeclaringAssemblyName(reader, handle) is { } assemblyName)
+            {
+                var fullName = QualifiedName(reader, reader.GetTypeReference(handle));
+                var outermost = fullName;
+                for (var type = reader.GetTypeReference(handle); type.ResolutionScope.Kind == HandleKind.TypeReference;)
+                {
+                    type = reader.GetTypeReference((TypeReferenceHandle)type.ResolutionScope);
+                    outermost = QualifiedName(reader, type);
+                }
+
+                TypeForwarding.Walk(assemblyName,
+                    current =>
+                    {
+                        if (ReferenceReader(current, reportMissing: false) is not { } target)
+                        {
+                            return true;
+                        }
+
+                        foreach (var definition in target.TypeDefinitions.Select(target.GetTypeDefinition))
+                        {
+                            if (QualifiedName(target, definition) == fullName)
+                            {
+                                found = DerivesFromEnum(target, definition);
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    },
+                    current => ReferenceReader(current, reportMissing: false) is { } target
+                        ? TypeForwarding.Read(target)
+                            .Where(row => string.Equals(row.FullName, outermost, StringComparison.Ordinal))
+                            .Select(row => row.Target).FirstOrDefault()
+                        : null);
+            }
+
+            _referencedEnums[(reader, handle)] = found;
+            return found;
+        }
+
         private readonly Dictionary<string, CalleeParameter[]?> _calleeParameters = new(StringComparer.Ordinal);
         private readonly Dictionary<string, MetadataReader?> _referenceReaders = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<IDisposable> _openedReferences = [];
@@ -5379,15 +5484,11 @@ public static partial class DataFlowAnalyzer
                 return null;
             }
 
-            if (_calleeParameters.TryGetValue(member.Symbol, out var cached) && (cached is not null || !reportMissing))
-            {
-                return cached;
-            }
-
             CalleeParameter[]? parameters = null;
             try
             {
                 var reference = reader.GetMemberReference((MemberReferenceHandle)handle);
+                var name = reader.GetString(reference.Name);
                 var parent = reference.Parent;
                 if (parent.Kind == HandleKind.TypeSpecification)
                 {
@@ -5399,10 +5500,25 @@ public static partial class DataFlowAnalyzer
                     }
                 }
 
+                // A method of a generic type this assembly declares: the reference names the definition itself.
+                if (parent.Kind == HandleKind.TypeDefinition)
+                {
+                    return ParametersAmong(reader, reader.GetTypeDefinition((TypeDefinitionHandle)parent), name,
+                        member);
+                }
+
+                if (_calleeParameters.TryGetValue(member.Symbol, out var cached) &&
+                    (cached is not null || !reportMissing))
+                {
+                    return cached;
+                }
+
                 if (parent.Kind == HandleKind.TypeReference && DeclaringAssemblyName(reader, parent) is { } assemblyName)
                 {
                     var type = reader.GetTypeReference((TypeReferenceHandle)parent);
-                    parameters = FindCalleeParameters(assemblyName, reader.GetString(type.Namespace), reader.GetString(type.Name), member, reportMissing);
+                    parameters = FindCalleeParameters(assemblyName, reader.GetString(type.Namespace),
+                        reader.GetString(type.Name),
+                        name, member, reportMissing);
                 }
             }
             catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentException)
@@ -5419,7 +5535,8 @@ public static partial class DataFlowAnalyzer
         ///     names or along its forwarders (<see cref="TypeForwarding.Walk" />): a facade forwards
         ///     the type to the assembly that implements it.
         /// </summary>
-        private CalleeParameter[]? FindCalleeParameters(string assemblyName, string typeNamespace, string typeName, AssemblyMemberInfo member, bool reportMissing)
+        private CalleeParameter[]? FindCalleeParameters(string assemblyName, string typeNamespace, string typeName,
+            string name, AssemblyMemberInfo member, bool reportMissing)
         {
             CalleeParameter[]? parameters = null;
             var fullName = TypeForwarding.FullName(typeNamespace, typeName);
@@ -5431,7 +5548,7 @@ public static partial class DataFlowAnalyzer
                         return true;
                     }
 
-                    var (found, foundParameters) = CalleeParametersIn(target, typeNamespace, typeName, member);
+                    var (found, foundParameters) = CalleeParametersIn(target, typeNamespace, typeName, name, member);
                     parameters = foundParameters;
                     return found;
                 },
@@ -5441,46 +5558,83 @@ public static partial class DataFlowAnalyzer
             return parameters;
         }
 
-        /// <summary>Whether <paramref name="target" /> declares the type, and the member's parameters when its candidates agree on them.</summary>
-        private static (bool Found, CalleeParameter[]? Parameters) CalleeParametersIn(MetadataReader target, string typeNamespace, string typeName, AssemblyMemberInfo member)
+        /// <summary>
+        ///     Whether <paramref name="target" /> declares the type, and the member's parameters when its
+        ///     candidates agree on them.
+        /// </summary>
+        private static (bool Found, CalleeParameter[]? Parameters) CalleeParametersIn(MetadataReader target,
+            string typeNamespace, string typeName, string name, AssemblyMemberInfo member)
         {
             foreach (var typeHandle in target.TypeDefinitions)
             {
                 var type = target.GetTypeDefinition(typeHandle);
-                if (!target.StringComparer.Equals(type.Name, typeName) || !target.StringComparer.Equals(type.Namespace, typeNamespace))
+                if (target.StringComparer.Equals(type.Name, typeName) &&
+                    target.StringComparer.Equals(type.Namespace, typeNamespace))
                 {
-                    continue;
+                    return (true, ParametersAmong(target, type, name, member));
                 }
-
-                var candidates = type.GetMethods()
-                    .Where(methodHandle => target.StringComparer.Equals(target.GetMethodDefinition(methodHandle).Name, member.Name))
-                    .Select(methodHandle => (Handle: methodHandle, Signature: ReadSignatureInfo(target, target.GetMethodDefinition(methodHandle).Signature, target.GetMethodDefinition(methodHandle).Attributes)))
-                    .Where(candidate => candidate.Signature.ParameterCount == member.ParameterCount)
-                    .ToList();
-                var exact = candidates.Where(candidate => member.Symbol.Contains($".{member.Name}({string.Join(',', candidate.Signature.ParameterTypes)})", StringComparison.Ordinal)).ToList();
-                var chosen = exact.Count > 0 ? exact : candidates;
-                var parameters = chosen.Select(candidate => ParametersOf(target, candidate.Handle)).ToList();
-                return (true, parameters.Count > 0 && parameters.All(candidate => candidate.SequenceEqual(parameters[0])) ? parameters[0] : null);
             }
 
             return (false, null);
         }
 
+        /// <summary>
+        ///     The parameters of the type's methods of that name and signature, when they agree.
+        ///     The reference's own name is compared, since a generic method's carries its arguments.
+        /// </summary>
+        private static CalleeParameter[]? ParametersAmong(MetadataReader target, TypeDefinition type, string name,
+            AssemblyMemberInfo member)
+        {
+            var candidates = type.GetMethods()
+                .Where(handle => target.StringComparer.Equals(target.GetMethodDefinition(handle).Name, name))
+                .Select(handle => (Handle: handle, Method: target.GetMethodDefinition(handle)))
+                .Select(method => (method.Handle,
+                    Signature: ReadSignatureInfo(target, method.Method.Signature, method.Method.Attributes)))
+                .Where(candidate => candidate.Signature.ParameterCount == member.ParameterCount)
+                .ToList();
+            var exact = candidates.Where(candidate =>
+                candidate.Signature.ParameterTypes.SequenceEqual(member.RenderedParameterTypes,
+                    StringComparer.Ordinal)).ToList();
+            var chosen = exact.Count > 0 ? exact : candidates;
+            var parameters = chosen.Select(candidate => ParametersOf(target, candidate.Handle)).ToList();
+            return parameters.Count > 0 && parameters.All(candidate => candidate.SequenceEqual(parameters[0]))
+                ? parameters[0]
+                : null;
+        }
+
         private static CalleeParameter[] ParametersOf(MetadataReader reader, MethodDefinitionHandle handle)
         {
             var method = reader.GetMethodDefinition(handle);
-            var count = ReadSignatureInfo(reader, method.Signature, method.Attributes).ParameterCount;
-            var parameters = new CalleeParameter[count];
+            var signature = ReadSignatureInfo(reader, method.Signature, method.Attributes);
+            var parameters = new CalleeParameter[signature.ParameterCount];
             foreach (var parameterHandle in method.GetParameters())
             {
                 var parameter = reader.GetParameter(parameterHandle);
-                if (parameter.SequenceNumber > 0 && parameter.SequenceNumber <= count)
+                var index = parameter.SequenceNumber - 1;
+                if (index >= 0 && index < parameters.Length)
                 {
-                    parameters[parameter.SequenceNumber - 1] = new CalleeParameter(reader.GetString(parameter.Name), IsOutOnly(parameter.Attributes));
+                    // [Out] on a parameter passed by value changes nothing about what the callee reads.
+                    var byReference = index < signature.ParameterTypes.Count &&
+                        signature.ParameterTypes[index].EndsWith('&');
+                    parameters[index] = new CalleeParameter(ReadParameterName(reader, parameter),
+                        byReference && IsOutOnly(parameter.Attributes));
                 }
             }
 
             return parameters;
+        }
+
+        /// <summary>A damaged name costs only itself: the parameter still says whether it is <c>out</c>.</summary>
+        private static string? ReadParameterName(MetadataReader reader, System.Reflection.Metadata.Parameter parameter)
+        {
+            try
+            {
+                return reader.GetString(parameter.Name);
+            }
+            catch (BadImageFormatException)
+            {
+                return null;
+            }
         }
 
         /// <summary>A referenced assembly's metadata: an analyzed tree's own copy first (packages in <c>bin/</c>), then the framework reference set.</summary>
@@ -5959,7 +6113,11 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand);
+    /// <summary>
+    ///     One instruction; <c>Constrained</c> is the type token of a <c>constrained.</c> prefix before it.
+    /// </summary>
+    private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand,
+        int? Constrained = null);
     private sealed record AssemblySignatureInfo(int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string> ParameterTypes);
     internal sealed record AssemblyMemberInfo(string Symbol, string Name, string ContainingType, int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string>? ParameterTypes = null, string? ReferencedAssembly = null, string? DeclaringAssembly = null)
     {

@@ -59,6 +59,48 @@ public sealed class SourceExceptionFlowTests
             static void WrapUnboundOut(string s) {
                 try { Missing.Load(out s); } catch (Exception e) { Process.Start(e.Message); } }
             static void F38_SummaryUnboundOut_NO() { WrapUnboundOut(Console.ReadLine()!); }
+            static void F39_UnboundOutSuppressed_NO()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(out t!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F40_UnboundOutParenthesized_NO()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(out (t)); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F41_UnboundOutNested_NO()
+            {
+                var t = Console.ReadLine();
+                try { new Missing(out ((t!))); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F42_UnboundRefSuppressed_YES()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(ref t!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F43_UnboundValueSuppressed_YES()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load((t!)); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void WrapSuppressedOut(string s)
+            {
+                try { Missing.Load(out s!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F44_SummaryOutSuppressed_NO() { WrapSuppressedOut(Console.ReadLine()!); }
+            static void WrapSuppressedRef(string s)
+            {
+                try { Missing.Load(ref s!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F45_SummaryRefSuppressed_YES() { WrapSuppressedRef(Console.ReadLine()!); }
             static void F35_Dynamic_YES() { var t = Console.ReadLine(); try { dynamic d = new object(); d.Load(t); } catch (Exception e) { Process.Start(e.Message); } }
 
             static void Wrap(string s) { try { if (s == "a") Environment.ExitCode = 2; } catch (Exception e) { Process.Start(e.Message); } }

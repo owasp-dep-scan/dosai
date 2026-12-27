@@ -217,12 +217,21 @@ object creations inside its try. An indexer, a property setter, a user-defined o
 `foreach` and an `await` are calls as well: a missing dictionary key is in the message of its
 `KeyNotFoundException`. So are a range, an index from the end of a list, a list, slice or
 positional pattern that reads an element, a deconstruction, and the `ToString()` that an
-interpolated string or a concatenation calls on an object.
+interpolated string or a concatenation calls on an object. An interpolated string is formatted at
+once unless it becomes a `FormattableString` or an `IFormattable`. A `using` hands its resource to
+`Dispose` and a `with` expression the record it copies. A tuple comparison hands over the elements
+that an operator of their own compares, and a collection expression of a type outside `System` its
+elements. Visual Basic hands over what it converts from `String` or `Object`, except to `Char`, and
+the operands of its operators on `Object`. The receiver of a C# 14 extension member is its first
+argument, and the value before `?.` is the receiver of the call after it.
 
-These hand over nothing: a comparison or a concatenation of strings, the text of a number, a
-`char` or a `bool`, a tuple, a conversion to `int?`, a `switch` on text, a `lock`, an implicit
-conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the exception
-among the getters, because they throw what the work behind them threw.
+These hand over nothing, because no exception they raise holds the value: a comparison or a
+concatenation of strings, `String.Format` of numbers and strings, a `Like`, the text of a number, a
+`char`, a `bool`, an enum, a `Guid`, a date or time, or a nullable of one of these, the operators
+of `decimal`, `BigInteger`, `Rune` and the date types, the construction of a tuple, an anonymous
+type or a span, a conversion of a number to `int?`, a `switch` on text, a `lock` or `SyncLock`, an
+implicit conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the
+exception among the getters, because they throw what the work behind them threw.
 
 The old value of an `out` argument is not handed over, since C# does not let the called method
 read it. In an assembly only the definition of that method says that the parameter is `out`, and
@@ -244,9 +253,7 @@ The source pass, which had no rule for exceptions, now follows the same one in C
 Basic, so a tree that is not built reports the flows through a caught exception that its build
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
 One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
-that overwrites a tainted value with a clean one does not end the flow. The two passes also differ
-where the compiler writes an interpolated string as `String.Format`, as Visual Basic does and C#
-does for .NET Framework: the assembly pass then hands over numbers and strings as well.
+that overwrites a tainted value with a clean one does not end the flow.
 
 ## The call graph lists the calls the compiler adds (issue #176, behavioral)
 

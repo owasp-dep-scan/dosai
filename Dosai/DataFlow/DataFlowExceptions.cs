@@ -4,6 +4,7 @@ using System.Reflection.Metadata.Ecma335;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using CSharpSyntax = Microsoft.CodeAnalysis.CSharp.Syntax;
+using CSharpSyntaxKind = Microsoft.CodeAnalysis.CSharp.SyntaxKind;
 using VisualBasicSyntax = Microsoft.CodeAnalysis.VisualBasic.Syntax;
 
 namespace Depscan.DataFlow;
@@ -16,55 +17,76 @@ namespace Depscan.DataFlow;
 // the enclosing tries as well, since exception types are not compared, and that covers `throw;`.
 public static partial class DataFlowAnalyzer
 {
-    /// <summary>Whether a method is one that <see cref="NeverRaisesItsOperands" /> names, for the source pass.</summary>
-    private static bool CannotRaiseItsOperands(ISymbol member) =>
-        member is IMethodSymbol { ContainingType: { ContainingNamespace: { } declaring } type } method &&
-        NeverRaisesItsOperands($"{declaring.ToDisplayString()}.{type.MetadataName}", method.Name, (method.ReducedFrom ?? method).Parameters.Length);
-
     /// <summary>
-    ///     The framework members, and the hash the compiler generates for a <c>switch</c> on text,
-    ///     that cannot raise an exception carrying their operands. Both passes ask, the IL pass
-    ///     with a type name that may have type arguments.
+    ///     Whether a method is one that <see cref="NeverRaisesItsOperands" /> names, for the source pass.
     /// </summary>
-    private static bool NeverRaisesItsOperands(string containingType, string member, int parameterCount) =>
-        containingType.Split('`', '<')[0] switch
+    private static bool CannotRaiseItsOperands(ISymbol member) =>
+        member is IMethodSymbol { ContainingType: { } type } method &&
+        NeverRaisesItsOperands(new CalledMember(Describe(type), method.Name,
+            (method.ReducedFrom ?? method).Parameters.Select(parameter => Describe(parameter.Type)).ToList()));
+
+    /// <summary>Whether <see cref="OnlyWritesOut" /> holds for an argument of a call, for the source pass.</summary>
+    private static bool IsOnlyWrittenOut(IMethodSymbol target, IParameterSymbol? parameter, IOperation value)
+    {
+        if (parameter is null || target.ContainingType?.SpecialType != SpecialType.System_String) return false;
+
+        while (value is IConversionOperation
+               {
+                   OperatorMethod: null, Type.SpecialType: SpecialType.System_Object
+               } boxed)
         {
-            "System.String" => member is "op_Equality" or "op_Inequality" or "Equals" or "IsNullOrEmpty"
-                    or "IsNullOrWhiteSpace" or "get_Chars" or "get_Length" or "Concat"
-                || member == "ToString" && parameterCount == 0,
-            // The conversion of a string or an array to a span.
-            "System.MemoryExtensions" => member == "AsSpan" && parameterCount == 1,
-            "System.ValueTuple" => member == ".ctor",
-            "System.Nullable" => member is ".ctor" or "GetValueOrDefault",
-            "System.Threading.Monitor" => member is "Enter" or "TryEnter" or "Exit",
-            // Only formatting the string later calls the arguments.
-            "System.Runtime.CompilerServices.FormattableStringFactory" => member == "Create",
-            // The name itself starts with '<'.
-            "" => containingType.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal)
-                && member.StartsWith("Compute", StringComparison.Ordinal) && member.EndsWith("Hash", StringComparison.Ordinal),
-            var type => member == "ToString" && parameterCount == 0 && PlainValueTypes.Contains(type)
-        };
+            value = boxed.Operand;
+        }
 
-    /// <summary>The types beside <see cref="string" /> whose text the framework writes without an exception that holds the value.</summary>
-    private static readonly HashSet<string> PlainValueTypes = new(StringComparer.Ordinal)
-    {
-        "System.Boolean", "System.Char", "System.SByte", "System.Byte", "System.Int16", "System.UInt16", "System.Int32",
-        "System.UInt32", "System.Int64", "System.UInt64", "System.Single", "System.Double", "System.Decimal"
-    };
+        var method = new CalledMember(Describe(target.ContainingType), target.Name,
+            target.Parameters.Select(candidate => Describe(candidate.Type)).ToList());
+        return value.Type is { } type && OnlyWritesOut(method, parameter.Ordinal, Describe(type));
+    }
 
-    /// <summary>The same types and <see cref="string" />, as the IL pass spells them in a signature.</summary>
-    private static readonly HashSet<string> PlainValueKeywords = new(StringComparer.Ordinal)
+    /// <summary>A type as <see cref="NeverRaisesItsOperands" /> reads it.</summary>
+    private static OperandShape Describe(ITypeSymbol type)
     {
-        "string", "bool", "char", "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "float",
-        "double", "decimal", "System.Decimal"
-    };
+        if (type is IArrayTypeSymbol array) return OperandShape.Of(Describe(array.ElementType).Name + "[]");
+
+        // The metadata name of an anonymous type is only given when it is compiled.
+        if (type.IsAnonymousType) return OperandShape.Of(AnonymousTypeName);
+
+        var name = type.MetadataName;
+        for (var outer = type.ContainingType; outer is not null; outer = outer.ContainingType)
+        {
+            name = $"{outer.MetadataName}.{name}";
+        }
+
+        if (type.ContainingNamespace is { IsGlobalNamespace: false } space)
+        {
+            name = $"{space.ToDisplayString()}.{name}";
+        }
+
+        var argument = type is INamedTypeSymbol { TypeArguments: [var first, ..] } ? Describe(first) : null;
+        return OperandShape.Of(ArityMark.Replace(name, string.Empty), argument, type.TypeKind == TypeKind.Enum);
+    }
 
     /// <summary>
     ///     Whether an operand is passed to an <c>out</c> parameter of a call that does not bind,
     ///     where only the C# keyword says so.
     /// </summary>
-    private static bool IsWrittenAsOut(IOperation operand) =>
-        operand.Syntax.Parent is CSharpSyntax.ArgumentSyntax { RefKindKeyword.RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.OutKeyword };
+    private static bool IsWrittenAsOut(IOperation operand)
+    {
+        // Parentheses and `!` are not operations, so the operand may be written inside them.
+        var written = operand.Syntax;
+        while (written.Parent is CSharpSyntax.ParenthesizedExpressionSyntax or CSharpSyntax.PostfixUnaryExpressionSyntax
+               {
+                   RawKind: (int)CSharpSyntaxKind.SuppressNullableWarningExpression
+               })
+        {
+            written = written.Parent;
+        }
+
+        return written.Parent is CSharpSyntax.ArgumentSyntax
+        {
+            RefKindKeyword.RawKind: (int)CSharpSyntaxKind.OutKeyword
+        };
+    }
 
     /// <summary>
     ///     Whether a parameter is an <c>out</c> one. Visual Basic calls it <c>ByRef</c> and keeps
@@ -90,7 +112,10 @@ public static partial class DataFlowAnalyzer
             IsOutOnly(module.GetParameter((ParameterHandle)handle).Attributes);
     }
 
-    /// <summary>Whether the callee only writes the parameter: <c>[In, Out]</c> on a <c>ref</c> one sets both flags.</summary>
+    /// <summary>
+    ///     Whether the callee only writes the parameter: <c>[In, Out]</c> on a <c>ref</c> one sets both
+    ///     flags.
+    /// </summary>
     private static bool IsOutOnly(ParameterAttributes attributes) =>
         (attributes & (ParameterAttributes.In | ParameterAttributes.Out)) == ParameterAttributes.Out;
 
@@ -275,7 +300,8 @@ public static partial class DataFlowAnalyzer
 
             for (var index = 0; index < argumentTaints.Count; index++)
             {
-                if (!IsOutParameter(arguments[index].Parameter) && !IsInlineFunction(arguments[index].Value))
+                if (!IsOutParameter(arguments[index].Parameter) && !IsInlineFunction(arguments[index].Value)
+                    && !IsOnlyWrittenOut(target, arguments[index].Parameter, arguments[index].Value))
                 {
                     _thrown.Add(argumentTaints[index]);
                 }
@@ -421,7 +447,9 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            foreach (var argument in arguments.Where(argument => !IsOutParameter(argument.Parameter) && !IsInlineFunction(argument)))
+            foreach (var argument in arguments
+                .Where(argument => !IsOutParameter(argument.Parameter) && !IsInlineFunction(argument)
+                    && !IsOnlyWrittenOut(target, argument.Parameter, argument.Value)))
             {
                 _thrown.UnionWith(Derive(argument.Value));
             }

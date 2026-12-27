@@ -63,36 +63,75 @@ public sealed partial class UnwrittenCallExceptionTests
             static void CleanKey_NO() { var t = Console.ReadLine(); var d = new Dictionary<string, int>(); try { Environment.ExitCode = d["a"]; } catch (Exception e) { Process.Start(e.Message); } }
 
             static Pair[] Pairs(string s) => Array.ConvertAll(s.Split(','), part => new Pair(part));
-            static void InterpolatedObject_YES() { object t = Console.ReadLine()!; try { var line = $"got {t}"; } catch (Exception e) { Process.Start(e.Message); } }
-            static void InterpolatedText_NO() { var t = Console.ReadLine(); try { var line = $"got {t,5} {Environment.ExitCode}"; } catch (Exception e) { Process.Start(e.Message); } }
-            static void InterpolatedBool_NO() { var on = Console.ReadLine() == "on"; try { var line = $"is it on? {on}"; } catch (Exception e) { Process.Start(e.Message); } }
-            static void InterpolatedNumber_NO() { var n = int.Parse(Console.ReadLine()!); try { var line = $"got {n:x} of {n}"; } catch (Exception e) { Process.Start(e.Message); } }
-            static void FormattableText_NO() { object t = Console.ReadLine()!; try { FormattableString line = $"got {t}"; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ConcatObject_YES() { object t = Console.ReadLine()!; try { var line = "got " + t; } catch (Exception e) { Process.Start(e.Message); } }
-            static void AppendObject_YES() { object t = Console.ReadLine()!; var line = "got "; try { line += t; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ConcatBool_NO() { var on = Console.ReadLine() == "on"; try { var line = "on: " + on; } catch (Exception e) { Process.Start(e.Message); } }
-            static void AppendNumber_NO() { var n = int.Parse(Console.ReadLine()!); var line = "got "; try { line += n; } catch (Exception e) { Process.Start(e.Message); } }
-            static void WrittenBoolText_NO() { var on = Console.ReadLine() == "on"; try { var line = on.ToString(); } catch (Exception e) { Process.Start(e.Message); } }
-            static void Tuple_NO() { var t = Console.ReadLine(); try { var pair = (t, 1); } catch (Exception e) { Process.Start(e.Message); } }
-            static void WrittenTuple_NO() { var t = Console.ReadLine(); try { var pair = new ValueTuple<string?, int>(t, 1); } catch (Exception e) { Process.Start(e.Message); } }
-            static void ToNullable_NO() { var on = Console.ReadLine() == "on"; bool? copy = null; try { copy = on; } catch (Exception e) { Process.Start(e.Message); } }
-            static void CompareNullable_NO() { int? n = int.Parse(Console.ReadLine()!); try { if (n == 3) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void SwitchOnText_NO() { var t = Console.ReadLine(); try { switch (t) { case "a": case "b": case "c": case "d": case "e": case "f": case "g": case "h": Environment.ExitCode = 1; break; } } catch (Exception e) { Process.Start(e.Message); } }
-            static void Lock_NO() { object t = Console.ReadLine()!; try { lock (t) { Environment.ExitCode = 1; } } catch (Exception e) { Process.Start(e.Message); } }
-            static void TextRange_YES() { var t = Console.ReadLine(); try { var rest = t![1..]; } catch (Exception e) { Process.Start(e.Message); } }
-            static void TextIndex_NO() { var t = Console.ReadLine(); try { var last = t![^1]; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ListIndex_YES() { var t = new List<string> { Console.ReadLine()! }; try { var last = t[^1]; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ArrayRange_YES() { var t = Console.ReadLine()!.Split(','); try { var rest = t[1..]; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ArrayIndex_NO() { var t = Console.ReadLine()!.Split(','); try { var last = t[^1]; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ListPattern_YES() { var t = new List<string> { Console.ReadLine()! }; try { if (t is [var first, ..]) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void ListPatternLength_NO() { var t = new List<string> { Console.ReadLine()! }; try { if (t is [_, ..]) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void TextPattern_NO() { var t = Console.ReadLine(); try { if (t is ['a', ..]) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void SlicePattern_YES() { var t = Console.ReadLine(); try { if (t is [_, .. var rest]) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void Deconstruction_YES() { var t = new Pair(Console.ReadLine()!); try { var (first, second) = t; } catch (Exception e) { Process.Start(e.Message); } }
-            static void DeconstructionInLoop_YES() { var t = Pairs(Console.ReadLine()!); try { foreach (var (first, second) in t) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void TupleDeconstruction_NO() { var t = (Console.ReadLine(), 1); try { var (first, second) = t; } catch (Exception e) { Process.Start(e.Message); } }
-            static void PositionalPattern_YES() { var t = new Pair(Console.ReadLine()!); try { if (t is (var first, _)) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
-            static void PositionalSwitch_YES() { var t = new Pair(Console.ReadLine()!); try { Environment.ExitCode = t switch { (var first, "a") => 1, _ => 2 }; } catch (Exception e) { Process.Start(e.Message); } }
+            static void InterpolatedObject_YES() { object t = Console.ReadLine()!;
+                try { var line = $"got {t}"; } catch (Exception e) { Process.Start(e.Message); } }
+            static void InterpolatedText_NO() { var t = Console.ReadLine();
+                try { var line = $"got {t,5} {Environment.ExitCode}"; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void InterpolatedBool_NO() { var on = Console.ReadLine() == "on";
+                try { var line = $"is it on? {on}"; } catch (Exception e) { Process.Start(e.Message); } }
+            static void InterpolatedNumber_NO() { var n = Console.ReadLine()!.Length;
+                try { var line = $"got {n:x} of {n}"; } catch (Exception e) { Process.Start(e.Message); } }
+            static void FormattableText_NO() { object t = Console.ReadLine()!;
+                try { FormattableString line = $"got {t}"; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ConcatObject_YES() { object t = Console.ReadLine()!;
+                try { var line = "got " + t; } catch (Exception e) { Process.Start(e.Message); } }
+            static void AppendObject_YES() { object t = Console.ReadLine()!; var line = "got ";
+                try { line += t; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ConcatBool_NO() { var on = Console.ReadLine() == "on";
+                try { var line = "on: " + on; } catch (Exception e) { Process.Start(e.Message); } }
+            static void AppendNumber_NO() { var n = Console.ReadLine()!.Length; var line = "got "; try { line += n;
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrittenBoolText_NO() { var on = Console.ReadLine() == "on";
+                try { var line = on.ToString(); } catch (Exception e) { Process.Start(e.Message); } }
+            static void Tuple_NO() { var t = Console.ReadLine();
+                try { var pair = (t, 1); } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrittenTuple_NO() { var t = Console.ReadLine();
+                try { var pair = new ValueTuple<string?, int>(t, 1); }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void ToNullable_NO() { var on = Console.ReadLine() == "on"; bool? copy = null;
+                try { copy = on; } catch (Exception e) { Process.Start(e.Message); } }
+            static void CompareNullable_NO(int? request) { var n = request;
+                try { if (n == 3) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
+            static void SwitchOnText_NO() { var t = Console.ReadLine();
+                try { switch (t) { case "a": case "b": case "c": case "d": case "e": case "f": case "g": case "h":
+                    Environment.ExitCode = 1; break; } } catch (Exception e) { Process.Start(e.Message); } }
+            static void Lock_NO() { object t = Console.ReadLine()!;
+                try { lock (t) { Environment.ExitCode = 1; } } catch (Exception e) { Process.Start(e.Message); } }
+            static void TextRange_YES() { var t = Console.ReadLine();
+                try { var rest = t![1..]; } catch (Exception e) { Process.Start(e.Message); } }
+            static void TextIndex_NO() { var t = Console.ReadLine();
+                try { var last = t![^1]; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ListIndex_YES() { var t = new List<string> { Console.ReadLine()! };
+                try { var last = t[^1]; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ArrayRange_YES() { var t = Console.ReadLine()!.Split(',');
+                try { var rest = t[1..]; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ArrayIndex_NO() { var t = Console.ReadLine()!.Split(',');
+                try { var last = t[^1]; } catch (Exception e) { Process.Start(e.Message); } }
+            static void ListPattern_YES() { var t = new List<string> { Console.ReadLine()! };
+                try { if (t is [var first, ..]) Environment.ExitCode = 1; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void ListPatternLength_NO() { var t = new List<string> { Console.ReadLine()! };
+                try { if (t is [_, ..]) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
+            static void TextPattern_NO() { var t = Console.ReadLine();
+                try { if (t is ['a', ..]) Environment.ExitCode = 1; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void SlicePattern_YES() { var t = Console.ReadLine();
+                try { if (t is [_, .. var rest]) Environment.ExitCode = 1; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void Deconstruction_YES() { var t = new Pair(Console.ReadLine()!);
+                try { var (first, second) = t; } catch (Exception e) { Process.Start(e.Message); } }
+            static void DeconstructionInLoop_YES() { var t = Pairs(Console.ReadLine()!);
+                try { foreach (var (first, second) in t) Environment.ExitCode = 1; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void TupleDeconstruction_NO() { var t = (Console.ReadLine(), 1);
+                try { var (first, second) = t; } catch (Exception e) { Process.Start(e.Message); } }
+            static void PositionalPattern_YES() { var t = new Pair(Console.ReadLine()!);
+                try { if (t is (var first, _)) Environment.ExitCode = 1; }
+                catch (Exception e) { Process.Start(e.Message); } }
+            static void PositionalSwitch_YES() { var t = new Pair(Console.ReadLine()!);
+                try { Environment.ExitCode = t switch { (var first, "a") => 1, _ => 2 }; }
+                catch (Exception e) { Process.Start(e.Message); } }
         }
         """;
 
