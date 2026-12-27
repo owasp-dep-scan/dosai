@@ -3187,9 +3187,18 @@ public static partial class DataFlowAnalyzer
                 {
                     case IParameterReferenceOperation parameterReference:
                         var index = ParameterIndex(_currentMethod, parameterReference.Parameter);
+                        // What the method wrote into the parameter, beside or instead of what came in.
+                        if (_locals.TryGetValue(parameterReference.Parameter, out var writtenValue))
+                        {
+                            derivation.UnionWith(writtenValue);
+                        }
+
                         if (index >= 0)
                         {
-                            derivation.Parameters.Add(index);
+                            if (!Overwrites.IsOverwritten(parameterReference))
+                            {
+                                derivation.Parameters.Add(index);
+                            }
                         }
                         else if (ReceiverMemberKey(current, _currentMethod) is { } capturedKey)
                         {
@@ -3276,6 +3285,12 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
+            if (stripped is IParameterReferenceOperation parameter)
+            {
+                DeriveLocal(parameter.Parameter, Derive(value));
+                return;
+            }
+
             if (stripped is IDeclarationExpressionOperation or ITupleOperation)
             {
                 var derivation = Derive(value);
@@ -3355,6 +3370,7 @@ public static partial class DataFlowAnalyzer
                 receiver);
             HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
             PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
+            RecordByReferenceWrites(target, arguments, receiver);
             IndexCaller(target);
             base.VisitInvocation(operation);
         }
@@ -3514,16 +3530,7 @@ public static partial class DataFlowAnalyzer
                 {
                     var summary = GetSummary(_currentMethod);
                     AddUnique(summary.OutParameterIndexes, parameterIndex);
-                    foreach (var pattern in MatchSourceExpression(operation.Value).Where(pattern => !string.IsNullOrWhiteSpace(pattern.Category)))
-                    {
-                        var categories = summary.OutSourceCategories.TryGetValue(parameterIndex, out var existing) ? existing : summary.OutSourceCategories[parameterIndex] = [];
-                        if (!categories.Contains(pattern.Category!, StringComparer.Ordinal))
-                        {
-                            categories.Add(pattern.Category!);
-                        }
-
-                        summary.OutSourceConfidence[parameterIndex] = TransparencyBuilder.LowerConfidence(summary.OutSourceConfidence.GetValueOrDefault(parameterIndex, "Medium"), pattern.Confidence);
-                    }
+                    RecordOutSources(summary, parameterIndex, operation.Value);
                 }
             }
 

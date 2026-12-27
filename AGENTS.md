@@ -416,9 +416,10 @@ review and change it without an agent.
 - The IL interpreters model every opcode they do not handle explicitly through
   `GetStackEffect` (`OpCode.StackBehaviourPop`/`Push`, the call-site signature for `calli`).
   A pop count that is too low is not a local error: the abstract stack drifts on every pass
-  round a loop, each pass is a new visit key, and the method runs into its state budget with
-  a truncated result. A dequeued worklist state belongs to that step alone - successors get
-  copies except the last, which takes it over - so never enqueue a state and keep mutating it.
+  round a loop, each pass is a new visit key, and the method exhausts its state budget. It is
+  then finished with joined states (`IlStateJoin.cs`), which costs precision. A dequeued
+  worklist state belongs to that step alone - successors get copies except the last, which takes
+  it over - so never enqueue a state and keep mutating it.
   Both interpreters queue successors only through `IlControlFlow`, which owns exception regions:
   handlers, filters, the finally blocks a `leave` exits and what a `rethrow` raises again. Read
   what a call hands to a handler (`HandedToHandlers`) before the call pops its operands. The

@@ -245,9 +245,25 @@ all, a value assigned in a `finally` block did not reach the code after it, and 
 nothing to an outer catch.
 
 The assembly pass also stops telling apart two paths that differ only in whether a local was
-given a clean value, and tells apart two that read a field differently. Far fewer large method
-bodies run into the state budget, so reports carry fewer `state budget` lines in `Diagnostics`,
-and a field that only one of several branches taints keeps its flow.
+given a clean value, and tells apart two that read a field differently, so a field that only one
+of several branches taints keeps its flow. A method that still has more states than its budget is
+analyzed again with the states of different paths joined where the paths meet. Reports carry no
+`state budget` lines in `Diagnostics` any more. A `joined-run limit` line means that a method was
+cut short even so, and a `joined references to different places` line that paths referring to
+different variables or delegates had to be combined. In both cases the results for that method may
+be incomplete.
+
+## A write through a reference replaces the value (behavioral)
+
+A method that took a parameter by `ref` or `out` kept the value the parameter came with, whatever
+the method assigned to it. An assignment now replaces the value for later reads in that method, on
+the paths that assign it, in both passes. The old value stays where a reference to the parameter
+may be kept under another name, and in a Visual Basic method that uses `On Error`.
+
+The caller's variable keeps what it held before the call, even when the method writes a constant:
+an override, an exception or an alias can leave the old value in place. A source that a method
+writes into such a parameter reaches the caller, also through a second method that passes the
+parameter on.
 
 The source pass, which had no rule for exceptions, now follows the same one in C# and Visual
 Basic, so a tree that is not built reports the flows through a caught exception that its build

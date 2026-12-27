@@ -10,7 +10,7 @@ namespace Depscan.DataFlow;
 // successor, and what a path remembers about regions is bounded.
 public static partial class DataFlowAnalyzer
 {
-    /// <summary>An interpreter state the control flow can copy and enter a handler with.</summary>
+    /// <summary>An interpreter state the control flow can copy, join and enter a handler with.</summary>
     private interface IFlowState<TState, TTaint> where TTaint : class
     {
         IlRegionState<TTaint> Regions { get; }
@@ -20,6 +20,15 @@ public static partial class DataFlowAnalyzer
         void ClearStack();
 
         void Push(TTaint? taint);
+
+        /// <summary>The slots the state holds, the measure of what processing it costs.</summary>
+        int SlotCount { get; }
+
+        /// <summary>Whether the two refer to the same places wherever both hold a value.</summary>
+        bool Agrees(TState other);
+
+        /// <summary>Joins <paramref name="other" /> into this state; whether it grew.</summary>
+        bool Join(TState other);
     }
 
     /// <summary>A <c>leave</c> on its way to its target through the finally blocks it exits, innermost first.</summary>
@@ -64,6 +73,29 @@ public static partial class DataFlowAnalyzer
         }
 
         public void Finish() => _leaves?.RemoveAt(_leaves.Count - 1);
+
+        /// <summary>The finally blocks a path is in the middle of leaving through, empty for none.</summary>
+        public string LeaveKey => _leaves is { Count: > 0 }
+            ? string.Join(',', _leaves.Select(leave => $"{leave.Region}:{leave.Position}:{leave.Target}"))
+            : string.Empty;
+
+        /// <summary>Joins what another path caught; whether that added anything.</summary>
+        public bool Join(IlRegionState<TTaint> other, Func<TTaint?, TTaint?, TTaint?> join)
+        {
+            var grown = false;
+            foreach (var (region, exception) in other._caught ?? [])
+            {
+                var held = Caught(region);
+                var union = join(held, exception);
+                if (!ReferenceEquals(union, held))
+                {
+                    Catch(region, union);
+                    grown = true;
+                }
+            }
+
+            return grown;
+        }
 
         /// <summary>Drops what belongs to handlers that <paramref name="offset" /> is outside of.</summary>
         public void Prune(int offset, IlExceptionRegions regions)
@@ -200,7 +232,8 @@ public static partial class DataFlowAnalyzer
         ///     <paramref name="exception" /> is what the instruction may hand to a handler, and
         ///     <paramref name="refine" /> adjusts the state of each successor that is no handler.
         /// </summary>
-        public void Enqueue(int index, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception = null, Action<int, TState>? refine = null)
+        public void Enqueue(int index, TState state, IlWorklist<TState, TTaint> worklist, TTaint? exception = null,
+            Action<int, TState>? refine = null)
         {
             Transition? pending = null;
             foreach (var transition in Transitions(index, state))
@@ -213,7 +246,7 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>Queues the handlers alone, each with a copy of <paramref name="state" />.</summary>
-        public void Raise(int index, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception)
+        public void Raise(int index, TState state, IlWorklist<TState, TTaint> worklist, TTaint? exception)
         {
             foreach (var transition in Handlers(instructions[index].Offset))
             {
@@ -316,7 +349,8 @@ public static partial class DataFlowAnalyzer
             return _regions[region].Kind == ExceptionRegionKind.Filter || _readAgain.Contains(region);
         }
 
-        private void Follow(Transition transition, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception, Action<int, TState>? refine)
+        private void Follow(Transition transition, TState state, IlWorklist<TState, TTaint> worklist,
+            TTaint? exception, Action<int, TState>? refine)
         {
             switch (transition.Kind)
             {
