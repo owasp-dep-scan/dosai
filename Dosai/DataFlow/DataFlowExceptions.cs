@@ -151,13 +151,6 @@ public static partial class DataFlowAnalyzer
         return operand is IAnonymousFunctionOperation;
     }
 
-    /// <summary>
-    ///     Whether the receiver of a call is worth reading for what it raises. In a fluent chain the
-    ///     inner calls hand over their own operands, and reading each whole prefix again would cost
-    ///     the square of the chain's length.
-    /// </summary>
-    private static bool IsReadAsReceiver(IOperation receiver) => receiver is not IInvocationOperation { Instance: IInvocationOperation };
-
     private sealed partial class DataFlowOperationWalker
     {
         // What the innermost try around the walk has collected for its catch clauses; null
@@ -307,9 +300,9 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
-            if (instance is not null && IsReadAsReceiver(instance))
+            foreach (var operand in instance is null ? [] : OperandsNotYetHandedOver(instance, CallAfterCall))
             {
-                _thrown.Add(GetTaint(instance));
+                _thrown.Add(GetTaint(operand));
             }
         }
 
@@ -454,9 +447,9 @@ public static partial class DataFlowAnalyzer
                 _thrown.UnionWith(Derive(argument.Value));
             }
 
-            if (instance is not null && IsReadAsReceiver(instance))
+            foreach (var operand in instance is null ? [] : OperandsNotYetHandedOver(instance, CallAfterCall))
             {
-                _thrown.UnionWith(Derive(instance));
+                _thrown.UnionWith(Derive(operand));
             }
         }
 

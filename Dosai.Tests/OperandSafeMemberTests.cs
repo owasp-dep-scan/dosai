@@ -37,6 +37,12 @@ public sealed partial class OperandSafeMemberTests
             public static bool operator >(Rate left, int right) => throw new Exception(left.Value.ToString());
             public static bool operator <(Rate left, int right) => false;
         }
+        public struct Factor
+        {
+            public static System.Numerics.BigInteger operator *(System.Numerics.BigInteger left, Factor right) =>
+                throw new Exception(left.ToString());
+            public static TimeSpan operator -(DateTime left, Factor right) => throw new Exception(left.ToString());
+        }
         [InterpolatedStringHandler] public ref struct Own
         {
             public Own(int literalLength, int formattedCount) { }
@@ -216,6 +222,13 @@ public sealed partial class OperandSafeMemberTests
             static void BigAndRuneOperator_NO() { System.Numerics.BigInteger d = Input().Length;
                 var rune = new System.Text.Rune(Input()[0]);
                 try { var a = d / 1; var b = d * d; var c = (int)d; var f = rune == rune;
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnAfterBigOperators_YES() { System.Numerics.BigInteger count = Input().Length;
+                try { var cost = (count + 1 + 2) * new Factor(); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnAfterLaterOperand_YES() { System.Numerics.BigInteger one = 1; var n = Input().Length;
+                try { var cost = (one + 2 + n) * new Factor(); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnAfterDateOperators_YES() { var day = new DateTime(Input().Length);
+                var hour = TimeSpan.FromHours(1); try { var gap = day + hour + hour - new Factor();
                 } catch (Exception e) { Process.Start(e.Message); } }
             static void VisualBasicHelpers_NO() { var t = Input(); decimal d = t.Length; double x = t.Length;
                 object boxed = t; Array from = new[] { t }; var failure = new Exception(t);
@@ -427,6 +440,70 @@ public sealed partial class OperandSafeMemberTests
             }
             """;
         using var tree = new TempTree("operand-safe-text");
+        File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), source);
+        AssertNamedMethods(source, DataFlowAnalyzer.Analyze(tree.Root, null));
+    }
+
+    // The IL pass follows neither a reference into the span nor the value of a nullable struct.
+    [Fact]
+    public void DataFlows_Source_LinkOfAChainHandsOverWhatNoLinkBeforeItHas()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Diagnostics;
+
+            public sealed class Shelf
+            {
+                private readonly string _name;
+                public Shelf(string name) { _name = name; }
+                public string this[string key] => throw new Exception(_name);
+                public void Refuse() => throw new Exception(_name);
+            }
+            public sealed class Room
+            {
+                public Room(string name) { Shelf = new Shelf(name); }
+                public Shelf Shelf { get; }
+            }
+            public struct Order
+            {
+                private readonly string _name;
+                public Order(string name) { _name = name; }
+                public void Refuse() => throw new Exception(_name);
+            }
+            public struct Rate
+            {
+                public static int operator *(Shelf left, Rate right) => throw new Exception(left["a"]);
+            }
+            public sealed class Door
+            {
+                public Shelf Typed => new Shelf(Console.ReadLine()!);
+                public Shelf ReadShelf() => new Shelf(Console.ReadLine()!);
+                public Door Next() => this;
+            }
+
+            public static class Program
+            {
+                static Order? Load() => new Order(Console.ReadLine()!);
+                static void OrderInNullable_YES() { try { Load().GetValueOrDefault().Refuse();
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void NullableAlone_NO() { try { var a = Load().GetValueOrDefault();
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void ShelfInSpan_YES() { Span<Room> rooms = new[] { new Room(Console.ReadLine()!) };
+                    try { var a = rooms[0].Shelf["a"]; } catch (Exception e) { Process.Start(e.Message); } }
+                static void PropertyOfElement_YES() { var doors = new List<Door> { new Door() };
+                    try { doors[0].Typed.Refuse(); } catch (Exception e) { Process.Start(e.Message); } }
+                static void OperatorOnElement_YES() { var doors = new List<Door> { new Door() };
+                    try { var a = doors[0].Typed * new Rate(); } catch (Exception e) { Process.Start(e.Message); } }
+                static void OperatorOnCalls_YES() { var door = new Door(); try {
+                    var a = door.Next().ReadShelf() * new Rate(); } catch (Exception e) { Process.Start(e.Message); } }
+                static void IndexerOnCalls_YES() { var door = new Door();
+                    try { var a = door.Next().ReadShelf()["a"]; } catch (Exception e) { Process.Start(e.Message); } }
+                static void RoomInSpan_NO() { Span<Room> rooms = new[] { new Room(Console.ReadLine()!) };
+                    try { var a = rooms[0].Shelf; } catch (Exception e) { Process.Start(e.Message); } }
+            }
+            """;
+        using var tree = new TempTree("operand-safe-chain");
         File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), source);
         AssertNamedMethods(source, DataFlowAnalyzer.Analyze(tree.Root, null));
     }

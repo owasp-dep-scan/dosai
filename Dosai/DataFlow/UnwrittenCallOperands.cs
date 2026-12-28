@@ -12,9 +12,8 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     What an operation that calls a method without being written as a call hands to the
     ///     handlers. A getter without parameters and an implicit conversion hand over nothing,
-    ///     as in the IL pass (<see cref="OperandsHandedToHandlers" />). The left end of a chain
-    ///     of indexers or operators is left to its inner links, as <see cref="IsReadAsReceiver" />
-    ///     leaves that of a chain of calls.
+    ///     as in the IL pass (<see cref="OperandsHandedToHandlers" />). Of a chain of indexers or
+    ///     operators it hands over what <see cref="OperandsNotYetHandedOver" /> gives.
     /// </summary>
     private static IEnumerable<IOperation> OperandsOfUnwrittenCall(IOperation operation)
     {
@@ -35,16 +34,14 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var operands = property.Arguments.Select(argument => argument.Value);
-                if (property.Instance is { } instance && instance is not IPropertyReferenceOperation { Instance: IPropertyReferenceOperation { Arguments.IsEmpty: false } })
+                if (property.Instance is { } instance)
                 {
-                    operands = operands.Append(instance);
+                    operands = operands.Concat(OperandsNotYetHandedOver(instance, IndexerAfterIndexer));
                 }
 
                 return written && property.Parent is IAssignmentOperation assignment ? operands.Append(assignment.Value) : operands;
             case IBinaryOperation { OperatorMethod: { } method } binary when !CannotRaiseItsOperands(method):
-                return binary.LeftOperand is IBinaryOperation { OperatorMethod: not null, LeftOperand: IBinaryOperation { OperatorMethod: not null } }
-                    ? [binary.RightOperand]
-                    : [binary.LeftOperand, binary.RightOperand];
+                return [.. OperandsNotYetHandedOver(binary.LeftOperand, OperatorAfterOperator), binary.RightOperand];
             case IUnaryOperation { OperatorMethod: { } method } unary when !CannotRaiseItsOperands(method):
                 return [unary.Operand];
             case IConversionOperation { OperatorMethod: { Name: not "op_Implicit" } method } conversion
