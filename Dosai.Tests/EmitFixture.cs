@@ -75,7 +75,11 @@ internal static class EmitFixture
         using (var dll = File.Create(dllPath))
         using (var pdb = File.Create(Path.ChangeExtension(dllPath, ".pdb")))
         {
-            var emit = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+            // The compiler writes a version resource into every assembly, and Windows reads versions from it.
+            using var versionResource = compilation.CreateDefaultWin32Resources(
+                versionResource: true, noManifest: true, manifestContents: null, iconInIcoFormat: null);
+            var emit = compilation.Emit(dll, pdb, win32Resources: versionResource,
+                options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
             Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
         }
 
