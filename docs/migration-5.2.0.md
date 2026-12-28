@@ -217,12 +217,24 @@ object creations inside its try. An indexer, a property setter, a user-defined o
 `foreach` and an `await` are calls as well: a missing dictionary key is in the message of its
 `KeyNotFoundException`. So are a range, an index from the end of a list, a list, slice or
 positional pattern that reads an element, a deconstruction, and the `ToString()` that an
-interpolated string or a concatenation calls on an object.
+interpolated string or a concatenation calls on an object. An interpolated string is formatted at
+once unless it becomes a `FormattableString` or an `IFormattable`. A `using` hands its resource to
+`Dispose` and a `with` expression the record it copies. A tuple comparison hands over the elements
+that an operator of their own compares, and a collection expression of a type outside `System` its
+elements. Visual Basic hands over what it converts from `String` or `Object`, except to `Char`, and
+the operands of its operators on `Object`. The receiver of a C# 14 extension method is its first
+argument, and the value before `?.` is the receiver of the call after it.
 
-These hand over nothing: a comparison or a concatenation of strings, the text of a number, a
-`char` or a `bool`, a tuple, a conversion to `int?`, a `switch` on text, a `lock`, an implicit
-conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the exception
-among the getters, because they throw what the work behind them threw.
+These hand over nothing, because no exception they raise holds the value: a comparison or a
+concatenation of strings, `String.Format` of numbers and strings, a `Like`, the text of a number, a
+`char`, a `bool`, an enum, a `Guid`, a date or time, or a nullable of one of these, the operators
+of `decimal`, `BigInteger`, `Rune` and the date types, the construction of a tuple, an anonymous
+type or a span, a conversion of a number to `int?`, a `switch` on text, a `lock` or `SyncLock`, an
+implicit conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the
+exception among the getters, because they throw what the work behind them threw. A call that is
+given a format provider hands over its operands all the same, since the provider may be asked to
+write the value. The exceptions are `null` and a provider whose type in the code is one of the
+framework's, such as `CultureInfo`.
 
 The old value of an `out` argument is not handed over, since C# does not let the called method
 read it. In an assembly only the definition of that method says that the parameter is `out`, and
@@ -236,17 +248,38 @@ all, a value assigned in a `finally` block did not reach the code after it, and 
 nothing to an outer catch.
 
 The assembly pass also stops telling apart two paths that differ only in whether a local was
-given a clean value, and tells apart two that read a field differently. Far fewer large method
-bodies run into the state budget, so reports carry fewer `state budget` lines in `Diagnostics`,
-and a field that only one of several branches taints keeps its flow.
+given a clean value, and tells apart two that read a field differently, so a field that only one
+of several branches taints keeps its flow. A method that still has more states than its budget is
+analyzed again with the states of different paths joined where the paths meet. Reports carry no
+`state budget` lines in `Diagnostics` any more. A `joined-run limit` line means that a method was
+cut short even so, and a `joined references to different places` line that paths referring to
+different variables or delegates had to be combined. In both cases the results for that method may
+be incomplete.
+
+## A write through a reference replaces the value (behavioral)
+
+A method that took a parameter by `ref` or `out` kept the value the parameter came with, whatever
+the method assigned to it. An assignment now replaces the value for later reads in that method, on
+the paths that assign it, in both passes. The old value stays where a reference to the parameter
+may be kept under another name, and in a Visual Basic method that uses `On Error`.
+
+The caller's variable keeps what it held before the call, even when the method writes a constant:
+an override, an exception or an alias can leave the old value in place. A source that a method
+writes into such a parameter reaches the caller, also through a second method that passes the
+parameter on. When the caller passes a field, only the source pass follows it, and only in the
+method that passes the field. Neither pass follows it into an array element.
+
+A source that the written value no longer holds does not reach the caller: one that a sanitizer
+has cleaned, as in `port = int.Parse(Console.ReadLine())`, and one that only decides which value is
+written, as in `mode = typed == "fast" ? "-f" : "-s"`. The source pass still reports a source that
+another method cleaned, one cleaned before it went into a field, and one in a condition that
+declares a variable.
 
 The source pass, which had no rule for exceptions, now follows the same one in C# and Visual
 Basic, so a tree that is not built reports the flows through a caught exception that its build
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
 One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
-that overwrites a tainted value with a clean one does not end the flow. The two passes also differ
-where the compiler writes an interpolated string as `String.Format`, as Visual Basic does and C#
-does for .NET Framework: the assembly pass then hands over numbers and strings as well.
+that overwrites a tainted value with a clean one does not end the flow.
 
 ## The call graph lists the calls the compiler adds (issue #176, behavioral)
 
@@ -266,6 +299,16 @@ listed as a property read. A compound assignment such as `box.P += 1` lists the 
 setter, and a deconstruction into properties lists the setters, where each listed one accessor
 before. The call-graph node of a Visual Basic constructor with parameters is spelled as its call
 rows spell it, so the constructor has one node where it could have two.
+
+## A partly readable assembly keeps the members that can be read (issue #196, fix)
+
+`methods` left out a whole assembly, or all members of a type, when one member named a type from an
+assembly that is not there, and said nothing about it. Each member is now read on its own, and so
+is each attribute of a member. A type whose base type, interface, struct field or generic
+constraint cannot be loaded still loses its members. Every dll that is left out or read in part is
+named, with what it lost, in a line of `Diagnostics` that starts with `Assembly inventory:`. The
+MCP tools `dosai.services`, `dosai.ai_components` and `dosai.reachability` return `diagnostics` as
+well.
 
 ## Narrower rows in the named shapes
 
@@ -354,13 +397,26 @@ plus the diagnostics additions.
 - `DOSAI-CRYPTO-INSECURE-RNG` has severity `Low`, down from `Medium`, for `System.Random` and
   for `rand` and `srand`. Most uses of a non-cryptographic generator protect nothing, and the
   rule does not see what the value is for. Its confidence stays `High` (issue #182).
-- The line fallback judges each word where it stands. A namespace, a `using` directive or an
-  alias, a generic class, a `nameof` operand and a word in a longer string give no finding. A
-  string counts when its whole value is an algorithm name, `"MD5"`, such names joined by
-  hyphens, `"HMAC-SHA1"`, or one with a key size, mode or padding, `"DES/ECB/PKCS7Padding"` or
-  `"DES-EDE3-CBC"`. Every part must be a known mode or padding, so a path such as
-  `"DES/index.html"` and a sentence such as an SQL query that calls `MD5(...)` do not count. A name that binds to nothing and code in an inactive `#if` block are
-  still judged by their text (issue #182).
+- The line fallback judges each word where it stands. A namespace, a `using` directive or an alias,
+  a generic class, a `nameof` operand and a word in a longer string give no finding. A string
+  counts when its whole value names an algorithm, and it then gives every algorithm it names:
+  `"DES-CBC3-SHA"` is 3DES and SHA-1, and `"RC4-MD5"` is RC4 and MD5. Only the digest of an OAEP
+  padding is left out: `"RSA/ECB/OAEPWithMD5AndMGF1Padding"` is RSA. The names are those of
+  BouncyCastle (`"DES/CBC/WithCTS"`, `"SHA-256withRSAandMGF1"`), of the ciphers, digests, suites
+  and cipher lists of OpenSSL, of the IANA TLS suites, of JOSE (`"RSA-OAEP-256"`, `"HS256"`), of
+  .NET (class names such as `"SHA1Managed"`, the names `CryptoConfig` accepts and the XML-DSig and
+  XML-Enc URIs of `SignedXml`), `arcfour` and `ecdsa-sha2-nistp256` of SSH, and `PBKDF2With...` of
+  Java. An HMAC is reported as one and not as the digest it uses (`"HMAC-SHA1"`, `"hmac-md5"`).
+  An item that a cipher list excludes with `!` or `-`, or only moves with `+`, is not a use. Case
+  does not matter in a name joined from several parts, such as `"des-ede3-cbc"`. A single word, or a
+  digest and its size, counts only in upper case or in the spelling of .NET or BouncyCastle
+  (`"MD5"`, `"SHA-256"`,
+  `"TripleDES"`, not `"md5"` or `"sha-256"`). Every part must be a known word, so a path such as
+  `"DES/index.html"` and a sentence such as an SQL query that calls `MD5(...)` do not count. A
+  concatenation of constants is read as the one string it makes, and in any other concatenation
+  each literal is read by itself. A literal on the line of a declaration, such as
+  `=> Use("DES-ECB")`, is read too. A name that binds to nothing and code in an inactive `#if` block
+  are still judged by their text (issue #182).
 - A call to a method of a referenced type that is not itself a crypto type is a
   crypto operation when the method's declared signature names a crypto type. The
   crypto type its call returns now counts as well: a referenced `RSA Load(string)`

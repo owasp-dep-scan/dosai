@@ -10,7 +10,7 @@ namespace Depscan.DataFlow;
 // successor, and what a path remembers about regions is bounded.
 public static partial class DataFlowAnalyzer
 {
-    /// <summary>An interpreter state the control flow can copy and enter a handler with.</summary>
+    /// <summary>An interpreter state the control flow can copy, join and enter a handler with.</summary>
     private interface IFlowState<TState, TTaint> where TTaint : class
     {
         IlRegionState<TTaint> Regions { get; }
@@ -20,6 +20,15 @@ public static partial class DataFlowAnalyzer
         void ClearStack();
 
         void Push(TTaint? taint);
+
+        /// <summary>The slots the state holds, the measure of what processing it costs.</summary>
+        int SlotCount { get; }
+
+        /// <summary>Whether the two refer to the same places wherever both hold a value.</summary>
+        bool Agrees(TState other);
+
+        /// <summary>Joins <paramref name="other" /> into this state; whether it grew.</summary>
+        bool Join(TState other);
     }
 
     /// <summary>A <c>leave</c> on its way to its target through the finally blocks it exits, innermost first.</summary>
@@ -64,6 +73,29 @@ public static partial class DataFlowAnalyzer
         }
 
         public void Finish() => _leaves?.RemoveAt(_leaves.Count - 1);
+
+        /// <summary>The finally blocks a path is in the middle of leaving through, empty for none.</summary>
+        public string LeaveKey => _leaves is { Count: > 0 }
+            ? string.Join(',', _leaves.Select(leave => $"{leave.Region}:{leave.Position}:{leave.Target}"))
+            : string.Empty;
+
+        /// <summary>Joins what another path caught; whether that added anything.</summary>
+        public bool Join(IlRegionState<TTaint> other, Func<TTaint?, TTaint?, TTaint?> join)
+        {
+            var grown = false;
+            foreach (var (region, exception) in other._caught ?? [])
+            {
+                var held = Caught(region);
+                var union = join(held, exception);
+                if (!ReferenceEquals(union, held))
+                {
+                    Catch(region, union);
+                    grown = true;
+                }
+            }
+
+            return grown;
+        }
 
         /// <summary>Drops what belongs to handlers that <paramref name="offset" /> is outside of.</summary>
         public void Prune(int offset, IlExceptionRegions regions)
@@ -200,7 +232,8 @@ public static partial class DataFlowAnalyzer
         ///     <paramref name="exception" /> is what the instruction may hand to a handler, and
         ///     <paramref name="refine" /> adjusts the state of each successor that is no handler.
         /// </summary>
-        public void Enqueue(int index, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception = null, Action<int, TState>? refine = null)
+        public void Enqueue(int index, TState state, IlWorklist<TState, TTaint> worklist, TTaint? exception = null,
+            Action<int, TState>? refine = null)
         {
             Transition? pending = null;
             foreach (var transition in Transitions(index, state))
@@ -213,7 +246,7 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>Queues the handlers alone, each with a copy of <paramref name="state" />.</summary>
-        public void Raise(int index, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception)
+        public void Raise(int index, TState state, IlWorklist<TState, TTaint> worklist, TTaint? exception)
         {
             foreach (var transition in Handlers(instructions[index].Offset))
             {
@@ -316,7 +349,8 @@ public static partial class DataFlowAnalyzer
             return _regions[region].Kind == ExceptionRegionKind.Filter || _readAgain.Contains(region);
         }
 
-        private void Follow(Transition transition, TState state, Queue<(int Index, TState State)> worklist, TTaint? exception, Action<int, TState>? refine)
+        private void Follow(Transition transition, TState state, IlWorklist<TState, TTaint> worklist,
+            TTaint? exception, Action<int, TState>? refine)
         {
             switch (transition.Kind)
             {
@@ -395,68 +429,82 @@ public static partial class DataFlowAnalyzer
     ///     receiver, except the old value of an <c>out</c> argument, which the callee does not read.
     /// </summary>
     private static IEnumerable<TTaint> HandedOperands<TTaint>(MetadataReader reader, AssemblyInstruction instruction,
-        List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context) where TTaint : class
+        List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context, OperandOrigins origins,
+        int instructionIndex) where TTaint : class
     {
-        var count = Math.Min(OperandsHandedToHandlers(reader, instruction), stack.Count);
+        var usesOwnProvider = UsesOwnFormatProvider(reader, instruction, context, origins, instructionIndex);
+        var count = Math.Min(OperandsHandedToHandlers(reader, instruction, context, usesOwnProvider), stack.Count);
         for (var depth = count; depth > 0; depth--)
         {
-            if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context))
+            if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context)
+                && (usesOwnProvider
+                    || !IsOnlyWrittenOut(reader, instruction, depth, context, origins, instructionIndex)))
             {
                 yield return taint;
             }
         }
     }
 
-    /// <summary>Whether the operand <paramref name="depth" /> places below the top of the stack is passed to an <c>out</c> parameter.</summary>
-    private static bool IsOutArgument(MetadataReader reader, AssemblyInstruction instruction, int depth, AssemblyDataFlowContext context) =>
-        instruction.OpCode != OpCodes.Calli && instruction.Operand is int token && ResolveMember(reader, token) is { } member &&
+    /// <summary>
+    ///     Whether the operand <paramref name="depth" /> places below the top of the stack is passed to an
+    ///     <c>out</c> parameter.
+    /// </summary>
+    private static bool IsOutArgument(MetadataReader reader, AssemblyInstruction instruction, int depth,
+        AssemblyDataFlowContext context) =>
+        instruction.OpCode != OpCodes.Calli && instruction.Operand is int token &&
+        ResolveMember(reader, token) is { } member &&
         depth <= member.ParameterCount && context.IsOutParameter(reader, token, member, member.ParameterCount - depth);
+
+    /// <summary>
+    ///     Whether <see cref="OnlyWritesOut" /> holds for the operand <paramref name="depth" /> places
+    ///     below the top of the stack, judged by every instruction that may have pushed it.
+    /// </summary>
+    private static bool IsOnlyWrittenOut(MetadataReader reader, AssemblyInstruction instruction, int depth,
+        AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex)
+    {
+        if (instruction.Operand is not int token ||
+            context.CalledMemberOf(reader, token, instruction.Constrained) is not { } called)
+        {
+            return false;
+        }
+
+        var parameter = called.Parameters.Count - depth;
+        return WritesObjectsOut(called, parameter) &&
+            origins.PushesPlainValue(instructionIndex, depth - 1,
+                box => OnlyWritesOut(called, parameter, context.BoxedTypeOf(reader, box)));
+    }
 
     /// <summary>
     ///     How many values on top of the stack the instruction may put into an exception it raises:
     ///     a call's arguments and receiver, and nothing for any other instruction, for a getter
     ///     without parameters that throws nothing stored, for an implicit conversion, or for a
-    ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />).
+    ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />)
+    ///     and uses no format provider of the program's own.
     /// </summary>
-    private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction)
+    private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblyDataFlowContext context, bool usesOwnProvider)
     {
         if (instruction.OpCode == OpCodes.Calli)
         {
             return GetStackEffect(reader, instruction).Pop;
         }
 
-        if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt && instruction.OpCode != OpCodes.Newobj ||
+        if (!IsCall(instruction.OpCode) ||
             instruction.Operand is not int token || ResolveMember(reader, token) is not { } member ||
-            NeverRaisesItsOperands(member.ContainingType, member.Name, member.ParameterCount) || FormatsPlainValue(member) ||
             member.Name == "op_Implicit" || member.ParameterCount == 0 && member.Name.StartsWith("get_", StringComparison.Ordinal) && !RethrowsStoredException(member.ContainingType, member.Name))
         {
             return 0;
         }
 
-        // The handler of an interpolated string holds the text of the parts before this one.
-        var handsReceiver = member.HasThis && instruction.OpCode != OpCodes.Newobj && member.ContainingType != InterpolationHandler;
-        return member.ParameterCount + (handsReceiver ? 1 : 0);
-    }
-
-    private const string InterpolationHandler = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
-
-    /// <summary>
-    ///     The calls the compiler makes to turn a string, a number, a <c>char</c> or a <c>bool</c>
-    ///     into text: for a part of an interpolated string, and for an operand of <c>&amp;</c> in
-    ///     Visual Basic. The source pass asks <see cref="MayRaiseWhenFormatted" /> instead.
-    /// </summary>
-    private static bool FormatsPlainValue(AssemblyMemberInfo member)
-    {
-        var argument = member.ParameterTypes is { Count: > 0 } types ? types[0] : null;
-        if (member.ContainingType == "Microsoft.VisualBasic.CompilerServices.Conversions")
+        var called = context.CalledMemberOf(reader, token, instruction.Constrained);
+        if (!usesOwnProvider && called is not null && NeverRaisesItsOperands(called))
         {
-            return member.Name == "ToString" && argument is not null && PlainValueKeywords.Contains(argument);
+            return 0;
         }
 
-        const string append = "AppendFormatted";
-        return member.ContainingType == InterpolationHandler &&
-            (member.Name == append
-                ? argument is not null && PlainValueKeywords.Contains(argument)
-                : !member.Name.StartsWith(append, StringComparison.Ordinal) || PlainValueKeywords.Contains(member.Name[append.Length..].Trim('<', '>')));
+        // The handler of an interpolated string holds the text of the parts before this one.
+        var handsReceiver = member.HasThis && instruction.OpCode != OpCodes.Newobj &&
+            !(called is not null && FrameworkInterpolationHandlers.Contains(called.Type.Name));
+        return member.ParameterCount + (handsReceiver ? 1 : 0);
     }
 }

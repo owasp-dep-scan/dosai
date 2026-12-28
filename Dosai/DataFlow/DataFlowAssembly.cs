@@ -2112,37 +2112,45 @@ public static partial class DataFlowAnalyzer
         }
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var initialState = new AssemblyMethodState([], [], SeedAssemblyParameters(reader, method, methodInfo, isStatic, context));
+        var byRefArguments = ByRefArguments(reader, method);
+        SeedByRefOrigins(initialState.ArgumentOrigins, byRefArguments);
+        Func<AssemblyTaint?, AssemblyTaint?, AssemblyTaint?>? keep =
+            byRefArguments.Count > 0 && RetainsReferences(reader, instructions) ? JoinTaint : null;
         var flow = new IlControlFlow<AssemblyMethodState, AssemblyTaint>(instructions, instructionIndexByOffset, exceptionRegions);
-        var worklist = new Queue<(int Index, AssemblyMethodState State)>();
+        var worklist = new IlWorklist<AssemblyMethodState, AssemblyTaint>(
+            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions));
         var visitCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var taintKeys = new TaintKeys();
-        var budgetReported = false;
-        worklist.Enqueue((0, initialState));
+        worklist.Enqueue((0, initialState.Clone()));
 
-        while (worklist.Count > 0)
+        while (worklist.TryDequeue(out var instructionIndex, out var state))
         {
-            var (instructionIndex, state) = worklist.Dequeue();
             if (instructionIndex < 0 || instructionIndex >= instructions.Count)
             {
                 continue;
             }
 
-            var visitKey = $"{instructionIndex}:{state.Signature(taintKeys)}";
+            var visitKey = worklist.IsJoining
+                ? string.Empty
+                : $"{instructionIndex}:{state.Signature(taintKeys)}";
             visitCounts.TryGetValue(visitKey, out var visitCount);
-            // Silent truncation understates results; the state budget is reported once per
-            // method so a missing flow can be told apart from a clean one. The per-state 2-visit
-            // limit is by-design loop convergence, not a budget.
-            if (!budgetReported && visitCounts.Count > 20000)
+            // A method with more states than the budget is finished with joined states (IlStateJoin.cs).
+            // The per-state 2-visit limit is by-design loop convergence, not a budget.
+            if (!worklist.IsJoining && visitCounts.Count > 20000)
             {
-                budgetReported = true;
-                context.RecordDiagnostic($"IL interpreter hit the 20000-state budget in {methodInfo.Symbol}; results for this method are incomplete.");
-            }
-
-            if (visitCount >= 2 || visitCounts.Count > 20000)
-            {
+                worklist.JoinFrom(initialState);
                 continue;
             }
-            visitCounts[visitKey] = visitCount + 1;
+
+            if (!worklist.IsJoining)
+            {
+                if (visitCount >= 2)
+                {
+                    continue;
+                }
+
+                visitCounts[visitKey] = visitCount + 1;
+            }
 
             // No copy: the queued state is this step's alone (see IlControlFlow.Enqueue).
             var instruction = instructions[instructionIndex];
@@ -2162,7 +2170,8 @@ public static partial class DataFlowAnalyzer
 
             if (TryGetLdargIndex(opCode, instruction.Operand, out var ldargIndex))
             {
-                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null, state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
+                state.Push(state.Arguments.TryGetValue(ldargIndex, out var taint) ? taint : null,
+                    state.ArgumentOrigins.TryGetValue(ldargIndex, out var argumentOrigin) ? argumentOrigin : null);
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
@@ -2187,7 +2196,9 @@ public static partial class DataFlowAnalyzer
             {
                 var (localTaint, localOrigin) = state.PopWithOrigin();
                 SetOrigin(state.LocalOrigins, stlocIndex, localOrigin);
-                if (localTaint is { IsAddress: false })
+                // A joined run visits an instruction again and again, and a node for each assignment
+                // it passes would lengthen every taint. The flow keeps its source and sink.
+                if (localTaint is { IsAddress: false } && !worklist.IsJoining)
                 {
                     var localName = sourceMap.GetLocalName(methodInfo.MetadataToken, stlocIndex, instruction.Offset) ?? $"local_{stlocIndex}";
                     var assignmentNode = context.AddNode("Assignment", localName, methodInfo, assemblyPath, isSource: false, isSink: false, [], null, $"{methodInfo.Symbol}.{localName}", null, localName, instruction.Offset);
@@ -2219,6 +2230,7 @@ public static partial class DataFlowAnalyzer
             if (opCode == OpCodes.Ldfld || opCode == OpCodes.Ldsfld)
             {
                 var (instanceTaint, instanceOrigin) = opCode == OpCodes.Ldfld ? state.PopWithOrigin() : (null, null);
+                instanceOrigin = ObjectOrigin(instanceOrigin);
                 var fieldToken = instruction.Operand is int token ? token : 0;
                 var member = fieldToken != 0 ? ResolveMember(reader, fieldToken) : null;
                 var fieldTaint = member is not null && instanceOrigin is { } readOrigin && state.InstanceFields.TryGetValue((readOrigin, member.Symbol), out var instanceField)
@@ -2237,6 +2249,7 @@ public static partial class DataFlowAnalyzer
             {
                 var (valueTaint, valueOrigin) = state.PopWithOrigin();
                 var (ownerTaint, ownerOrigin) = opCode == OpCodes.Stfld ? state.PopWithOrigin() : (null, null);
+                ownerOrigin = ObjectOrigin(ownerOrigin);
                 // The stored object escapes into the heap: its members join the stored field taints.
                 FlushInstance(state, context, valueOrigin);
                 if (instruction.Operand is int ownedToken && ownerOrigin is { } owner && ResolveMember(reader, ownedToken) is { } ownedMember)
@@ -2289,7 +2302,9 @@ public static partial class DataFlowAnalyzer
                 var guardBranch = FindSanitizerGuardBranch(instructions, instructionIndex);
                 var guard = guardBranch is not null ? TryDetectSanitizerGuard(reader, instruction, instructions, instructionIndex, context, state) : null;
                 // Read before the call pops its operands.
-                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+                var raised = flow.Covers(instructionIndex)
+                    ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                    : null;
                 ProcessAssemblyCall(reader, instruction, opCode, methodInfo, origins, assemblyPath, context, state, summaries, instructions, instructionIndex, functionPointerTargets);
 
                 if (guard is not null && guardBranch is var (branchIndex, inverted))
@@ -2333,31 +2348,21 @@ public static partial class DataFlowAnalyzer
             }
 
             // Reads and writes through a managed pointer, the other half of the address markers
-            // above: `ldind`/`ldobj` load the pointee's taint, `stind`/`stobj` store into the
-            // addressed slot. Without these, a `ref` local read (`ref var slot = ref value;
-            // Process.Start(slot);`) lost the taint the marker was carrying.
+            // above and of a by-reference parameter: `ldind`/`ldobj` load the pointee's taint,
+            // `stind`/`stobj`/`cpobj`/`initobj` replace it on this path.
             if (IsIndirectLoad(opCode))
             {
-                state.Push(ResolveAddressTaint(state.Pop(), state));
+                var (address, addressOrigin) = state.PopWithOrigin();
+                var pointee = ByRefSlot.FromOrigin(addressOrigin) is { } slot
+                    ? slot.Read(state)
+                    : ResolveAddressTaint(address, state);
+                state.Push(pointee);
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
 
-            if (IsIndirectStore(opCode))
+            if (TryWriteThroughReference(opCode, state, TargetOf, keep))
             {
-                var storedTaint = state.Pop();
-                var addressTaint = state.Pop();
-                if (addressTaint is { IsAddress: true } target)
-                {
-                    if (target.LocalSlot is { } indirectLocalSlot)
-                    {
-                        state.Locals[indirectLocalSlot] = storedTaint;
-                    }
-                    else if (target.ArgumentSlot is { } indirectArgumentSlot)
-                    {
-                        state.Arguments[indirectArgumentSlot] = storedTaint;
-                    }
-                }
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
@@ -2420,19 +2425,27 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex)
+                ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                : null;
             ApplyDefaultStackBehaviour(reader, instruction, state);
             flow.Enqueue(instructionIndex, state, worklist, handed);
         }
+
+        context.RecordJoinLosses("IL interpreter", methodInfo.Symbol, worklist.IsCutShort, worklist.LostPlaces);
     }
 
     /// <summary>The taint a call may put into an exception it raises, read before the call pops its operands.</summary>
-    private static AssemblyTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblyMethodState state, AssemblyDataFlowContext context) =>
-        CombineAssemblyTaints(HandedOperands(reader, instruction, state.Stack, taint => ResolveAddressTaint(taint, state), context));
+    private static AssemblyTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblyMethodState state, AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex) =>
+        CombineAssemblyTaints(HandedOperands(reader, instruction, state.Stack,
+            taint => ResolveAddressTaint(taint, state), context, origins, instructionIndex));
 
-    /// <summary>The summary interpreter's <see cref="HandedToHandlers(MetadataReader, AssemblyInstruction, AssemblyMethodState, AssemblyDataFlowContext)" />.</summary>
-    private static AssemblySummaryTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction, AssemblySummaryState state, AssemblyDataFlowContext context) =>
-        CombineSummaryTaints(HandedOperands(reader, instruction, state.Stack, taint => taint, context));
+    /// <summary>What a call hands to its handlers, for the summary interpreter.</summary>
+    private static AssemblySummaryTaint? HandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
+        AssemblySummaryState state, AssemblyDataFlowContext context, OperandOrigins origins, int instructionIndex) =>
+        CombineSummaryTaints(HandedOperands(reader, instruction, ReferredValues(state), taint => taint, context,
+            origins, instructionIndex));
 
     /// <summary>
     ///     One-to-one opcodes that re-package the same value on the evaluation stack: downcasts
@@ -2531,15 +2544,20 @@ public static partial class DataFlowAnalyzer
 
         var argumentTaints = new List<AssemblyTaint?>();
         var argumentOrigins = new List<int?>();
+        var targets = new List<ByRefSlot?>();
         for (var i = 0; i < member.ParameterCount; i++)
         {
-            var (argument, argumentOrigin) = state.PopWithOrigin();
+            var (argument, argumentOrigin, target) = PopOperand<AssemblyTaint>(state, TargetOf);
+            targets.Add(target);
             argumentTaints.Add(argument);
             argumentOrigins.Add(argumentOrigin);
         }
         argumentTaints.Reverse();
         argumentOrigins.Reverse();
-        var (receiverTaint, receiverOrigin) = member.HasThis && opCode != OpCodes.Newobj ? state.PopWithOrigin() : (null, null);
+        targets.Reverse();
+        var (receiverTaint, receiverOrigin, receiverTarget) = member.HasThis && opCode != OpCodes.Newobj
+            ? PopOperand<AssemblyTaint>(state, TargetOf)
+            : (null, null, null);
         // A constructed object is a new identity (its newobj site); the constructor's stores are its state.
         if (opCode == OpCodes.Newobj)
         {
@@ -2592,19 +2610,7 @@ public static partial class DataFlowAnalyzer
             var forwardedNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, [forwardedPattern], ForwardedHeaders.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
             forwardedNode.Properties[ForwardedHeaders.HeaderProperty] = ForwardedHeaders.HeaderOf(forwardedPattern)!;
             var forwardedTaint = new AssemblyTaint([forwardedNode.Id], ToTaintKinds([forwardedPattern]), []);
-            foreach (var argumentTaint in argumentTaints)
-            {
-                if (argumentTaint is not { IsAddress: true } address) continue;
-                if (address.LocalSlot is { } localSlot)
-                {
-                    state.Locals[localSlot] = forwardedTaint;
-                }
-                else if (address.ArgumentSlot is { } argumentSlot)
-                {
-                    state.Arguments[argumentSlot] = forwardedTaint;
-                }
-            }
-
+            WriteCallTargets(state, targets, forwardedTaint);
             state.Push(forwardedTaint);
             return;
         }
@@ -2684,17 +2690,11 @@ public static partial class DataFlowAnalyzer
         // key. Over-tainting keeps binary flows visible; under-tainting would hide them.
         if (sanitizerPatterns.Count == 0)
         {
-            foreach (var argumentTaint in argumentTaints)
+            WriteCallTargets(state, targets, combined);
+            // A struct can be constructed in place: `call .ctor` on the address of what takes it.
+            if (member.Name == ".ctor")
             {
-                if (argumentTaint is not { IsAddress: true } address) continue;
-                if (address.LocalSlot is { } localSlot)
-                {
-                    state.Locals[localSlot] = combined;
-                }
-                else if (address.ArgumentSlot is { } argumentSlot)
-                {
-                    state.Arguments[argumentSlot] = combined;
-                }
+                receiverTarget?.Write(state, combined);
             }
         }
 
@@ -2705,6 +2705,21 @@ public static partial class DataFlowAnalyzer
         summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var summary);
         if (summary is not null)
         {
+            foreach (var sources in summary.RefSources.GroupBy(write => write.Parameter, write => write.Source))
+            {
+                if (targets.ElementAtOrDefault(sources.Key) is { } written)
+                {
+                    var patterns = sources.ToList();
+                    var writtenNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath,
+                        isSource: true, isSink: false, patterns, patterns[0].Category, member.Symbol,
+                        member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
+                    writtenNode.Properties["summaryMethod"] = summary.Method;
+                    var sourceTaint = new AssemblyTaint([writtenNode.Id], ToTaintKinds(patterns), []);
+                    written.Write(state,
+                        CombineAssemblyTaints(new[] { written.Read(state), sourceTaint }.OfType<AssemblyTaint>()));
+                }
+            }
+
             var destinationIsMemoryStream = summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
                 origins.MemoryStreamLoads(instructionIndex, member, destinationIndex) is not null);
             foreach (var sinkParameterIndex in summary.SinkParameterIndexes)
@@ -3160,38 +3175,45 @@ public static partial class DataFlowAnalyzer
             argumentTaints[0] = new AssemblySummaryTaint([ReceiverIndex]);
         }
 
+        var byRefArguments = ByRefArguments(reader, method);
+        Func<AssemblySummaryTaint?, AssemblySummaryTaint?, AssemblySummaryTaint?>? keep =
+            byRefArguments.Count > 0 && RetainsReferences(reader, instructions) ? JoinTaint : null;
+
         var returnsDecisionOnly = methodInfo.ReturnType == "bool";
 
         var flow = new IlControlFlow<AssemblySummaryState, AssemblySummaryTaint>(instructions, instructionIndexByOffset, exceptionRegions);
-        var worklist = new Queue<(int Index, AssemblySummaryState State)>();
+        var worklist = new IlWorklist<AssemblySummaryState, AssemblySummaryTaint>(
+            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions));
         var visits = new Dictionary<string, int>(StringComparer.Ordinal);
-        var budgetReported = false;
-        worklist.Enqueue((0, new AssemblySummaryState([], [], argumentTaints)));
-        while (worklist.Count > 0)
+        var initialState = new AssemblySummaryState([], [], argumentTaints);
+        SeedByRefOrigins(initialState.ArgumentOrigins, byRefArguments);
+        worklist.Enqueue((0, initialState.Clone()));
+        while (worklist.TryDequeue(out var instructionIndex, out var state))
         {
-            var (instructionIndex, state) = worklist.Dequeue();
             if (instructionIndex < 0 || instructionIndex >= instructions.Count) continue;
-            var visitKey = $"{instructionIndex}:{state.Signature()}";
+            var visitKey = worklist.IsJoining ? string.Empty : $"{instructionIndex}:{state.Signature()}";
             visits.TryGetValue(visitKey, out var visitCount);
-            // The summary-state budget truncates silently today; report it so a shallow
-            // summary is visible instead of looking like a small method.
-            if (!budgetReported && visits.Count > budget)
+            if (!worklist.IsJoining && visits.Count > budget)
             {
-                budgetReported = true;
-                exhausted = true;
-                if (!trackReceiver)
+                // The receiver attempt is abandoned for the receiver-less summary. That one is
+                // finished with joined states, where the receiver costs no states, so it is tracked
+                // again.
+                if (trackReceiver)
                 {
-                    context.RecordDiagnostic($"IL summary interpreter hit the 10000-state budget in {methodInfo.Symbol}; the summary for this method may be incomplete.");
-                }
-                else
-                {
-                    // The receiver attempt is abandoned for the receiver-less summary.
+                    exhausted = true;
                     return summary;
                 }
+
+                if (!isStatic) initialState.Arguments[0] = new AssemblySummaryTaint([ReceiverIndex]);
+                worklist.JoinFrom(initialState);
+                continue;
             }
 
-            if (visitCount >= 2 || visits.Count > budget) continue;
-            visits[visitKey] = visitCount + 1;
+            if (!worklist.IsJoining)
+            {
+                if (visitCount >= 2) continue;
+                visits[visitKey] = visitCount + 1;
+            }
 
             // No copy: the queued state is this step's alone (see IlControlFlow.Enqueue).
             var instruction = instructions[instructionIndex];
@@ -3252,11 +3274,36 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
+            // The address of a local or a value parameter is a reference origin without a value. A
+            // write through it reaches the slot. A call or a field read does not take the slot's
+            // value: code full of structs and references then taints most of a package, and the
+            // report grows many times over without another flow.
+            if (TryGetLdlocaIndex(opCode, instruction.Operand, out var ldlocaIndex))
+            {
+                state.Push(null, new ByRefSlot(false, ldlocaIndex).Origin);
+                flow.Enqueue(instructionIndex, state, worklist);
+                continue;
+            }
+
+            if (TryGetLdargaIndex(opCode, instruction.Operand, out var ldargaIndex))
+            {
+                state.Push(null, new ByRefSlot(true, ldargaIndex).Origin);
+                flow.Enqueue(instructionIndex, state, worklist);
+                continue;
+            }
+
             // A `ref` or `in` parameter holds the taint of what it points at, as in the body
             // interpreter, so a read through it keeps that taint.
             if (IsIndirectLoad(opCode))
             {
-                state.Push(state.Pop());
+                var (address, addressOrigin) = state.PopWithOrigin();
+                state.Push(ByRefSlot.FromOrigin(addressOrigin) is { } slot ? slot.Read(state) : address);
+                flow.Enqueue(instructionIndex, state, worklist);
+                continue;
+            }
+
+            if (TryWriteThroughReference(opCode, state, SummaryTargetOf, keep))
+            {
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
@@ -3300,7 +3347,8 @@ public static partial class DataFlowAnalyzer
             // caller replays `Set(x)` then `Go()` and `o.Command = x` then `o.Command`.
             if (opCode == OpCodes.Ldfld || opCode == OpCodes.Ldsfld)
             {
-                var instance = opCode == OpCodes.Ldfld ? state.Pop() : null;
+                var (instance, instanceOrigin) = opCode == OpCodes.Ldfld ? state.PopWithOrigin() : (null, null);
+                instance = ReadHeld(state, instance, instanceOrigin);
                 var read = instruction.Operand is int readToken && ResolveMember(reader, readToken) is { } readField
                     ? new AssemblySummaryTaint([], [new AssemblyFieldRef(FieldTaintKey(reader, readToken, readField.Symbol, summaries), readField.Symbol, instance?.ParameterIndexes.Contains(ReceiverIndex) == true)])
                     : null;
@@ -3312,7 +3360,8 @@ public static partial class DataFlowAnalyzer
             if (opCode == OpCodes.Stfld || opCode == OpCodes.Stsfld)
             {
                 var stored = state.Pop();
-                var owner = opCode == OpCodes.Stfld ? state.Pop() : null;
+                var (owner, ownerOrigin) = opCode == OpCodes.Stfld ? state.PopWithOrigin() : (null, null);
+                owner = ReadHeld(state, owner, ownerOrigin);
 
                 if (stored is { ParameterIndexes.Count: > 0 } && instruction.Operand is int storeToken && ResolveMember(reader, storeToken) is { } storeField)
                 {
@@ -3329,7 +3378,9 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Call || opCode == OpCodes.Callvirt || opCode == OpCodes.Newobj)
             {
-                var raised = flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+                var raised = flow.Covers(instructionIndex)
+                    ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                    : null;
                 ProcessAssemblySummaryCall(reader, instruction, opCode, origins, context, state, summaries, summary, ownDelegate, instructions, instructionIndex);
                 flow.Enqueue(instructionIndex, state, worklist, raised);
                 continue;
@@ -3351,6 +3402,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Ret)
             {
+                RecordRefSources(state, summary, byRefArguments, hasThis: !isStatic);
                 if (state.Stack.Count > 0 && state.Pop() is { } returnTaint)
                 {
                     foreach (var index in returnTaint.ParameterIndexes)
@@ -3393,10 +3445,15 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex) ? HandedToHandlers(reader, instruction, state, context) : null;
+            var handed = opCode == OpCodes.Calli && flow.Covers(instructionIndex)
+                ? HandedToHandlers(reader, instruction, state, context, origins, instructionIndex)
+                : null;
             ApplyDefaultSummaryStackBehaviour(reader, instruction, state);
             flow.Enqueue(instructionIndex, state, worklist, handed);
         }
+
+        context.RecordJoinLosses("IL summary interpreter", methodInfo.Symbol, worklist.IsCutShort,
+            worklist.LostPlaces);
 
         return summary;
     }
@@ -3411,16 +3468,20 @@ public static partial class DataFlowAnalyzer
 
         var argumentTaints = new List<AssemblySummaryTaint?>();
         var argumentOrigins = new List<int?>();
+        var targets = new List<ByRefSlot?>();
         for (var i = 0; i < member.ParameterCount; i++)
         {
-            var (argument, argumentOrigin) = state.PopWithOrigin();
+            var (argument, argumentOrigin, target) = PopReferred(state, readsAddress: false);
+            targets.Add(target);
             argumentTaints.Add(argument);
             argumentOrigins.Add(argumentOrigin);
         }
         argumentTaints.Reverse();
         argumentOrigins.Reverse();
+        targets.Reverse();
         AssemblySummaryTaint? receiverTaint;
         int? receiverOrigin;
+        ByRefSlot? receiverTarget = null;
         if (opCode == OpCodes.Newobj)
         {
             // A constructed object is a new identity: its construction site is the origin.
@@ -3431,7 +3492,8 @@ public static partial class DataFlowAnalyzer
         }
         else
         {
-            (receiverTaint, receiverOrigin) = member.HasThis ? state.PopWithOrigin() : (null, null);
+            (receiverTaint, receiverOrigin, receiverTarget) =
+                member.HasThis ? PopReferred(state, instruction.Constrained is not null) : (null, null, null);
         }
 
         // The delegate object is dropped as the receiver when the Invoke is rewritten; the
@@ -3511,8 +3573,26 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token), out var calleeSummary) && calleeSummary is not null)
+        // A struct can be constructed in place, as in the body interpreter.
+        if (sanitizerPatterns.Count == 0 && member.Name == ".ctor")
         {
+            receiverTarget?.Write(state, combined);
+        }
+
+        if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token),
+                out var calleeSummary) && calleeSummary is not null)
+        {
+            foreach (var (parameter, source) in calleeSummary.RefSources)
+            {
+                if (targets.ElementAtOrDefault(parameter) is { } written)
+                {
+                    var sourceTaint = new AssemblySummaryTaint([], Sources: [source]);
+                    written.Write(state,
+                        CombineSummaryTaints(new[] { written.Read(state), sourceTaint }
+                            .OfType<AssemblySummaryTaint>()));
+                }
+            }
+
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
                 if (calleeSummary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
@@ -3642,14 +3722,40 @@ public static partial class DataFlowAnalyzer
     ///     which the copy sinks' destination rule asks. The body's signatures and the table of
     ///     where control arrives from are decoded when first asked for: few bodies hold such a copy.
     /// </summary>
-    private sealed class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
+    private sealed partial class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
     {
-        /// <summary>Stack positions one walk follows before it gives up: inspected IL is untrusted, and the arms of an argument are short.</summary>
+        /// <summary>
+        ///     Stack positions a walk follows before it gives up, unless its caller says otherwise: inspected IL is
+        ///     untrusted, and the arms of an argument are short.
+        /// </summary>
         private const int MaxPositionsFollowed = 64;
 
         private List<string>? _localTypes;
         private AssemblySignatureInfo? _signature;
         private ILookup<int, int>? _arrivals;
+
+        /// <summary>
+        ///     Whether every instruction that may have pushed the operand at <paramref name="at" />
+        ///     boxes a type <paramref name="boxesPlainValue" /> accepts or loads a <c>string</c>.
+        /// </summary>
+        public bool PushesPlainValue(int at, int depth, Func<int, bool> boxesPlainValue) =>
+            EveryPusher(at, depth, load => load.OpCode == OpCodes.Box
+                ? load.Operand is int token && boxesPlainValue(token)
+                : load.OpCode == OpCodes.Ldstr || StaticTypeOf(load) == "string");
+
+        private bool EveryPusher(int at, int depth, Func<AssemblyInstruction, bool> accepts,
+            int maxPositions = MaxPositionsFollowed)
+        {
+            try
+            {
+                return Pushers(at, depth, maxPositions) is { Count: > 0 } loads && loads.All(accepts);
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException
+                                           or ArgumentOutOfRangeException or InvalidCastException)
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         ///     The instructions that may have loaded a call's argument when each of them loads what
@@ -3683,7 +3789,7 @@ public static partial class DataFlowAnalyzer
         ///     follows, it starts where nothing pushed the operand (a handler's entry) or it holds a
         ///     stack effect the receiver scan does not model.
         /// </summary>
-        private List<AssemblyInstruction>? Pushers(int at, int depth)
+        private List<AssemblyInstruction>? Pushers(int at, int depth, int maxPositions = MaxPositionsFollowed)
         {
             var pushers = new List<AssemblyInstruction>();
             var followed = new HashSet<(int At, int Depth)>();
@@ -3696,7 +3802,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var arrivals = ArrivalsAt(operand.At);
-                if (arrivals.Count == 0 || followed.Count > MaxPositionsFollowed)
+                if (arrivals.Count == 0 || followed.Count > maxPositions)
                 {
                     return null;
                 }
@@ -4469,6 +4575,7 @@ public static partial class DataFlowAnalyzer
 
     private static IEnumerable<AssemblyInstruction> DecodeInstructions(BlobReader ilReader)
     {
+        int? constrained = null;
         while (ilReader.RemainingBytes > 0)
         {
             var offset = ilReader.Offset;
@@ -4519,7 +4626,8 @@ public static partial class DataFlowAnalyzer
                 yield break;
             }
 
-            yield return new AssemblyInstruction(offset, ilReader.Offset, opCode, operand);
+            yield return new AssemblyInstruction(offset, ilReader.Offset, opCode, operand, constrained);
+            constrained = opCode == OpCodes.Constrained ? operand as int? : null;
         }
     }
 
@@ -5316,6 +5424,77 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        private readonly Dictionary<(MetadataReader, int, int?), CalledMember?> _calledMembers = new();
+        private readonly Dictionary<(MetadataReader, TypeReferenceHandle), bool> _referencedEnums = new();
+
+        /// <summary><see cref="ReadCalledMember" />, read once for each instruction shape.</summary>
+        public CalledMember? CalledMemberOf(MetadataReader reader, int token, int? constrained)
+        {
+            if (!_calledMembers.TryGetValue((reader, token, constrained), out var called))
+            {
+                called = ReadCalledMember(reader, token, constrained, reference => IsReferencedEnum(reader, reference));
+                _calledMembers[(reader, token, constrained)] = called;
+            }
+
+            return called;
+        }
+
+        /// <summary><see cref="ReadBoxedType" /> with this context's enum lookup.</summary>
+        public OperandShape? BoxedTypeOf(MetadataReader reader, int token) =>
+            ReadBoxedType(reader, token, reference => IsReferencedEnum(reader, reference));
+
+        /// <summary>
+        ///     Whether the type a reference names is an enum, asked of its definition along the
+        ///     assembly's forwarders. False when the definition cannot be found.
+        /// </summary>
+        private bool IsReferencedEnum(MetadataReader reader, TypeReferenceHandle handle)
+        {
+            if (_referencedEnums.TryGetValue((reader, handle), out var known))
+            {
+                return known;
+            }
+
+            var found = false;
+            if (DeclaringAssemblyName(reader, handle) is { } assemblyName)
+            {
+                var fullName = QualifiedName(reader, reader.GetTypeReference(handle));
+                var outermost = fullName;
+                for (var type = reader.GetTypeReference(handle); type.ResolutionScope.Kind == HandleKind.TypeReference;)
+                {
+                    type = reader.GetTypeReference((TypeReferenceHandle)type.ResolutionScope);
+                    outermost = QualifiedName(reader, type);
+                }
+
+                TypeForwarding.Walk(assemblyName,
+                    current =>
+                    {
+                        if (ReferenceReader(current, reportMissing: false) is not { } target)
+                        {
+                            return true;
+                        }
+
+                        foreach (var definition in target.TypeDefinitions.Select(target.GetTypeDefinition))
+                        {
+                            if (QualifiedName(target, definition) == fullName)
+                            {
+                                found = DerivesFromEnum(target, definition);
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    },
+                    current => ReferenceReader(current, reportMissing: false) is { } target
+                        ? TypeForwarding.Read(target)
+                            .Where(row => string.Equals(row.FullName, outermost, StringComparison.Ordinal))
+                            .Select(row => row.Target).FirstOrDefault()
+                        : null);
+            }
+
+            _referencedEnums[(reader, handle)] = found;
+            return found;
+        }
+
         private readonly Dictionary<string, CalleeParameter[]?> _calleeParameters = new(StringComparer.Ordinal);
         private readonly Dictionary<string, MetadataReader?> _referenceReaders = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<IDisposable> _openedReferences = [];
@@ -5326,7 +5505,8 @@ public static partial class DataFlowAnalyzer
         ///     every argument as dangerous.
         /// </summary>
         public string[]? ParameterNames(MetadataReader reader, int token, AssemblyMemberInfo member) =>
-            CalleeParameters(reader, token, member, reportMissing: true) is { } parameters && !parameters.Any(parameter => string.IsNullOrEmpty(parameter.Name))
+            CalleeParameters(reader, token, member, reportMissing: true) is { } parameters &&
+            !parameters.Any(parameter => string.IsNullOrEmpty(parameter.Name))
                 ? parameters.Select(parameter => parameter.Name!).ToArray()
                 : null;
 
@@ -5336,8 +5516,10 @@ public static partial class DataFlowAnalyzer
         ///     framework; a callee elsewhere answers false, so its argument is handed over.
         /// </summary>
         public bool IsOutParameter(MetadataReader reader, int token, AssemblyMemberInfo member, int index) =>
-            (member.DeclaringAssembly is not { } declaring || declaring == OwnAssemblyName(reader) || IsFrameworkReference(declaring)) &&
-            CalleeParameters(reader, token, member, reportMissing: false) is { } parameters && index < parameters.Length && parameters[index].IsOut;
+            (member.DeclaringAssembly is not { } declaring || declaring == OwnAssemblyName(reader) ||
+             IsFrameworkReference(declaring)) &&
+            CalleeParameters(reader, token, member, reportMissing: false) is { } parameters &&
+            index < parameters.Length && parameters[index].IsOut;
 
         private HashSet<string>? _frameworkReferenceNames;
 
@@ -5346,7 +5528,8 @@ public static partial class DataFlowAnalyzer
             _frameworkReferenceNames ??= FrameworkReferences.ForTree(basePath).References
                 .Select(entry => Path.GetFileNameWithoutExtension(entry.Reference.FilePath ?? entry.Key))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return FrameworkReferences.IsFrameworkAssemblyName(assemblyName) || _frameworkReferenceNames.Contains(assemblyName);
+            return FrameworkReferences.IsFrameworkAssemblyName(assemblyName) ||
+                _frameworkReferenceNames.Contains(assemblyName);
         }
 
         /// <summary>
@@ -5355,7 +5538,8 @@ public static partial class DataFlowAnalyzer
         ///     framework reference set), following type forwarders. Null when the definition cannot
         ///     be found.
         /// </summary>
-        private CalleeParameter[]? CalleeParameters(MetadataReader reader, int token, AssemblyMemberInfo member, bool reportMissing)
+        private CalleeParameter[]? CalleeParameters(MetadataReader reader, int token, AssemblyMemberInfo member,
+            bool reportMissing)
         {
             var handle = MetadataTokens.EntityHandle(token);
             if (handle.Kind == HandleKind.MethodSpecification)
@@ -5373,15 +5557,11 @@ public static partial class DataFlowAnalyzer
                 return null;
             }
 
-            if (_calleeParameters.TryGetValue(member.Symbol, out var cached) && (cached is not null || !reportMissing))
-            {
-                return cached;
-            }
-
             CalleeParameter[]? parameters = null;
             try
             {
                 var reference = reader.GetMemberReference((MemberReferenceHandle)handle);
+                var name = reader.GetString(reference.Name);
                 var parent = reference.Parent;
                 if (parent.Kind == HandleKind.TypeSpecification)
                 {
@@ -5393,10 +5573,25 @@ public static partial class DataFlowAnalyzer
                     }
                 }
 
+                // A method of a generic type this assembly declares: the reference names the definition itself.
+                if (parent.Kind == HandleKind.TypeDefinition)
+                {
+                    return ParametersAmong(reader, reader.GetTypeDefinition((TypeDefinitionHandle)parent), name,
+                        member);
+                }
+
+                if (_calleeParameters.TryGetValue(member.Symbol, out var cached) &&
+                    (cached is not null || !reportMissing))
+                {
+                    return cached;
+                }
+
                 if (parent.Kind == HandleKind.TypeReference && DeclaringAssemblyName(reader, parent) is { } assemblyName)
                 {
                     var type = reader.GetTypeReference((TypeReferenceHandle)parent);
-                    parameters = FindCalleeParameters(assemblyName, reader.GetString(type.Namespace), reader.GetString(type.Name), member, reportMissing);
+                    parameters = FindCalleeParameters(assemblyName, reader.GetString(type.Namespace),
+                        reader.GetString(type.Name),
+                        name, member, reportMissing);
                 }
             }
             catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentException)
@@ -5413,7 +5608,8 @@ public static partial class DataFlowAnalyzer
         ///     names or along its forwarders (<see cref="TypeForwarding.Walk" />): a facade forwards
         ///     the type to the assembly that implements it.
         /// </summary>
-        private CalleeParameter[]? FindCalleeParameters(string assemblyName, string typeNamespace, string typeName, AssemblyMemberInfo member, bool reportMissing)
+        private CalleeParameter[]? FindCalleeParameters(string assemblyName, string typeNamespace, string typeName,
+            string name, AssemblyMemberInfo member, bool reportMissing)
         {
             CalleeParameter[]? parameters = null;
             var fullName = TypeForwarding.FullName(typeNamespace, typeName);
@@ -5425,7 +5621,7 @@ public static partial class DataFlowAnalyzer
                         return true;
                     }
 
-                    var (found, foundParameters) = CalleeParametersIn(target, typeNamespace, typeName, member);
+                    var (found, foundParameters) = CalleeParametersIn(target, typeNamespace, typeName, name, member);
                     parameters = foundParameters;
                     return found;
                 },
@@ -5435,46 +5631,83 @@ public static partial class DataFlowAnalyzer
             return parameters;
         }
 
-        /// <summary>Whether <paramref name="target" /> declares the type, and the member's parameters when its candidates agree on them.</summary>
-        private static (bool Found, CalleeParameter[]? Parameters) CalleeParametersIn(MetadataReader target, string typeNamespace, string typeName, AssemblyMemberInfo member)
+        /// <summary>
+        ///     Whether <paramref name="target" /> declares the type, and the member's parameters when its
+        ///     candidates agree on them.
+        /// </summary>
+        private static (bool Found, CalleeParameter[]? Parameters) CalleeParametersIn(MetadataReader target,
+            string typeNamespace, string typeName, string name, AssemblyMemberInfo member)
         {
             foreach (var typeHandle in target.TypeDefinitions)
             {
                 var type = target.GetTypeDefinition(typeHandle);
-                if (!target.StringComparer.Equals(type.Name, typeName) || !target.StringComparer.Equals(type.Namespace, typeNamespace))
+                if (target.StringComparer.Equals(type.Name, typeName) &&
+                    target.StringComparer.Equals(type.Namespace, typeNamespace))
                 {
-                    continue;
+                    return (true, ParametersAmong(target, type, name, member));
                 }
-
-                var candidates = type.GetMethods()
-                    .Where(methodHandle => target.StringComparer.Equals(target.GetMethodDefinition(methodHandle).Name, member.Name))
-                    .Select(methodHandle => (Handle: methodHandle, Signature: ReadSignatureInfo(target, target.GetMethodDefinition(methodHandle).Signature, target.GetMethodDefinition(methodHandle).Attributes)))
-                    .Where(candidate => candidate.Signature.ParameterCount == member.ParameterCount)
-                    .ToList();
-                var exact = candidates.Where(candidate => member.Symbol.Contains($".{member.Name}({string.Join(',', candidate.Signature.ParameterTypes)})", StringComparison.Ordinal)).ToList();
-                var chosen = exact.Count > 0 ? exact : candidates;
-                var parameters = chosen.Select(candidate => ParametersOf(target, candidate.Handle)).ToList();
-                return (true, parameters.Count > 0 && parameters.All(candidate => candidate.SequenceEqual(parameters[0])) ? parameters[0] : null);
             }
 
             return (false, null);
         }
 
+        /// <summary>
+        ///     The parameters of the type's methods of that name and signature, when they agree.
+        ///     The reference's own name is compared, since a generic method's carries its arguments.
+        /// </summary>
+        private static CalleeParameter[]? ParametersAmong(MetadataReader target, TypeDefinition type, string name,
+            AssemblyMemberInfo member)
+        {
+            var candidates = type.GetMethods()
+                .Where(handle => target.StringComparer.Equals(target.GetMethodDefinition(handle).Name, name))
+                .Select(handle => (Handle: handle, Method: target.GetMethodDefinition(handle)))
+                .Select(method => (method.Handle,
+                    Signature: ReadSignatureInfo(target, method.Method.Signature, method.Method.Attributes)))
+                .Where(candidate => candidate.Signature.ParameterCount == member.ParameterCount)
+                .ToList();
+            var exact = candidates.Where(candidate =>
+                candidate.Signature.ParameterTypes.SequenceEqual(member.RenderedParameterTypes,
+                    StringComparer.Ordinal)).ToList();
+            var chosen = exact.Count > 0 ? exact : candidates;
+            var parameters = chosen.Select(candidate => ParametersOf(target, candidate.Handle)).ToList();
+            return parameters.Count > 0 && parameters.All(candidate => candidate.SequenceEqual(parameters[0]))
+                ? parameters[0]
+                : null;
+        }
+
         private static CalleeParameter[] ParametersOf(MetadataReader reader, MethodDefinitionHandle handle)
         {
             var method = reader.GetMethodDefinition(handle);
-            var count = ReadSignatureInfo(reader, method.Signature, method.Attributes).ParameterCount;
-            var parameters = new CalleeParameter[count];
+            var signature = ReadSignatureInfo(reader, method.Signature, method.Attributes);
+            var parameters = new CalleeParameter[signature.ParameterCount];
             foreach (var parameterHandle in method.GetParameters())
             {
                 var parameter = reader.GetParameter(parameterHandle);
-                if (parameter.SequenceNumber > 0 && parameter.SequenceNumber <= count)
+                var index = parameter.SequenceNumber - 1;
+                if (index >= 0 && index < parameters.Length)
                 {
-                    parameters[parameter.SequenceNumber - 1] = new CalleeParameter(reader.GetString(parameter.Name), IsOutOnly(parameter.Attributes));
+                    // [Out] on a parameter passed by value changes nothing about what the callee reads.
+                    var byReference = index < signature.ParameterTypes.Count &&
+                        signature.ParameterTypes[index].EndsWith('&');
+                    parameters[index] = new CalleeParameter(ReadParameterName(reader, parameter),
+                        byReference && IsOutOnly(parameter.Attributes));
                 }
             }
 
             return parameters;
+        }
+
+        /// <summary>A damaged name costs only itself: the parameter still says whether it is <c>out</c>.</summary>
+        private static string? ReadParameterName(MetadataReader reader, System.Reflection.Metadata.Parameter parameter)
+        {
+            try
+            {
+                return reader.GetString(parameter.Name);
+            }
+            catch (BadImageFormatException)
+            {
+                return null;
+            }
         }
 
         /// <summary>A referenced assembly's metadata: an analyzed tree's own copy first (packages in <c>bin/</c>), then the framework reference set.</summary>
@@ -5706,6 +5939,22 @@ public static partial class DataFlowAnalyzer
             return _purlResolver.TryGetFrameworkBoundName(referencedAssembly, out var boundName)
                 ? _purlResolver.Resolve(boundName, null, symbol, method.Namespace, typeName, assemblyPath, boundToTreeAssembly: true)
                 : _purlResolver.Resolve(method.AssemblyName, Path.GetFileName(assemblyPath), symbol, method.Namespace, typeName, assemblyPath);
+        }
+
+        /// <summary>What a joined run may have missed in a method, if anything.</summary>
+        public void RecordJoinLosses(string interpreter, string method, bool cutShort, bool lostPlaces)
+        {
+            if (cutShort)
+            {
+                RecordDiagnostic($"{interpreter} hit the joined-run limit in {method}; " +
+                                 "results for this method are incomplete.");
+            }
+
+            if (lostPlaces)
+            {
+                RecordDiagnostic($"{interpreter} joined references to different places in {method}; " +
+                                 "results for this method may be incomplete.");
+            }
         }
 
         public DataFlowNode AddNode(string kind, string name, AssemblyMethodInfo method, string assemblyPath, bool isSource, bool isSink, IReadOnlyCollection<DataFlowPattern> matchedPatterns, string? category, string? symbol, string? typeName, string? code, int ilOffset, string? referencedAssembly = null)
@@ -5953,7 +6202,11 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand);
+    /// <summary>
+    ///     One instruction; <c>Constrained</c> is the type token of a <c>constrained.</c> prefix before it.
+    /// </summary>
+    private sealed record AssemblyInstruction(int Offset, int NextOffset, OpCode OpCode, object? Operand,
+        int? Constrained = null);
     private sealed record AssemblySignatureInfo(int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string> ParameterTypes);
     internal sealed record AssemblyMemberInfo(string Symbol, string Name, string ContainingType, int ParameterCount, bool HasThis, bool ReturnsVoid, string ReturnType, IReadOnlyList<string>? ParameterTypes = null, string? ReferencedAssembly = null, string? DeclaringAssembly = null)
     {
@@ -6042,6 +6295,16 @@ public static partial class DataFlowAnalyzer
         /// <summary>Members of the receiver whose value reaches a sink, with the sink's category (<c>Go() =&gt; Process.Start(command)</c>).</summary>
         public List<(AssemblyFieldRef Field, string Category)> SinkFields { get; } = [];
 
+        /// <summary>Sources the method writes through a by-reference parameter (<c>out value</c>).</summary>
+        public List<(int Parameter, DataFlowPattern Source)> RefSources { get; } = [];
+
+        public bool AddRefSource(int parameter, DataFlowPattern source)
+        {
+            if (RefSources.Contains((parameter, source))) return false;
+            RefSources.Add((parameter, source));
+            return true;
+        }
+
         public bool AddSinkField(AssemblyFieldRef field, string category)
         {
             if (SinkFields.Any(existing => existing.Field.Key == field.Key && existing.Category == category)) return false;
@@ -6103,6 +6366,7 @@ public static partial class DataFlowAnalyzer
             foreach (var pattern in other.ReturnSources) changed |= AddReturnSource(pattern);
             foreach (var (parameter, field) in other.FieldStores) changed |= AddFieldStore(parameter, field);
             foreach (var (field, category) in other.SinkFields) changed |= AddSinkField(field, category);
+            foreach (var (parameter, source) in other.RefSources) changed |= AddRefSource(parameter, source);
             if (!SinkCategories.SequenceEqual(other.SinkCategories, StringComparer.OrdinalIgnoreCase))
             {
                 SinkCategories.Clear();
@@ -6330,7 +6594,9 @@ public static partial class DataFlowAnalyzer
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((System.Collections.IEnumerable)summaries).GetEnumerator();
     }
 
-    private sealed class AssemblyMethodState(List<AssemblyTaint?> stack, Dictionary<int, AssemblyTaint?> locals, Dictionary<int, AssemblyTaint?> arguments) : IFlowState<AssemblyMethodState, AssemblyTaint>
+    private sealed partial class AssemblyMethodState(List<AssemblyTaint?> stack, Dictionary<int, AssemblyTaint?> locals,
+        Dictionary<int, AssemblyTaint?> arguments)
+        : IFlowState<AssemblyMethodState, AssemblyTaint>, IReferenceState<AssemblyTaint>
     {
         public IlRegionState<AssemblyTaint> Regions { get; private init; } = new();
 
@@ -6431,7 +6697,7 @@ public static partial class DataFlowAnalyzer
             return clone;
         }
         public string Signature(TaintKeys keys) =>
-            string.Join('|', Stack.Select(keys.KeyOf)) +
+            StackSignature(Stack, Origins, keys.KeyOf) +
             ";L=" + SlotSignature(Locals, LocalOrigins, keys.KeyOf) +
             ";A=" + SlotSignature(Arguments, ArgumentOrigins, keys.KeyOf) +
             FieldSignature(keys) + Regions.Signature(keys.KeyOf);
@@ -6455,7 +6721,9 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private sealed class AssemblySummaryState(List<AssemblySummaryTaint?> stack, Dictionary<int, AssemblySummaryTaint?> locals, Dictionary<int, AssemblySummaryTaint?> arguments) : IFlowState<AssemblySummaryState, AssemblySummaryTaint>
+    private sealed partial class AssemblySummaryState(List<AssemblySummaryTaint?> stack,
+        Dictionary<int, AssemblySummaryTaint?> locals, Dictionary<int, AssemblySummaryTaint?> arguments)
+        : IFlowState<AssemblySummaryState, AssemblySummaryTaint>, IReferenceState<AssemblySummaryTaint>
     {
         public IlRegionState<AssemblySummaryTaint> Regions { get; private init; } = new();
 
@@ -6528,7 +6796,11 @@ public static partial class DataFlowAnalyzer
             foreach (var slot in Arguments.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Arguments[slot] = replacement;
         }
 
-        public string Signature() => string.Join('|', Stack.Select(SummaryTaintSignature)) + ";L=" + SlotSignature(Locals, LocalOrigins, SummaryTaintSignature) + ";A=" + SlotSignature(Arguments, ArgumentOrigins, SummaryTaintSignature) + Regions.Signature(SummaryTaintSignature) +
+        public string Signature() =>
+            StackSignature(Stack, Origins, SummaryTaintSignature) +
+            ";L=" + SlotSignature(Locals, LocalOrigins, SummaryTaintSignature) +
+            ";A=" + SlotSignature(Arguments, ArgumentOrigins, SummaryTaintSignature) +
+            Regions.Signature(SummaryTaintSignature) +
             // Two paths whose delegate-construction sites differ, or that hold such a delegate
             // in different places, must not share a state: the Invoke rewrite reads both, so a
             // collapsed pair would answer by visit order. Other origins decide nothing in a
@@ -6579,9 +6851,31 @@ public static partial class DataFlowAnalyzer
         public bool IsAddress => LocalSlot is not null || ArgumentSlot is not null;
         public static AssemblyTaint LocalAddress(int slot) => new([], [], [], LocalSlot: slot);
         public static AssemblyTaint ArgumentAddress(int slot) => new([], [], [], ArgumentSlot: slot);
+
+        // A `with` copy takes this along, so it must not change NodeIds.
+        private HashSet<string>? _nodes;
+
+        private HashSet<string> Nodes => _nodes ??= NodeIds.ToHashSet(StringComparer.Ordinal);
+
+        /// <summary>Whether <paramref name="other" /> adds nothing to this value.</summary>
+        public bool Covers(AssemblyTaint other)
+        {
+            foreach (var nodeId in other.NodeIds)
+            {
+                if (!Nodes.Contains(nodeId)) return false;
+            }
+
+            foreach (var category in SanitizedFor ?? [])
+            {
+                if (!other.IsSanitizedFor(category)) return false;
+            }
+
+            return true;
+        }
+
         public AssemblyTaint Append(string nodeId)
         {
-            if (NodeIds.Contains(nodeId, StringComparer.Ordinal))
+            if (Nodes.Contains(nodeId))
             {
                 return this;
             }
@@ -6599,7 +6893,22 @@ public static partial class DataFlowAnalyzer
     ///     telling the two apart multiplied the states of a body with many branches.
     /// </summary>
     private static string SlotSignature<TTaint>(Dictionary<int, TTaint?> slots, Dictionary<int, int> origins, Func<TTaint?, string> taintSignature) where TTaint : class =>
-        string.Join(',', slots.Where(slot => slot.Value is not null || origins.ContainsKey(slot.Key)).OrderBy(slot => slot.Key).Select(slot => $"{slot.Key}:{taintSignature(slot.Value)}"));
+        string.Join(',', slots.Where(slot => slot.Value is not null || origins.ContainsKey(slot.Key))
+            .OrderBy(slot => slot.Key)
+            .Select(slot => $"{slot.Key}:{taintSignature(slot.Value)}{ReferenceSignature(origins, slot.Key)}"));
+
+    /// <summary>The stack of a visit signature, with the slot each reference on it points at.</summary>
+    private static string StackSignature<TTaint>(List<TTaint?> stack, List<int?> origins,
+        Func<TTaint?, string> taintSignature) where TTaint : class =>
+        string.Join('|', stack.Select((taint, index) => origins[index] is { } origin && origin < 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{taintSignature(taint)}@{origin}")
+            : taintSignature(taint)));
+
+    /// <summary>Which slot a reference held in <paramref name="slot" /> points at.</summary>
+    private static string ReferenceSignature(Dictionary<int, int> origins, int slot) =>
+        origins.TryGetValue(slot, out var origin) && origin < 0
+            ? string.Create(CultureInfo.InvariantCulture, $"@{origin}")
+            : string.Empty;
 
     private static string TaintSignature(AssemblyTaint? taint) => taint switch
     {
@@ -6652,7 +6961,7 @@ public static partial class DataFlowAnalyzer
     // Only parameters (and whether a source is held) tell summary states apart: field reads are
     // on almost every path of an instance method, and telling states apart by them ran large
     // package bodies into the state budget. A field read joins whichever state reaches it first.
-    private static string SummaryTaintSignature(AssemblySummaryTaint? taint) => taint is null || taint.ParameterIndexes.Count == 0 && (taint.Sources?.Count ?? 0) == 0
-        ? "_"
+    private static string SummaryTaintSignature(AssemblySummaryTaint? taint) =>
+        taint is null || taint.ParameterIndexes.Count == 0 && (taint.Sources?.Count ?? 0) == 0 ? "_"
         : string.Join('+', taint.ParameterIndexes.Order()) + (taint.Sources is { Count: > 0 } ? "s" : string.Empty);
 }

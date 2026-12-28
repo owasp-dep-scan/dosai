@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Depscan.Assemblies;
 using Depscan.DataFlow;
 using Depscan.Infrastructure;
 using Depscan.Model;
@@ -862,12 +863,10 @@ public static partial class CryptoAnalyzer
                 continue;
             }
             UpdateTextContext(line, language, ref currentNamespace, ref currentClass, ref currentMethod);
-            if (!IsLikelyDeclarationLine(line, language))
+            foreach (var (symbol, column) in SymbolUses(line, language, index, binding, file, result))
             {
-                foreach (var (symbol, column) in SymbolUses(line, language, index, binding, file, result))
-                {
-                    RecordCryptoUse(symbol, line, basePath, file, index + 1, column, currentNamespace, currentClass, currentMethod, reachability, result, source: language);
-                }
+                RecordCryptoUse(symbol, line, basePath, file, index + 1, column, currentNamespace,
+                    currentClass, currentMethod, reachability, result, source: language);
             }
 
             DetectLiteralMaterial(line, basePath, file, index + 1, currentNamespace, currentClass, currentMethod, reachability, result);
@@ -877,43 +876,40 @@ public static partial class CryptoAnalyzer
 
     /// <summary>
     ///     The crypto words of one line with their columns, one per name. With a syntax tree
-    ///     each match is judged where it stands, and a name is taken at its first match that
-    ///     counts; without one, a name is taken where its text first occurs.
+    ///     each match is judged where it stands, a name is taken at its first match that counts,
+    ///     and a string literal gives the algorithms its whole value names; without one, a name
+    ///     is taken where its text first occurs. A line that looks like a declaration gives only
+    ///     what its literals name, as those are read from the syntax tree.
     /// </summary>
     private static IEnumerable<(string Symbol, int Column)> SymbolUses(string line, string language, int lineIndex, FallbackBinding? binding, string file, CryptoAnalysisResult result)
     {
+        bool IsClassified(string symbol) =>
+            result.ArgumentClassifiedTokens.Contains((file, lineIndex + 1, symbol.ToUpperInvariant()));
+
+        var declaration = IsLikelyDeclarationLine(line, language);
         if (binding is null)
         {
-            foreach (var symbol in ExtractSymbolCandidates(line, language))
-            {
-                if (!result.ArgumentClassifiedTokens.Contains((file, lineIndex + 1, symbol.ToUpperInvariant())))
-                {
-                    yield return (symbol, Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1));
-                }
-            }
-
-            yield break;
+            return (declaration ? [] : ExtractSymbolCandidates(line, language))
+                .Where(symbol => !IsClassified(symbol))
+                .Select(symbol => (symbol, Math.Max(1, line.IndexOf(symbol, StringComparison.Ordinal) + 1)));
         }
 
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var judged = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match match in ManagedApiRegex().Matches(line))
+        return (declaration ? [] : ManagedApiRegex().Matches(line).AsEnumerable())
+            .Select(match => (Symbol: match.Value, Column: match.Index + 1, Match: (Match?)match))
+            .Concat(binding.LiteralNames(lineIndex).Select(name => (name.Symbol, name.Column, Match: (Match?)null)))
+            .OrderBy(candidate => candidate.Column)
+            .Where(candidate => !taken.Contains(candidate.Symbol) && !IsClassified(candidate.Symbol)
+                && (candidate.Match is null || !IsNotAUse(candidate.Match))
+                && taken.Add(candidate.Symbol))
+            .Select(candidate => (candidate.Symbol, candidate.Column));
+
+        bool IsNotAUse(Match match)
         {
-            var symbol = match.Value;
-            if (taken.Contains(symbol) || result.ArgumentClassifiedTokens.Contains((file, lineIndex + 1, symbol.ToUpperInvariant())))
-            {
-                continue;
-            }
-
-            var count = judged.GetValueOrDefault(symbol);
-            judged[symbol] = count + 1;
-            if (count < MaxJudgedMatches && binding.IsNotAUse(lineIndex, match))
-            {
-                continue;
-            }
-
-            taken.Add(symbol);
-            yield return (symbol, match.Index + 1);
+            var count = judged.GetValueOrDefault(match.Value);
+            judged[match.Value] = count + 1;
+            return count < MaxJudgedMatches && binding.IsNotAUse(lineIndex, match);
         }
     }
 
@@ -922,19 +918,6 @@ public static partial class CryptoAnalyzer
     ///     match past them keeps the text judgement, so a hostile line costs a bound.
     /// </summary>
     private const int MaxJudgedMatches = 256;
-
-    /// <summary>The longest string literal that is read as an algorithm name.</summary>
-    private const int MaxAlgorithmNameLength = 128;
-
-    /// <summary>The words <see cref="ManagedApiRegex" /> matches that name an algorithm: a string literal that names one is a use.</summary>
-    private static readonly HashSet<string> AlgorithmNames = new(StringComparer.Ordinal)
-    {
-        "AesGcm", "AesCcm", "Aes", "DES", "TripleDES", "RC2", "MD5", "SHA1", "SHA256", "SHA384", "SHA512", "RSA", "DSA",
-        "ECDsa", "ECDiffieHellman", "X25519DiffieHellman", "X25519", "HMACMD5", "HMACSHA1", "HMACSHA256", "HMACSHA384",
-        "HMACSHA512", "HMACSHA3_256", "HMACSHA3_384", "HMACSHA3_512", "Kmac128", "Kmac256", "KmacXof128", "KmacXof256",
-        "HKDF", "SHA3_256", "SHA3_384", "SHA3_512", "Shake128", "Shake256", "Rijndael", "ChaCha20Poly1305",
-        "CompositeMLKem", "CompositeMLDsa", "MLDsa", "MLKem", "SlhDsa", "Hpke"
-    };
 
     /// <summary>
     ///     What the syntax tree of one file says about the words the line fallback matched
@@ -946,11 +929,12 @@ public static partial class CryptoAnalyzer
         private readonly SourceText _text = tree.GetText();
         private List<int>? _lineStarts;
         private List<TextSpan>? _nameOfOperands;
+        private ILookup<int, (string Symbol, int Column)>? _literalNames;
 
         /// <summary>
         ///     Whether a match is known not to be a use of a crypto API: a name bound outside
-        ///     the crypto framework, a word of a string that is more than an algorithm name, a
-        ///     <c>nameof</c> operand, or directive text. A name that binds to nothing and text
+        ///     the crypto framework, a word of a string (<see cref="LiteralNames" /> reads those),
+        ///     a <c>nameof</c> operand, or directive text. A name that binds to nothing and text
         ///     in an inactive block are not known.
         /// </summary>
         public bool IsNotAUse(int lineIndex, Match match)
@@ -975,9 +959,9 @@ public static partial class CryptoAnalyzer
                 return true;
             }
 
-            if (IsStringText(token))
+            if (CryptoLiteralNames.IsStringText(token))
             {
-                return !IsAlgorithmName(token, match.Value);
+                return true;
             }
 
             // A member too deep to bind keeps the text judgement, as its operations are skipped.
@@ -1042,41 +1026,12 @@ public static partial class CryptoAnalyzer
             || node is CSharpSyntax.InvocationExpressionSyntax { Expression: CSharpSyntax.IdentifierNameSyntax { Identifier.Text: "nameof" }, ArgumentList.Arguments.Count: 1 } invocation
             && (!OperationDepthGuard.IsSafe(invocation) || model.GetSymbolInfo(invocation).Symbol is null);
 
-        private static bool IsStringText(SyntaxToken token) => token.RawKind is
-            (int)CSharpSyntaxKind.StringLiteralToken or (int)CSharpSyntaxKind.Utf8StringLiteralToken
-            or (int)CSharpSyntaxKind.SingleLineRawStringLiteralToken or (int)CSharpSyntaxKind.MultiLineRawStringLiteralToken
-            or (int)CSharpSyntaxKind.Utf8SingleLineRawStringLiteralToken or (int)CSharpSyntaxKind.Utf8MultiLineRawStringLiteralToken
-            or (int)CSharpSyntaxKind.InterpolatedStringTextToken
-            or (int)VisualBasicSyntaxKind.StringLiteralToken or (int)VisualBasicSyntaxKind.InterpolatedStringTextToken;
-
-        /// <summary>
-        ///     Whether the whole value of the literal is an algorithm name that holds the matched
-        ///     one: the name itself, the full name <c>CryptoConfig</c> takes, or a name that
-        ///     <see cref="CryptoTransformationName" /> reads, as in <c>HMAC-SHA1</c> or
-        ///     <c>DES/ECB/PKCS7Padding</c>. An interpolated string has a value only when its one
-        ///     part is text.
-        /// </summary>
-        private static bool IsAlgorithmName(SyntaxToken token, string name)
+        /// <summary>The algorithms that the string literals name on one line, with their columns.</summary>
+        public IEnumerable<(string Symbol, int Column)> LiteralNames(int lineIndex)
         {
-            if (token.Parent is CSharpSyntax.InterpolatedStringTextSyntax text
-                    && !(text.Parent is CSharpSyntax.InterpolatedStringExpressionSyntax { Contents.Count: 1 })
-                || token.Parent is VisualBasicSyntax.InterpolatedStringTextSyntax basicText
-                    && !(basicText.Parent is VisualBasicSyntax.InterpolatedStringExpressionSyntax { Contents.Count: 1 })
-                // The format of an interpolation, {value:DES}, is not a string of its own.
-                || token.Parent is CSharpSyntax.InterpolationFormatClauseSyntax
-                    or VisualBasicSyntax.InterpolationFormatClauseSyntax)
-            {
-                return false;
-            }
-
-            var value = token.ValueText;
-            if (!AlgorithmNames.Contains(name) || value.Length > MaxAlgorithmNameLength)
-            {
-                return false;
-            }
-
-            return value == "System.Security.Cryptography." + name
-                || CryptoTransformationName.Names(value, name, AlgorithmNames);
+            _lineStarts ??= LineStarts(_text);
+            _literalNames ??= new CryptoLiteralNames(model, tree, _lineStarts).Read();
+            return _literalNames[lineIndex];
         }
 
         /// <summary>
@@ -2041,7 +1996,10 @@ public static partial class CryptoAnalyzer
         if (HasCryptoToken(symbolText, "HKDF")) return Classify("HKDF", "kdf", "strong", "key-derivation", "RFC 5869");
         if (HasCryptoToken(symbolText, "PasswordDeriveBytes"))
             return Classify("PBKDF1", "kdf", "weak", "key-derivation", "PKCS#5", rule: "DOSAI-CRYPTO-WEAK-KDF", severity: "Medium", summary: "PasswordDeriveBytes (PBKDF1) key derivation was detected.", recommendation: "Use Rfc2898DeriveBytes.Pbkdf2 with SHA-256 or stronger and a high iteration count.");
-        if (HasCryptoToken(symbolText, "Rfc2898DeriveBytes", "PKCS5_PBKDF2_HMAC")) return Classify("PBKDF2", "kdf", "acceptable", "key-derivation", "PKCS#5");
+        if (symbolText == "PBKDF2" || HasCryptoToken(symbolText, "Rfc2898DeriveBytes", "PKCS5_PBKDF2_HMAC"))
+        {
+            return Classify("PBKDF2", "kdf", "acceptable", "key-derivation", "PKCS#5");
+        }
         if (HasCryptoToken(symbolText, "Shake128", "Shake256")) return Classify("SHAKE", "xof", "strong", "hash", "FIPS 202");
         if (HasCryptoToken(symbolText, "SHA3_256", "SHA3_384", "SHA3_512")) return Classify("SHA-3", "hash", "strong", "hash", "FIPS 202");
         if (HasCryptoToken(symbolText, "MD5", "EVP_md5", "digest::digest") || codeText.Contains("algo = \"md5\"", StringComparison.OrdinalIgnoreCase))
@@ -2049,7 +2007,7 @@ public static partial class CryptoAnalyzer
         if (HasCryptoToken(symbolText, "SHA1", "SHA1CryptoServiceProvider", "EVP_sha1") || codeText.Contains("algo = \"sha1\"", StringComparison.OrdinalIgnoreCase))
             return Classify("SHA-1", "hash", "weak", rule: "DOSAI-CRYPTO-WEAK-HASH-SHA1", severity: "Medium", summary: "SHA-1 hashing was detected.", recommendation: "Use SHA-256 or stronger, unless required only for legacy non-security identifiers.");
         if (HasCryptoToken(symbolText, "Rijndael", "RijndaelManaged")) return Classify("AES", "symmetric", "acceptable", "encrypt/decrypt", "NIST");
-        if (HasCryptoToken(symbolText, "DES", "TripleDES", "RC2", "EVP_des", "EVP_rc4"))
+        if (HasCryptoToken(symbolText, "DES", "TripleDES", "RC2", "RC4", "EVP_des", "EVP_rc4"))
             return Classify(symbolText.Contains("Triple", StringComparison.OrdinalIgnoreCase) ? "3DES" : "DES/RC2/RC4", "symmetric", "weak", rule: "DOSAI-CRYPTO-WEAK-CIPHER", severity: "High", summary: "Weak or legacy symmetric cipher was detected.", recommendation: "Use AES-GCM or another approved authenticated encryption mode.");
         if (HasCryptoToken(symbolText, "AesGcm", "AES_gcm", "EVP_aes_256_gcm")) return Classify("AES-GCM", "symmetric", "strong", "encrypt/decrypt", "NIST");
         if (HasCryptoToken(symbolText, "AesCcm", "AES_ccm")) return Classify("AES-CCM", "symmetric", "strong", "encrypt/decrypt", "NIST");
@@ -3186,6 +3144,11 @@ public static partial class CryptoAnalyzer
         {
             diagnostics ??= [];
             if (slice is null) return Empty;
+            // Reachability is matched against the assembly rows, so what they lack is said here too.
+            diagnostics.AddRange((slice.Diagnostics ?? [])
+                .Where(line => line.StartsWith(AssemblyInventoryLosses.Prefix, StringComparison.Ordinal))
+                .Except(diagnostics, StringComparer.Ordinal)
+                .ToList());
             var methods = slice.Methods ?? [];
             var callGraph = slice.CallGraph ?? new CallGraph();
             var entryPoints = slice.EntryPoints ?? [];

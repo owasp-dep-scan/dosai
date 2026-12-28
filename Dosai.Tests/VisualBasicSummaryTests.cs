@@ -199,7 +199,10 @@ public sealed class VisualBasicSummaryTests
         using var tree = Tree("vb-extensions", source);
 
         Assert.Equal(
-            ["AsArgument:LaunchSecond", "ByFullName:Launch", "OnReceiver:Launch", "Returned:Start", "ThroughTwo:LaunchLater", "WrittenBack:Start"],
+            [
+                "AsArgument:LaunchSecond", "ByFullName:Launch", "OnReceiver:Launch", "Returned:Start",
+                "ThroughTwo:LaunchLater", "WrittenBack:Start"
+            ],
             Flows(tree).Select(flow => $"{flow.Sink.MethodName}:{flow.Sink.Name}").Order(StringComparer.Ordinal));
     }
 

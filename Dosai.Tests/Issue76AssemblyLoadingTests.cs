@@ -453,8 +453,8 @@ public sealed class Issue76AssemblyLoadingTests
     ///     The inspection loop before issue #76 (one collectible
     ///     <see cref="InspectionAssemblyLoadContext" /> per assembly, unloaded per file), kept
     ///     as the independent reference the shared per-directory contexts must reproduce. It
-    ///     keeps the pipeline's exception handlers (a load failure part-way through an assembly
-    ///     keeps the members already added) and drops only debug logging and console output.
+    ///     keeps the pipeline's exception handling (a member that cannot be read costs that member
+    ///     only) and drops only debug logging, diagnostics and console output.
     ///     Shared-framework probing is the running runtime's directory alone, not
     ///     <c>GetSharedFrameworkProbingPaths</c>: the fixtures reference nothing beyond the core
     ///     library, so the two agree there and nowhere else.
@@ -498,44 +498,28 @@ public sealed class Issue76AssemblyLoadingTests
 
                 foreach (var type in types)
                 {
-                    foreach (var method in type.GetMethods())
-                    {
-                        if ($"{method.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" != fileName) continue;
-
-                        var parameters = method.GetParameters().Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
-                        var paramString = string.Join(",", parameters);
-                        var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
-                        var className = method.DeclaringType?.Name ?? "UnknownType";
-                        var ns = method.DeclaringType?.Namespace ?? "";
-                        var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
-                        if (method.Name is ".ctor" or ".cctor")
-                        {
-                            assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
-                        }
-
-                        var methodParams = method.GetParameters().Select(p => new Parameter
-                        {
-                            Name = p.Name,
-                            Type = p.ParameterType.FullName ?? p.ParameterType.Name,
-                            TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
-                            IsGenericParameter = p.ParameterType.IsGenericParameter
-                        }).ToList();
-
-                        var genericParameters = method.IsGenericMethodDefinition
-                            ? method.GetGenericArguments().Select(t => t.Name).ToList()
-                            : [];
-
-                        assemblyMethods.Add(CreateMethodObjectFromMember(
-                        method, assemblyFilePath, path, fileName, method.Attributes.ToString(), method.Name, returnType,
-                            methodParams, method.MetadataToken, assemblySignature,
-                            method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters
-                        ));
-                    }
+                    bool Declared(Module module) =>
+                        $"{module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName;
+                    AddEach(assemblyMethods, type.GetMethods(), method => Declared(method.Module),
+                        method => ReferenceMethodRow(method, assemblyFilePath, path, fileName));
                     processedAssemblyIdentities.Add(assembly.FullName!);
-                    assemblyMethods.AddRange(from ctor in type.GetConstructors() where $"{ctor.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName let ctorParams = ctor.GetParameters().Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName }).ToList() let assemblySignature = $"{ctor.DeclaringType?.Name}" select CreateMethodObjectFromMember(ctor, assemblyFilePath, path, fileName, ctor.Attributes.ToString(), ".ctor", "Void", ctorParams, ctor.MetadataToken, assemblySignature));
-                    assemblyMethods.AddRange(from prop in type.GetProperties() where $"{prop.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(prop, assemblyFilePath, path, fileName, "Property", prop.Name, prop.PropertyType.Name, []));
-                    assemblyMethods.AddRange(from field in type.GetFields() where $"{field.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(field, assemblyFilePath, path, fileName, field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
-                    assemblyMethods.AddRange(from evt in type.GetEvents() where $"{evt.Module.Assembly.GetName().Name}{Constants.AssemblyExtension}" == fileName select CreateMethodObjectFromMember(evt, assemblyFilePath, path, fileName, evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
+                    AddEach(assemblyMethods, type.GetConstructors(), ctor => Declared(ctor.Module),
+                        ctor => CreateMethodObjectFromMember(ctor, assemblyFilePath, path, fileName,
+                            ctor.Attributes.ToString(), ".ctor", "Void",
+                            ctor.GetParameters()
+                                .Select(p => new Parameter { Name = p.Name, Type = p.ParameterType.FullName })
+                                .ToList(),
+                            ctor.MetadataToken, $"{ctor.DeclaringType?.Name}"));
+                    AddEach(assemblyMethods, type.GetProperties(), prop => Declared(prop.Module),
+                        prop => CreateMethodObjectFromMember(prop, assemblyFilePath, path, fileName, "Property",
+                            prop.Name,
+                            prop.PropertyType.Name, []));
+                    AddEach(assemblyMethods, type.GetFields(), field => Declared(field.Module),
+                        field => CreateMethodObjectFromMember(field, assemblyFilePath, path, fileName,
+                            field.Attributes.ToString(), field.Name, field.FieldType.Name, []));
+                    AddEach(assemblyMethods, type.GetEvents(), evt => Declared(evt.Module),
+                        evt => CreateMethodObjectFromMember(evt, assemblyFilePath, path, fileName,
+                            evt.Attributes.ToString(), evt.Name, evt.EventHandlerType?.Name ?? string.Empty, []));
                 }
             }
             catch (Exception e) when (e is FileLoadException or FileNotFoundException or BadImageFormatException or TypeLoadException or NotSupportedException)
@@ -553,6 +537,57 @@ public sealed class Issue76AssemblyLoadingTests
         }
 
         return assemblyMethods;
+    }
+
+    // A member that cannot be read costs that member only, as in the pipeline.
+    private static void AddEach<T>(List<Method> rows, T[] members, Func<T, bool> declared, Func<T, Method> row)
+    {
+        foreach (var member in members)
+        {
+            try
+            {
+                if (declared(member))
+                {
+                    rows.Add(row(member));
+                }
+            }
+            catch (Exception e) when (e is FileLoadException or FileNotFoundException or BadImageFormatException
+                                          or TypeLoadException or NotSupportedException)
+            {
+            }
+        }
+    }
+
+    private static Method ReferenceMethodRow(MethodInfo method, string assemblyFilePath, string path, string fileName)
+    {
+            var parameters = method.GetParameters()
+                .Select(p => p.ParameterType.FullName ?? p.ParameterType.Name).ToList();
+            var paramString = string.Join(",", parameters);
+            var returnType = method.ReturnType.FullName ?? method.ReturnType.Name;
+            var className = method.DeclaringType?.Name ?? "UnknownType";
+            var ns = method.DeclaringType?.Namespace ?? "";
+            var assemblySignature = $"{ns}.{className}.{method.Name}({paramString}):{returnType}";
+            if (method.Name is ".ctor" or ".cctor")
+            {
+                assemblySignature = $"{ns}.{className}.{method.Name}({paramString})";
+            }
+
+            var methodParams = method.GetParameters().Select(p => new Parameter
+            {
+                Name = p.Name,
+                Type = p.ParameterType.FullName ?? p.ParameterType.Name,
+                TypeFullName = p.ParameterType.FullName ?? p.ParameterType.Name,
+                IsGenericParameter = p.ParameterType.IsGenericParameter
+            }).ToList();
+
+            var genericParameters = method.IsGenericMethodDefinition
+                ? method.GetGenericArguments().Select(t => t.Name).ToList()
+                : [];
+
+        return CreateMethodObjectFromMember(
+            method, assemblyFilePath, path, fileName, method.Attributes.ToString(), method.Name, returnType,
+            methodParams, method.MetadataToken, assemblySignature,
+            method.IsGenericMethod, method.IsGenericMethodDefinition, genericParameters);
     }
 
     private static Method CreateMethodObjectFromMember(

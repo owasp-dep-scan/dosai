@@ -302,7 +302,10 @@ internal static class ImplicitCalls
             .Concat(One(isCompleted?.GetMethod, syntax, "await", getAwaiter?.ReturnType))
             .Concat(One(getResult, syntax, "await", getAwaiter?.ReturnType));
 
-    /// <summary>Whether a deconstruction, or the loop variable of a <c>foreach</c>, calls a <c>Deconstruct</c> method.</summary>
+    /// <summary>
+    ///     Whether a deconstruction, or the loop variable of a <c>foreach</c>, calls a <c>Deconstruct</c>
+    ///     method.
+    /// </summary>
     public static bool Deconstructs(IOperation operation) => operation is { SemanticModel: { } model } and
         (IDeconstructionAssignmentOperation or IForEachLoopOperation { Syntax: ForEachVariableStatementSyntax }) &&
         For(operation, model).Any(call => call.Construct == "deconstruction");

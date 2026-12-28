@@ -7,7 +7,7 @@ namespace Dosai.Tests;
 
 /// <summary>
 ///     Issue #166: `methods` on an assembly takes its CLI entry points from the public-member
-///     inventory. `FillAssemblyRead` inventories only public members (the parameterless
+///     inventory. `AssemblyMemberReader` inventories only public members (the parameterless
 ///     type.GetMethods()/GetConstructors()/GetProperties()/GetFields()/GetEvents() calls), and
 ///     `BuildEntryPoints` turns every inventory row named Main or &lt;Main&gt;$ into a Cli entry point
 ///     with no check that the row is a method, static, or the assembly's real entry point. A

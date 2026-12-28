@@ -298,8 +298,9 @@ public static class Kinds
         Assert.Equal(sha1Line, sha1Finding.Location.LineNumber);
         Assert.Equal("CWE-328", sha1Finding.Cwe);
 
-        // A hyphenated spelling matches no classifier candidate: no normalization is invented.
-        Assert.DoesNotContain(result.Assets, asset => asset.Location.LineNumber == LineOf(source, "m:hyphen"));
+        // The string names SHA-256 as BouncyCastle and Java spell it.
+        var hyphenated = Assert.Single(AssetsOnLine(result, "Fixture.cs", LineOf(source, "m:hyphen")));
+        Assert.Equal("SHA-2", hyphenated.Name);
         Assert.DoesNotContain(LineOf(source, "m:hyphen"), Lines(result, "DOSAI-CRYPTO-WEAK-HASH-MD5"));
     }
 

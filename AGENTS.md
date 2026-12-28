@@ -16,23 +16,25 @@ dotnet test ./Dosai.sln
 
 ## Important source files
 
-| File                                            | Purpose                                                          |
-| ----------------------------------------------- | ---------------------------------------------------------------- |
-| `Dosai/Dosai.cs`                                | Main methods/source/callgraph extraction pipeline                |
-| `Dosai/DataFlow/DataFlow.cs`                    | Data-flow patterns, DTOs, Roslyn operation walker, slicing logic |
-| `Dosai/Reports/DataFlowExporter.cs`             | Mermaid/GraphML/GEXF data-flow export                            |
-| `Dosai/Reports/CallGraphExporter.cs`            | Mermaid/GraphML/GEXF call graph export                           |
-| `Dosai/Frameworks/ApiEndpoint.cs`               | API route and URL extraction                                     |
-| `Dosai/References/PackageUrlResolver.cs`        | NuGet PURL enrichment from assets/deps files                     |
-| `Dosai/Crypto/CryptoAnalysis.cs`                | Crypto assets, misuse, reachability, and CBOM evidence           |
-| `Dosai/DataFlow/DataFlowAssembly.cs`            | IL-based data-flow reconstruction for assembly-only inputs       |
-| `Dosai/CallGraphs/AssemblyCallGraphAnalyzer.cs` | IL call graph, delegate targets, dispatch resolution             |
-| `Dosai/Source/LanguageFrontendAnalyzer.cs`      | F#, R, and VC++/C/C++ frontends                                  |
-| `Dosai/Reports/Transparency.cs`                 | Derived review facts, agent context, reports, diffs              |
-| `Dosai/CommandLine.cs`                          | CLI commands and options                                         |
-| `Dosai.Tests/DosaiTests.cs`                     | Unit/integration tests                                           |
-| `Dosai/Source/CSharpSourceParser.cs`            | Single C# parse entry point and language-version policy          |
-| `Dosai/Source/UnionShapes.cs`                   | C# 15 union case types and union switch review checks            |
+| File                                            | Purpose                                                            |
+| ----------------------------------------------- | ------------------------------------------------------------------ |
+| `Dosai/Dosai.cs`                                | Main methods/source/callgraph extraction pipeline                  |
+| `Dosai/DataFlow/DataFlow.cs`                    | Data-flow patterns, DTOs, Roslyn operation walker, slicing logic   |
+| `Dosai/Reports/DataFlowExporter.cs`             | Mermaid/GraphML/GEXF data-flow export                              |
+| `Dosai/Reports/CallGraphExporter.cs`            | Mermaid/GraphML/GEXF call graph export                             |
+| `Dosai/Frameworks/ApiEndpoint.cs`               | API route and URL extraction                                       |
+| `Dosai/References/PackageUrlResolver.cs`        | NuGet PURL enrichment from assets/deps files                       |
+| `Dosai/Crypto/CryptoAnalysis.cs`                | Crypto assets, misuse, reachability, and CBOM evidence             |
+| `Dosai/DataFlow/DataFlowAssembly.cs`            | IL-based data-flow reconstruction for assembly-only inputs         |
+| `Dosai/DataFlow/OperandSafeMembers.cs`          | Calls whose exceptions cannot hold their operands, for both passes |
+| `Dosai/Assemblies/AssemblyInventory.cs`         | Assembly inventory of `methods`, its choice of copy and its losses |
+| `Dosai/CallGraphs/AssemblyCallGraphAnalyzer.cs` | IL call graph, delegate targets, dispatch resolution               |
+| `Dosai/Source/LanguageFrontendAnalyzer.cs`      | F#, R, and VC++/C/C++ frontends                                    |
+| `Dosai/Reports/Transparency.cs`                 | Derived review facts, agent context, reports, diffs                |
+| `Dosai/CommandLine.cs`                          | CLI commands and options                                           |
+| `Dosai.Tests/DosaiTests.cs`                     | Unit/integration tests                                             |
+| `Dosai/Source/CSharpSourceParser.cs`            | Single C# parse entry point and language-version policy            |
+| `Dosai/Source/UnionShapes.cs`                   | C# 15 union case types and union switch review checks              |
 
 ## Changing what a report says
 
@@ -184,9 +186,10 @@ review and change it without an agent.
   read freed memory (SIGSEGV on a tree holding several targeting packs, such as Hangfire's
   in-tree NuGet cache). The refused files are counted in one slice diagnostic.
 - Keep runtime-loader work (`Assembly.GetTypes()` and member reflection over inspected
-  assemblies) inside `GetAssemblyMethods`, which runs it on a dedicated large-stack thread. The
-  runtime type loader recurses per hierarchy level and, when a base type is missing, can
-  overflow a default-sized stack (dotnet/runtime#131679) - an uncatchable process crash.
+  assemblies) inside `AssemblyInventory`, which `GetAssemblyMethods` runs on a dedicated
+  large-stack thread. The runtime type loader recurses per hierarchy level and, when a base type
+  is missing, can overflow a default-sized stack (dotnet/runtime#131679) - an uncatchable
+  process crash.
 - Keep Roslyn `IOperation` work behind the guarded analysis entry points (`Dosai.GetMethodsSlice`,
   `DataFlowAnalyzer.Analyze`, `CryptoAnalyzer.Analyze`), which run on `DedicatedStack` threads
   (a nested entry point runs inline on the thread it is already on). The operation factory
@@ -362,15 +365,16 @@ review and change it without an agent.
 - The IL interpreters model every opcode they do not handle explicitly through
   `GetStackEffect` (`OpCode.StackBehaviourPop`/`Push`, the call-site signature for `calli`).
   A pop count that is too low is not a local error: the abstract stack drifts on every pass
-  round a loop, each pass is a new visit key, and the method runs into its state budget with
-  a truncated result. A dequeued worklist state belongs to that step alone - successors get
-  copies except the last, which takes it over - so never enqueue a state and keep mutating it.
+  round a loop, each pass is a new visit key, and the method exhausts its state budget. It is
+  then finished with joined states (`IlStateJoin.cs`), which costs precision. A dequeued
+  worklist state belongs to that step alone - successors get copies except the last, which takes
+  it over - so never enqueue a state and keep mutating it.
   Both interpreters queue successors only through `IlControlFlow`, which owns exception regions:
   handlers, filters, the finally blocks a `leave` exits and what a `rethrow` raises again. Read
   what a call hands to a handler (`HandedToHandlers`) before the call pops its operands. The
   source pass keeps the same exception rule in `DataFlowExceptions.cs`, and in
   `UnwrittenCallOperands.cs` for the calls the compiler adds; change them together. The members
-  that hand over nothing are listed once, in `NeverRaisesItsOperands`.
+  that hand over nothing are listed once, by type, in `OperandSafeMembers.cs`.
 - A call that the compiler adds comes from `ImplicitCalls`, which the call graph and
   `SourceReachSeeds` share. Add a new construct there, never in one of them alone, and add it to
   the `implicit-calls` case of the build reference tests.
@@ -560,7 +564,7 @@ review and change it without an agent.
   tree back from disk by `tree.FilePath` without excluding them.
 - Keep edge endpoints valid: every graph edge must reference existing nodes.
 - CLI entry points of assembly rows come from the assembly itself (issue #166):
-  `FillAssemblyRead` reads `Assembly.EntryPoint`, adds the entry method's row when the
+  `AssemblyMemberReader` reads `Assembly.EntryPoint`, adds the entry method's row when the
   public-member inventory lacks it, and marks it (`Method.IsAssemblyEntryPoint`), while the
   `Main`/`<Main>$` name match decides only source rows. `BuildEntryPoints` folds an assembly
   row onto the source row of the member it names only when the assembly is the tree's own

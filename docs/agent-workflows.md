@@ -107,18 +107,18 @@ printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | \
 
 Available tools:
 
-| Tool                   | Purpose                                                                                      | Key arguments                                        |
-| ---------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `dosai.methods`        | Method inventory, API endpoints, call graph, reachability, dead code, package reachability.  | `path`, `sections`                                   |
-| `dosai.dataflows`      | Full source-to-sink data-flow analysis with severity, exploit chains, and attack surface.    | `path`, `patterns`, `patternPacks`                   |
-| `dosai.crypto`         | Crypto assets, operations, materials, protocols, findings, CBOM.                             | `path`, `format`, `crypto_dataflows`                 |
-| `dosai.agent_context`  | Compact triage context for agents, including the bounded attack-surface view.                | `path`, `patterns`, `patternPacks`                   |
-| `dosai.services`       | `Services[]` with trust zones plus `Frameworks[]` and `ApiEndpoints[]`.                      | `path`                                               |
-| `dosai.ai_components`  | `AiComponents[]`: models, MCP tools with JSON Schemas, redacted prompts, agents, embeddings. | `path`                                               |
-| `dosai.exploit_chains` | Route-to-sink chains with derived exposure.                                                  | `path`, `patterns`, `patternPacks`                   |
-| `dosai.attack_surface` | Entry points grouped by exposure with linked chains and weaknesses.                          | `path`, `patterns`, `patternPacks`                   |
-| `dosai.reachability`   | Per-node reachability facts; with `nodeId`, facts for that one node.                         | `path`, `nodeId`                                     |
-| `dosai.query`          | Filter existing or generated Dosai JSON.                                                     | `input`, `query`, `path`, `patterns`, `patternPacks` |
+| Tool                   | Purpose                                                                                                     | Key arguments                                        |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `dosai.methods`        | Method inventory, API endpoints, call graph, reachability, dead code, package reachability.                 | `path`, `sections`                                   |
+| `dosai.dataflows`      | Full source-to-sink data-flow analysis with severity, exploit chains, and attack surface.                   | `path`, `patterns`, `patternPacks`                   |
+| `dosai.crypto`         | Crypto assets, operations, materials, protocols, findings, CBOM.                                            | `path`, `format`, `crypto_dataflows`                 |
+| `dosai.agent_context`  | Compact triage context for agents, including the bounded attack-surface view.                               | `path`, `patterns`, `patternPacks`                   |
+| `dosai.services`       | `Services[]` with trust zones, `Frameworks[]`, `ApiEndpoints[]` and `diagnostics`.                          | `path`                                               |
+| `dosai.ai_components`  | `AiComponents[]`: models, MCP tools with JSON Schemas, redacted prompts, agents, embeddings; `diagnostics`. | `path`                                               |
+| `dosai.exploit_chains` | Route-to-sink chains with derived exposure.                                                                 | `path`, `patterns`, `patternPacks`                   |
+| `dosai.attack_surface` | Entry points grouped by exposure with linked chains and weaknesses.                                         | `path`, `patterns`, `patternPacks`                   |
+| `dosai.reachability`   | Per-node reachability facts; with `nodeId`, facts for that one node; `diagnostics`.                         | `path`, `nodeId`                                     |
+| `dosai.query`          | Filter existing or generated Dosai JSON.                                                                    | `input`, `query`, `path`, `patterns`, `patternPacks` |
 
 Call `dosai.agent_context`:
 
@@ -211,13 +211,13 @@ section you read fails loudly at the schema instead of silently at a missing fie
 
 The `dosai mcp` server also exposes tools for service, AI inventory, and exposure views:
 
-| Tool                   | Payload                                                                                                                                                                 |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dosai.services`       | `Services[]` (inbound surfaces and outbound dependencies with resolved paths, confidence, trust zones, data classifications) plus `Frameworks[]` and `ApiEndpoints[]`   |
-| `dosai.ai_components`  | `AiComponents[]`: models (identifiers and hashed on-disk artifacts), MCP tools with JSON Schemas, redacted prompts, agents, embeddings                                  |
-| `dosai.exploit_chains` | `ExploitChains[]`: resolved entry point, call path, taint slice, and sink linkages with exposure classification                                                         |
-| `dosai.attack_surface` | `AttackSurface[]`: entry points grouped by exposure with the weakness candidates and chains that reach each                                                             |
-| `dosai.reachability`   | Per-node reachability facts: which entry points reach a node, at what depth, fan-in/fan-out, and dead-code flags; the optional `nodeId` argument narrows it to one node |
+| Tool                   | Payload                                                                                                                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dosai.services`       | `Services[]` (inbound surfaces and outbound dependencies with resolved paths, confidence, trust zones, data classifications), `Frameworks[]`, `ApiEndpoints[]` and `diagnostics`       |
+| `dosai.ai_components`  | `AiComponents[]`: models (identifiers and hashed on-disk artifacts), MCP tools with JSON Schemas, redacted prompts, agents, embeddings; `diagnostics`                                  |
+| `dosai.exploit_chains` | `ExploitChains[]`: resolved entry point, call path, taint slice, and sink linkages with exposure classification                                                                        |
+| `dosai.attack_surface` | `AttackSurface[]`: entry points grouped by exposure with the weakness candidates and chains that reach each                                                                            |
+| `dosai.reachability`   | Per-node reachability facts: which entry points reach a node, at what depth, fan-in/fan-out, and dead-code flags; the optional `nodeId` argument narrows it to one node; `diagnostics` |
 
 All take the standard `path` argument. Use them after `dosai.methods` to answer "what does this
 app expose and to whom" without re-running the full slice.

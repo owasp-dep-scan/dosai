@@ -52,10 +52,55 @@ public sealed class SourceExceptionFlowTests
             static void F32_UnboundCreation_YES() { var t = Console.ReadLine(); try { var m = new Missing(t); } catch (Exception e) { Process.Start(e.Message); } }
             static void F33_UnboundClean_NO() { var t = Console.ReadLine(); try { Missing.Load("a"); } catch (Exception e) { Process.Start(e.Message); } }
             static void F34_OutArgument_NO() { var t = Console.ReadLine(); var d = new System.Collections.Generic.Dictionary<string, string>(); var v = t; try { d.TryGetValue("a", out v); } catch (Exception e) { Process.Start(e.Message); } }
-            static void F36_UnboundOut_NO() { var t = Console.ReadLine(); try { Missing.Load(out t); } catch (Exception e) { Process.Start(e.Message); } }
-            static void F37_UnboundRef_YES() { var t = Console.ReadLine(); try { Missing.Load(ref t); } catch (Exception e) { Process.Start(e.Message); } }
-            static void WrapUnboundOut(string s) { try { Missing.Load(out s); } catch (Exception e) { Process.Start(e.Message); } }
+            static void F36_UnboundOut_NO() { var t = Console.ReadLine();
+                try { Missing.Load(out t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void F37_UnboundRef_YES() { var t = Console.ReadLine();
+                try { Missing.Load(ref t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void WrapUnboundOut(string s) {
+                try { Missing.Load(out s); } catch (Exception e) { Process.Start(e.Message); } }
             static void F38_SummaryUnboundOut_NO() { WrapUnboundOut(Console.ReadLine()!); }
+            static void F39_UnboundOutSuppressed_NO()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(out t!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F40_UnboundOutParenthesized_NO()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(out (t)); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F41_UnboundOutNested_NO()
+            {
+                var t = Console.ReadLine();
+                try { new Missing(out ((t!))); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F42_UnboundRefSuppressed_YES()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load(ref t!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F43_UnboundValueSuppressed_YES()
+            {
+                var t = Console.ReadLine();
+                try { Missing.Load((t!)); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void WrapSuppressedOut(string s)
+            {
+                try { Missing.Load(out s!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F44_SummaryOutSuppressed_NO() { WrapSuppressedOut(Console.ReadLine()!); }
+            static void WrapSuppressedRef(string s)
+            {
+                try { Missing.Load(ref s!); }
+                catch (Exception e) { Process.Start(e.Message); }
+            }
+            static void F45_SummaryRefSuppressed_YES() { WrapSuppressedRef(Console.ReadLine()!); }
             static void F35_Dynamic_YES() { var t = Console.ReadLine(); try { dynamic d = new object(); d.Load(t); } catch (Exception e) { Process.Start(e.Message); } }
 
             static void Wrap(string s) { try { if (s == "a") Environment.ExitCode = 2; } catch (Exception e) { Process.Start(e.Message); } }
