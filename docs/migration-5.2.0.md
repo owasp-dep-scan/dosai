@@ -222,7 +222,7 @@ once unless it becomes a `FormattableString` or an `IFormattable`. A `using` han
 `Dispose` and a `with` expression the record it copies. A tuple comparison hands over the elements
 that an operator of their own compares, and a collection expression of a type outside `System` its
 elements. Visual Basic hands over what it converts from `String` or `Object`, except to `Char`, and
-the operands of its operators on `Object`. The receiver of a C# 14 extension member is its first
+the operands of its operators on `Object`. The receiver of a C# 14 extension method is its first
 argument, and the value before `?.` is the receiver of the call after it.
 
 These hand over nothing, because no exception they raise holds the value: a comparison or a
@@ -266,7 +266,8 @@ may be kept under another name, and in a Visual Basic method that uses `On Error
 The caller's variable keeps what it held before the call, even when the method writes a constant:
 an override, an exception or an alias can leave the old value in place. A source that a method
 writes into such a parameter reaches the caller, also through a second method that passes the
-parameter on.
+parameter on. When the caller passes a field, only the source pass follows it, and only in the
+method that passes the field. Neither pass follows it into an array element.
 
 A source that the written value no longer holds does not reach the caller: one that a sanitizer
 has cleaned, as in `port = int.Parse(Console.ReadLine())`, and one that only decides which value is
@@ -399,7 +400,8 @@ plus the diagnostics additions.
 - The line fallback judges each word where it stands. A namespace, a `using` directive or an alias,
   a generic class, a `nameof` operand and a word in a longer string give no finding. A string
   counts when its whole value names an algorithm, and it then gives every algorithm it names:
-  `"DES-CBC3-SHA"` is 3DES and SHA-1, and `"RC4-MD5"` is RC4 and MD5. The names are those of
+  `"DES-CBC3-SHA"` is 3DES and SHA-1, and `"RC4-MD5"` is RC4 and MD5. Only the digest of an OAEP
+  padding is left out: `"RSA/ECB/OAEPWithMD5AndMGF1Padding"` is RSA. The names are those of
   BouncyCastle (`"DES/CBC/WithCTS"`, `"SHA-256withRSAandMGF1"`), of the ciphers, digests, suites
   and cipher lists of OpenSSL, of the IANA TLS suites, of JOSE (`"RSA-OAEP-256"`, `"HS256"`), of
   .NET (class names such as `"SHA1Managed"`, the names `CryptoConfig` accepts and the XML-DSig and
