@@ -162,6 +162,14 @@ public sealed partial class OperandSafeMemberTests
                 } catch (Exception e) { Process.Start(e.Message); } }
             static void GuidText_NO() { var id = new Guid(Input()); try { var a = $"order {id}";
                 var b = "order " + id; var c = id.ToString(); } catch (Exception e) { Process.Start(e.Message); } }
+            static void FormattedText_NO() { var id = new Guid(Input()); var n = Input().Length;
+                var day = new DateTime(n); DateTimeOffset o = day; var only = DateOnly.FromDateTime(day);
+                try { var a = id.ToString("N"); var b = day.ToString("yyyy-MM-dd"); var c = n.ToString("D5");
+                var d = ((Color)n).ToString("G"); var f = o.ToString("o", CultureInfo.InvariantCulture);
+                var g = only.ToString(CultureInfo.InvariantCulture);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void FormattedTextParsed_YES() { var t = Input(); try { var a = int.Parse(t).ToString("D5");
+                } catch (Exception e) { Process.Start(e.Message); } }
             static void DateText_NO() { var day = new DateTime(Input().Length); var span = day - day;
                 DateTimeOffset o = day; var only = DateOnly.FromDateTime(day); var time = TimeOnly.FromDateTime(day);
                 try { var a = $"{day} {span} {o} {only} {time}"; var b = "on " + day; var c = "for " + span;
@@ -568,6 +576,39 @@ public sealed partial class OperandSafeMemberTests
             }
             """;
         using var tree = new TempTree("operand-safe-chain");
+        File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), source);
+        AssertNamedMethods(source, DataFlowAnalyzer.Analyze(tree.Root, null));
+    }
+
+    // The IL pass does not follow a value into the array that holds the arguments.
+    [Fact]
+    public void DataFlows_Source_FormatOfManyValuesHandsOverOnlyWhatRuns()
+    {
+        const string source = """
+            using System;
+            using System.Diagnostics;
+
+            public class Loud
+            {
+                private readonly string _name;
+                public Loud(string name) { _name = name; }
+                public override string ToString() => throw new Exception(_name);
+            }
+
+            public static class Program
+            {
+                static void PlainFormat_NO() { var t = Console.ReadLine()!; var n = t.Length; var day = new DateTime(n);
+                    try { var a = string.Format("{0} {1} {2} {3}", n, t, day, n); var b = string.Concat(n, t, day, n);
+                    var c = string.Format("{0} {1}", new object[] { n, t });
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void ObjectFormat_YES() { var loud = new Loud(Console.ReadLine()!);
+                    try { var a = string.Format("{0} {1} {2} {3}", 1, 2, 3, loud);
+                    } catch (Exception e) { Process.Start(e.Message); } }
+                static void StoredArray_YES() { var all = new object[] { new Loud(Console.ReadLine()!) };
+                    try { var a = string.Format("{0}", all); } catch (Exception e) { Process.Start(e.Message); } }
+            }
+            """;
+        using var tree = new TempTree("operand-safe-many");
         File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), source);
         AssertNamedMethods(source, DataFlowAnalyzer.Analyze(tree.Root, null));
     }

@@ -26,8 +26,8 @@ public static partial class DataFlowAnalyzer
     private sealed record CalledMember(OperandShape Type, string Name, IReadOnlyList<OperandShape> Parameters);
 
     /// <summary>
-    ///     The value types, and <see cref="Enum" />, whose <c>ToString()</c> puts no value into an
-    ///     exception. An enum, and a <c>Nullable</c> of any of these, count the same.
+    ///     The value types, and <see cref="Enum" />, whose <c>ToString</c> puts no value into an
+    ///     exception, whatever its format. An enum, and a <c>Nullable</c> of any of these, count the same.
     /// </summary>
     private static readonly HashSet<string> PlainValueTypes = new(StringComparer.Ordinal)
     {
@@ -121,7 +121,7 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     Whether no exception the member raises holds its operands: a member of
     ///     <see cref="SafeMembers" />, a call of a framework interpolation handler that formats no
-    ///     object, <c>ToString()</c> of a plain value, what the compiler generates for itself, or a
+    ///     object, <c>ToString</c> of a plain value, what the compiler generates for itself, or a
     ///     delegate's constructor.
     /// </summary>
     private static bool NeverRaisesItsOperands(CalledMember member)
@@ -139,7 +139,7 @@ public static partial class DataFlowAnalyzer
                 (first.IsPlainValueOrText || first.Name == "System.ReadOnlySpan");
         }
 
-        return member.Name == "ToString" && member.Parameters.Count == 0 && member.Type.IsPlainValueOrText
+        return member.Name == "ToString" && member.Type.IsPlainValueOrText
             || IsCompilerGenerated(type, member.Name)
             || member.Name == ".ctor" && member.Parameters is [{ Name: "System.Object" }, { Name: "System.IntPtr" }];
     }
@@ -172,7 +172,7 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     Whether the argument for <paramref name="parameter" /> is a plain value or text that the
     ///     call only writes out: an <c>object</c> argument of <c>String.Concat</c> or
-    ///     <c>String.Format</c>.
+    ///     <c>String.Format</c>, by itself or in the array or span that holds many.
     /// </summary>
     private static bool OnlyWritesOut(CalledMember member, int parameter, OperandShape? value) =>
         value is { IsPlainValueOrText: true } && WritesObjectsOut(member, parameter);
@@ -180,7 +180,8 @@ public static partial class DataFlowAnalyzer
     private static bool WritesObjectsOut(CalledMember member, int parameter) =>
         member is { Type.Name: "System.String", Name: "Concat" or "Format" }
         && parameter >= 0 && parameter < member.Parameters.Count
-        && member.Parameters[parameter].Name == "System.Object";
+        && member.Parameters[parameter] is { Name: "System.Object" or "System.Object[]" }
+            or { Name: "System.ReadOnlySpan", Argument.Name: "System.Object" };
 
     private static bool IsSpanMember(CalledMember member) => member.Name is ".ctor" or "Slice" or "get_Item";
 

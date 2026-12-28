@@ -30,6 +30,21 @@ public static partial class DataFlowAnalyzer
     {
         if (parameter is null || target.ContainingType?.SpecialType != SpecialType.System_String) return false;
 
+        var method = new CalledMember(Describe(target.ContainingType), target.Name,
+            target.Parameters.Select(candidate => Describe(candidate.Type)).ToList());
+        return UnboxedValuesOf(value).All(written => written.Type is { } type &&
+            OnlyWritesOut(method, parameter.Ordinal, Describe(type)));
+    }
+
+    private static IEnumerable<IOperation> UnboxedValuesOf(IOperation argument) => argument switch
+    {
+        IArrayCreationOperation { Initializer.ElementValues: var values } => values.Select(WithoutBoxing),
+        ICollectionExpressionOperation { Elements: var elements } => elements.Select(WithoutBoxing),
+        _ => [WithoutBoxing(argument)]
+    };
+
+    private static IOperation WithoutBoxing(IOperation value)
+    {
         while (value is IConversionOperation
                {
                    OperatorMethod: null, Type.SpecialType: SpecialType.System_Object
@@ -38,9 +53,7 @@ public static partial class DataFlowAnalyzer
             value = boxed.Operand;
         }
 
-        var method = new CalledMember(Describe(target.ContainingType), target.Name,
-            target.Parameters.Select(candidate => Describe(candidate.Type)).ToList());
-        return value.Type is { } type && OnlyWritesOut(method, parameter.Ordinal, Describe(type));
+        return value;
     }
 
     /// <summary>A type as <see cref="NeverRaisesItsOperands" /> reads it.</summary>
