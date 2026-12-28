@@ -654,11 +654,13 @@ public sealed partial class OperandSafeMemberTests
             {
                 static void PlainFormat_NO() { var t = Console.ReadLine()!; var n = t.Length; var day = new DateTime(n);
                     try { var a = string.Format("{0} {1} {2} {3}", n, t, day, n); var b = string.Concat(n, t, day, n);
-                    var c = string.Format("{0} {1}", new object[] { n, t });
+                    var c = string.Format("{0} {1}", new object[] { n, t }); var d = string.Format("{0} {1}", [n, t]);
                     } catch (Exception e) { Process.Start(e.Message); } }
                 static void ObjectFormat_YES() { var loud = new Loud(Console.ReadLine()!);
                     try { var a = string.Format("{0} {1} {2} {3}", 1, 2, 3, loud);
                     } catch (Exception e) { Process.Start(e.Message); } }
+                static void ListedObject_YES() { var loud = new Loud(Console.ReadLine()!); try {
+                    var a = string.Format("{0} {1}", [1, loud]); } catch (Exception e) { Process.Start(e.Message); } }
                 static void StoredArray_YES() { var all = new object[] { new Loud(Console.ReadLine()!) };
                     try { var a = string.Format("{0}", all); } catch (Exception e) { Process.Start(e.Message); } }
             }

@@ -40,6 +40,8 @@ public static partial class DataFlowAnalyzer
     {
         IArrayCreationOperation { Initializer.ElementValues: var values } => values.Select(WithoutBoxing),
         ICollectionExpressionOperation { Elements: var elements } => elements.Select(WithoutBoxing),
+        IConversionOperation { Operand: ICollectionExpressionOperation { Elements: var elements } } =>
+            elements.Select(WithoutBoxing),
         _ => [WithoutBoxing(argument)]
     };
 
