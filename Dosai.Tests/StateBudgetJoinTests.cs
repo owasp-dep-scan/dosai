@@ -6,8 +6,8 @@ using Xunit;
 
 namespace Dosai.Tests;
 
-// A method with more states than the IL pass's budget is finished with one state for each join
-// point. Its flows stay, and a value that every path overwrites stays clean.
+// A method with more states than the IL pass's budget is finished with the states of different paths
+// joined where the paths meet. Its flows stay, and a value that every path overwrites stays clean.
 public sealed class StateBudgetJoinTests
 {
     // Independent branches that each may or may not read through the reference: exponentially

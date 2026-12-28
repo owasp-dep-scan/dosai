@@ -2134,9 +2134,8 @@ public static partial class DataFlowAnalyzer
                 ? string.Empty
                 : $"{instructionIndex}:{state.Signature(taintKeys)}";
             visitCounts.TryGetValue(visitKey, out var visitCount);
-            // A method with more states than the budget is finished with one state for each
-            // instruction, so that it is not cut short. The per-state 2-visit limit is by-design
-            // loop convergence, not a budget.
+            // A method with more states than the budget is finished with joined states (IlStateJoin.cs).
+            // The per-state 2-visit limit is by-design loop convergence, not a budget.
             if (!worklist.IsJoining && visitCounts.Count > 20000)
             {
                 worklist.JoinFrom(initialState);
@@ -3197,8 +3196,8 @@ public static partial class DataFlowAnalyzer
             if (!worklist.IsJoining && visits.Count > budget)
             {
                 // The receiver attempt is abandoned for the receiver-less summary. That one is
-                // finished with one state for each instruction, where the receiver costs no
-                // states, so it is tracked again.
+                // finished with joined states, where the receiver costs no states, so it is tracked
+                // again.
                 if (trackReceiver)
                 {
                     exhausted = true;
