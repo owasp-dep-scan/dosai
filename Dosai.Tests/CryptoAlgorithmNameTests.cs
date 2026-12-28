@@ -184,6 +184,22 @@ public sealed class CryptoAlgorithmNameTests
         { "-RC4:RC4-SHA", "DES/RC2/RC4, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
         { "AES128-SHA256:!ECDHE+SHA1:@STRENGTH", "AES, SHA-2", "" },
         { "MD5:SHA1", "MD5, SHA-1", "HASH-MD5/High, HASH-SHA1/Medium" },
+        { "RC4-MD5:!EXP-RC4-MD5", "DES/RC2/RC4, MD5", "CIPHER/High, HASH-MD5/High" },
+        { "RC4-MD5:RC4-SHA:!RC4-MD5", "DES/RC2/RC4, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
+        { "rc4-md5:RC4-SHA:!RC4-MD5", "DES/RC2/RC4, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
+        { "AES256-SHA:!AES128", "AES, SHA-1", "HASH-SHA1/Medium" },
+        { "AES128-SHA:DES-CBC3-SHA:!AES128", "3DES, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
+        { "TLS_RSA_WITH_AES_128_CBC_SHA:DES-CBC3-SHA:!AES128", "3DES, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
+        { "AES128-GCM-SHA256:DES-CBC3-SHA:!AES", "3DES, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
+        { "AES:!AES128", "AES", "" },
+        { "ECDHE+AESGCM:!AES128:!SHA1", "AES-GCM, ECDH", "" },
+        { "ECDHE-RSA-AES128-SHA:!ECDHE-RSA-AES256-SHA", "AES, ECDH, RSA, SHA-1", "HASH-SHA1/Medium" },
+        { "AES128-SHA256:!AESCCM8:AES128-CCM", "AES, AES-CCM, SHA-2", "" },
+        { "AES128-CCM8:AES128-SHA256:!AESCCM8", "AES, SHA-2", "" },
+        { "AES128-GCM-SHA256:!SHA256", "AES-GCM, SHA-2", "" },
+        { "AES128-SHA256:AES128-SHA:!SHA256", "AES, SHA-1", "HASH-SHA1/Medium" },
+        { "AES128-SHA:+RC4", "AES, SHA-1", "HASH-SHA1/Medium" },
+        { "RC4-SHA:AES128-SHA:+RC4", "AES, DES/RC2/RC4, SHA-1", "CIPHER/High, HASH-SHA1/Medium" },
     };
 
     /// <summary>

@@ -3,7 +3,8 @@ namespace Depscan.Crypto;
 /// <summary>
 ///     Reads an OpenSSL cipher list such as <c>HIGH:!aNULL:RC4-MD5</c>: the algorithms of the
 ///     items it keeps. An item after <c>!</c> or <c>-</c> is left out, and takes with it the
-///     items before it that it matches; after <c>!</c> the later ones too.
+///     items before it that it matches; after <c>!</c> the later ones too. An item after <c>+</c>
+///     moves suites that the list already holds, so it adds none.
 /// </summary>
 internal static class CryptoCipherList
 {
@@ -34,7 +35,17 @@ internal static class CryptoCipherList
          + "SUITEB128 SUITEB128ONLY SUITEB192 CBC CAMELLIA CAMELLIA128 CAMELLIA256 ARIA ARIA128 ARIA256 ARIAGCM "
          + "SEED IDEA").Split(' '), StringComparer.Ordinal);
 
-    private sealed record Item(List<CryptoNamePart> Parts, HashSet<string>? Excludes);
+    private sealed record Item(string Name, List<CryptoNamePart> Parts, HashSet<string> CipherAndMacKeywords)
+    {
+        public bool IsOneSuite { get; set; }
+
+        public bool HasOtherKeyword { get; set; }
+
+        public bool Excludes(Item kept) =>
+            IsOneSuite ? string.Equals(kept.Name, Name, StringComparison.OrdinalIgnoreCase)
+                : !HasOtherKeyword && CipherAndMacKeywords.Count > 0 &&
+                  CipherAndMacKeywords.IsSubsetOf(kept.CipherAndMacKeywords);
+    }
 
     /// <summary>
     ///     The algorithms of the list, null when the value is no list. A list whose separators are
@@ -51,7 +62,7 @@ internal static class CryptoCipherList
         var texts = value.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
         var marked = value.Contains(':');
         var kept = new List<Item>();
-        var banned = new List<HashSet<string>>();
+        var banned = new List<Item>();
         var start = 0;
         foreach (var text in texts)
         {
@@ -69,32 +80,25 @@ internal static class CryptoCipherList
         return marked && !single ? kept.SelectMany(item => item.Parts).ToList() : null;
     }
 
-    private static void Apply(Item item, char prefix, List<Item> kept, List<HashSet<string>> banned)
+    private static void Apply(Item item, char prefix, List<Item> kept, List<Item> banned)
     {
         if (prefix is '!' or '-')
         {
-            if (item.Excludes is { } excluded)
+            kept.RemoveAll(item.Excludes);
+            if (prefix == '!')
             {
-                kept.RemoveAll(earlier => Matches(earlier, excluded));
-                if (prefix == '!')
-                {
-                    banned.Add(excluded);
-                }
+                banned.Add(item);
             }
         }
-        else if (!banned.Any(excluded => Matches(item, excluded)))
+        else if (prefix != '+' && !banned.Any(excluded => excluded.Excludes(item)))
         {
             kept.Add(item);
         }
     }
 
-    private static bool Matches(Item item, HashSet<string> excluded) =>
-        excluded.All(word => item.Parts.Any(part =>
-            part.Word == word || word == "Aes" && part.Word is "AesGcm" or "AesCcm"));
-
     private static bool ReadItem(string text, int start, out Item item, ref bool marked)
     {
-        item = new Item([], null);
+        item = new Item(text, [], []);
         if (text is "@STRENGTH" || text.StartsWith("@SECLEVEL=", StringComparison.Ordinal))
         {
             marked = true;
@@ -103,30 +107,30 @@ internal static class CryptoCipherList
 
         var prefix = text[0] is '!' or '-' or '+' ? 1 : 0;
         marked |= text[0] == '!';
-        var parts = new List<CryptoNamePart>();
-        HashSet<string>? excludes = [];
+        item = item with { Name = text[prefix..] };
         var offset = start + prefix;
         foreach (var name in text[prefix..].Split('+'))
         {
             if (Ciphers.TryGetValue(name, out var cipher))
             {
-                parts.Add(new(cipher, name, offset));
-                excludes?.Add(cipher);
+                item.Parts.Add(new(cipher, name, offset));
+                item.CipherAndMacKeywords.UnionWith(WithWiderKeywords(name));
             }
             else if (CryptoTransformationName.Suite(name) is { } suite)
             {
                 marked = true;
-                parts.AddRange(suite.Select(part => part with { Start = offset }));
-                suite.ForEach(part => excludes?.Add(part.Word));
+                item.IsOneSuite = true;
+                item.Parts.AddRange(suite.Select(part => part with { Start = offset }));
+                item.CipherAndMacKeywords.UnionWith(KeywordsOfSuite(name, suite));
             }
             else if (Keys.TryGetValue(name, out var key))
             {
-                parts.Add(new(key, name, offset));
-                excludes = null;
+                item.Parts.Add(new(key, name, offset));
+                item.HasOtherKeyword = true;
             }
             else if (Others.Contains(name))
             {
-                excludes = null;
+                item.HasOtherKeyword = true;
             }
             else
             {
@@ -136,7 +140,43 @@ internal static class CryptoCipherList
             offset += name.Length + 1;
         }
 
-        item = new Item(parts, excludes is { Count: > 0 } ? excludes : null);
         return true;
     }
+
+    private static string[] WithWiderKeywords(string keyword) => keyword switch
+    {
+        "SHA" => ["SHA1"],
+        "AES128" or "AES256" or "AESGCM" or "AESCCM" => [keyword, "AES"],
+        "AESCCM8" => [keyword, "AESCCM", "AES"],
+        _ => [keyword]
+    };
+
+    private static IEnumerable<string> KeywordsOfSuite(string name, List<CryptoNamePart> parts)
+    {
+        // The digest in such a suite's name is that of the handshake. OpenSSL finds the suite by no MAC.
+        var isAuthenticated = parts.Any(part => part.Word is "AesGcm" or "AesCcm" or "ChaCha20Poly1305");
+        return parts.SelectMany(part => part.Word switch
+        {
+            "Aes" => KeySizeOfAes(name),
+            "AesGcm" => [.. KeySizeOfAes(name), .. WithWiderKeywords("AESGCM")],
+            "AesCcm" => [.. KeySizeOfAes(name), .. WithWiderKeywords(HasShortTag(name) ? "AESCCM8" : "AESCCM")],
+            "ChaCha20Poly1305" => ["CHACHA20"],
+            "TripleDES" => ["3DES"],
+            "DES" or "RC2" or "RC4" => [part.Word],
+            "MD5" or "SHA1" or "SHA256" or "SHA384" when !isAuthenticated => [part.Word],
+            _ => (string[])[]
+        });
+    }
+
+    private static string[] KeySizeOfAes(string name)
+    {
+        var plain = name.Replace("_", string.Empty).Replace("-", string.Empty);
+        return plain.Contains("AES128", StringComparison.OrdinalIgnoreCase) ? WithWiderKeywords("AES128")
+            : plain.Contains("AES256", StringComparison.OrdinalIgnoreCase) ? WithWiderKeywords("AES256")
+            : ["AES"];
+    }
+
+    private static bool HasShortTag(string name) =>
+        name.EndsWith("CCM8", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("CCM_8", StringComparison.OrdinalIgnoreCase);
 }
