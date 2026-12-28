@@ -2356,25 +2356,10 @@ public static partial class Dosai
                     continue;
                 }
 
-                // FileVersionInfo has no handle form, so it would open the file by path and
-                // block on a special file. While a confinement scope is active the version
-                // resource is skipped (the inventory keeps the assembly's metadata version
-                // elsewhere); outside confinement the path-based read stays as it was, since
-                // the tree walk above already placed the file.
-                var (fileMajor, fileMinor, fileBuild, filePrivate) = (0, 0, 0, 0);
-                if (SafeFileRead.CurrentConfinedRoot is null && File.Exists(assemblyFilePath))
-                {
-                    var fileVersionInfo = FileVersionInfo.GetVersionInfo(assemblyFilePath);
-                    fileMajor = fileVersionInfo.FileMajorPart;
-                    fileMinor = fileVersionInfo.FileMinorPart;
-                    fileBuild = fileVersionInfo.FileBuildPart;
-                    filePrivate = fileVersionInfo.FilePrivatePart;
-                }
-
                 var assemblyInfo = new AssemblyInformation
                 {
                     Name = fileName,
-                    Version = $"{fileMajor}.{fileMinor}.{fileBuild}.{filePrivate}"
+                    Version = ReadFileVersion(assemblyFilePath)
                 };
 
                 assemblyInformation.Add(assemblyInfo);
@@ -2390,6 +2375,29 @@ public static partial class Dosai
         }
 
         return assemblyInformation;
+    }
+
+    /// <summary>The four-part file version of an assembly, or 0.0.0.0 when it has none.</summary>
+    private static string ReadFileVersion(string assemblyFilePath)
+    {
+        // FileVersionInfo has no handle form, so it would open the file by path and
+        // block on a special file. While a confinement scope is active the version
+        // resource is skipped (the inventory keeps the assembly's metadata version
+        // elsewhere); outside confinement the path-based read stays as it was, since
+        // the tree walk above already placed the file.
+        if (SafeFileRead.CurrentConfinedRoot is not null || !File.Exists(assemblyFilePath))
+        {
+            return "0.0.0.0";
+        }
+
+        var info = FileVersionInfo.GetVersionInfo(assemblyFilePath);
+
+        // Outside Windows .NET reads the file version from AssemblyFileVersionAttribute alone. Without
+        // that attribute the compiler writes the assembly version as the file version, and .NET
+        // still reports that one as the product version.
+        return string.IsNullOrEmpty(info.FileVersion)
+            ? $"{info.ProductMajorPart}.{info.ProductMinorPart}.{info.ProductBuildPart}.{info.ProductPrivatePart}"
+            : $"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}.{info.FilePrivatePart}";
     }
 
     /// <summary>
