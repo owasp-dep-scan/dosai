@@ -68,9 +68,16 @@ public sealed partial class OperandSafeMemberTests
             public Named(string name) { _name = name; }
             public object? GetFormat(Type? type) => throw new Exception(_name);
         }
-        public class Report(IFormatProvider provider)
+        public class Report(IFormatProvider? provider)
         {
             public void OwnProviderInConstructor_YES() { var t = Console.ReadLine(); try {
+                var a = string.Format(provider, "{0}", t); } catch (Exception e) { Process.Start(e.Message); } }
+            public void OwnProviderOrDefault_YES() { var t = Console.ReadLine();
+                provider ??= CultureInfo.InvariantCulture; try { var a = string.Format(provider, "{0}", t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            private void Restore(IFormatProvider given) => provider = given;
+            public void OwnProviderFromAnotherMethod_YES(IFormatProvider given) { var t = Console.ReadLine();
+                provider = CultureInfo.InvariantCulture; Restore(given); try {
                 var a = string.Format(provider, "{0}", t); } catch (Exception e) { Process.Start(e.Message); } }
         }
         [InlineArray(2)] public struct Pair { private string _first; }
@@ -280,10 +287,58 @@ public sealed partial class OperandSafeMemberTests
             static IEnumerable<string> OwnProviderOverYield_YES() { var t = Input();
                 IFormatProvider own = new Telling(); yield return "a"; try { var a = string.Format(own, "{0}", t);
                 } catch (Exception e) { Process.Start(e.Message); } }
+            static IEnumerable<string> OwnOrFrameworkProviderOverYield_YES() { var t = Input();
+                IFormatProvider own = new Telling(); yield return "a";
+                if (t.Length > 9) own = CultureInfo.InvariantCulture; try { var a = string.Format(own, "{0}", t);
+                } catch (Exception e) { Process.Start(e.Message); } }
             static async Task OwnProviderAwaited_YES() { var t = Input(); var line = new StringBuilder(); try {
                 line.Append(new Telling(), $"got {t} {await Task.FromResult(1)}");
                 } catch (Exception e) { Process.Start(e.Message); } }
             static async Task FrameworkProviderAwaited_NO() { var t = Input(); var line = new StringBuilder(); try {
+                line.Append(CultureInfo.InvariantCulture, $"got {t} {await Task.FromResult(1)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderSetInFinally_YES(IFormatProvider given) { var t = Input();
+                IFormatProvider own = CultureInfo.InvariantCulture;
+                try { Environment.ExitCode = 1; } finally { own = given; }
+                try { var a = string.Format(own, "{0}", t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderBehindAnAlias_YES() { var t = Input(); IFormatProvider own = new Telling();
+                ref var alias = ref own; own = CultureInfo.InvariantCulture; alias = new Telling(); try {
+                var a = string.Format(own, "{0}", t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderLongPart_YES() { var t = Input(); var n = t.Length; try {
+                var a = string.Create(new Telling(), $"{(n > 11 ? t + "a" : n > 10 ? t + "b" : n > 9 ? t + "c"
+                : n > 8 ? t + "d" : n > 7 ? t + "e" : n > 6 ? t + "f" : n > 5 ? t + "g" : n > 4 ? t + "h"
+                : n > 3 ? t + "i" : n > 2 ? t + "j" : n > 1 ? t + "k" : t)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void FrameworkProviderLongPart_NO() { var t = Input(); var n = t.Length; try {
+                var a = string.Create(CultureInfo.InvariantCulture, $"{(n > 11 ? t + "a" : n > 10 ? t + "b"
+                : n > 9 ? t + "c" : n > 8 ? t + "d" : n > 7 ? t + "e" : n > 6 ? t + "f" : n > 5 ? t + "g"
+                : n > 4 ? t + "h" : n > 3 ? t + "i" : n > 2 ? t + "j" : n > 1 ? t + "k" : t)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void HandlerFromAnotherMethod_YES(ref DefaultInterpolatedStringHandler handler) { var t = Input();
+                var a = string.Create(CultureInfo.InvariantCulture, $"{1}"); try { handler.AppendFormatted(t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void HandlerBehindAnAlias_YES() { var t = Input();
+                var handler = new DefaultInterpolatedStringHandler(0, 1, CultureInfo.InvariantCulture);
+                ref var alias = ref handler; alias = new DefaultInterpolatedStringHandler(0, 1, new Telling()); try {
+                handler.AppendFormatted(t); } catch (Exception e) { Process.Start(e.Message); } }
+            static void EitherHandler_YES(bool isOwn) { var t = Input();
+                var own = new DefaultInterpolatedStringHandler(0, 1, new Telling());
+                var plain = new DefaultInterpolatedStringHandler(0, 1, CultureInfo.InvariantCulture); try {
+                (isOwn ? ref own : ref plain).AppendFormatted(t); } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task AnyProviderAwaited_YES(IFormatProvider provider) { var t = Input();
+                var line = new StringBuilder(); try { line.Append(provider, $"got {t} {await Task.FromResult(1)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task OwnProviderFoundAwaited_YES(Dictionary<string, IFormatProvider> known) { var t = Input();
+                if (!known.TryGetValue("own", out var provider)) provider = CultureInfo.InvariantCulture;
+                await Task.Yield(); try { var a = string.Format(provider, "{0}", t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task OwnProviderAroundAnotherString_YES() { var t = Input(); var line = new StringBuilder();
+                var inner = new StringBuilder(); try { line.Append(new Telling(),
+                $"{await Task.FromResult(inner.Append(CultureInfo.InvariantCulture,
+                $"{await Task.FromResult(1)}"))} {t}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task OwnThenFrameworkProviderAwaited_NO() { var t = Input(); var line = new StringBuilder();
+                line.Append(new Telling(), $"{1} {await Task.FromResult(1)}"); try {
                 line.Append(CultureInfo.InvariantCulture, $"got {t} {await Task.FromResult(1)}");
                 } catch (Exception e) { Process.Start(e.Message); } }
             static void TryEnterTimeout_YES() { var n = Input().Length; var gate = new object();

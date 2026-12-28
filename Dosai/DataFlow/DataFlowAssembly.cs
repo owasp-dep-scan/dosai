@@ -3724,7 +3724,10 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private sealed partial class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
     {
-        /// <summary>Stack positions one walk follows before it gives up: inspected IL is untrusted, and the arms of an argument are short.</summary>
+        /// <summary>
+        ///     Stack positions a walk follows before it gives up, unless its caller says otherwise: inspected IL is
+        ///     untrusted, and the arms of an argument are short.
+        /// </summary>
         private const int MaxPositionsFollowed = 64;
 
         private List<string>? _localTypes;
@@ -3740,11 +3743,12 @@ public static partial class DataFlowAnalyzer
                 ? load.Operand is int token && boxesPlainValue(token)
                 : load.OpCode == OpCodes.Ldstr || StaticTypeOf(load) == "string");
 
-        private bool EveryPusher(int at, int depth, Func<AssemblyInstruction, bool> accepts)
+        private bool EveryPusher(int at, int depth, Func<AssemblyInstruction, bool> accepts,
+            int maxPositions = MaxPositionsFollowed)
         {
             try
             {
-                return Pushers(at, depth) is { Count: > 0 } loads && loads.All(accepts);
+                return Pushers(at, depth, maxPositions) is { Count: > 0 } loads && loads.All(accepts);
             }
             catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException
                                            or ArgumentOutOfRangeException or InvalidCastException)
@@ -3785,7 +3789,7 @@ public static partial class DataFlowAnalyzer
         ///     follows, it starts where nothing pushed the operand (a handler's entry) or it holds a
         ///     stack effect the receiver scan does not model.
         /// </summary>
-        private List<AssemblyInstruction>? Pushers(int at, int depth)
+        private List<AssemblyInstruction>? Pushers(int at, int depth, int maxPositions = MaxPositionsFollowed)
         {
             var pushers = new List<AssemblyInstruction>();
             var followed = new HashSet<(int At, int Depth)>();
@@ -3798,7 +3802,7 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var arrivals = ArrivalsAt(operand.At);
-                if (arrivals.Count == 0 || followed.Count > MaxPositionsFollowed)
+                if (arrivals.Count == 0 || followed.Count > maxPositions)
                 {
                     return null;
                 }

@@ -13,6 +13,7 @@ public static partial class DataFlowAnalyzer
 {
     private const string FormatProvider = "System.IFormatProvider";
     private const string AppendPart = "AppendFormatted";
+    private const string AsyncStateMachine = "System.Runtime.CompilerServices.IAsyncStateMachine";
 
     private static readonly HashSet<string> FrameworkFormatProviders = new(StringComparer.Ordinal)
     {
@@ -83,20 +84,19 @@ public static partial class DataFlowAnalyzer
 
     private sealed partial class OperandOrigins
     {
-        private const int NotALocal = -1;
-
         /// <summary>A walk back from each load would otherwise cost the square of the method's length.</summary>
-        private const int MaxInstructionsBackToAStore = 1_000;
+        private const int MaxInstructionsBack = 1_000;
 
         private readonly record struct Variable(bool IsField, int LocalOrToken);
 
         private HashSet<int>? _partsWithOwnProvider;
+        private HashSet<Variable>? _variablesWithATakenAddress;
 
         public bool IsGivenOwnFormatProvider(int at, CalledMember called) =>
             Enumerable.Range(0, called.Parameters.Count).Any(parameter =>
                 called.Parameters[parameter].Name == FormatProvider &&
                 !EveryPusher(at, called.Parameters.Count - 1 - parameter,
-                    load => LoadsFrameworkFormatProvider(load, [])));
+                    load => LoadsFrameworkFormatProvider(load, []), MaxInstructionsBack));
 
         public bool WritesPartWithOwnFormatProvider(int at, Func<AssemblyInstruction, CalledMember?> calledBy) =>
             (_partsWithOwnProvider ??= PartsWithOwnFormatProvider(calledBy)).Contains(at);
@@ -108,7 +108,7 @@ public static partial class DataFlowAnalyzer
         private HashSet<int> PartsWithOwnFormatProvider(Func<AssemblyInstruction, CalledMember?> calledBy)
         {
             var parts = new HashSet<int>();
-            var hasOwnProvider = new Dictionary<int, bool>();
+            var hasOwnProvider = new Dictionary<Variable, bool>();
             for (var index = 0; index < instructions.Count; index++)
             {
                 if (calledBy(instructions[index]) is not { } called ||
@@ -117,12 +117,18 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                if (called.Name == ".ctor")
+                if (called.Name == ".ctor" && VariableMade(index, called) is { } made)
                 {
-                    hasOwnProvider[LocalMade(index, called)] = IsGivenOwnFormatProvider(index, called);
+                    hasOwnProvider[made] = IsGivenOwnFormatProvider(index, called);
+                }
+                else if (called.Name == ".ctor")
+                {
+                    // This handler may lie in any of the variables, put there through a reference.
+                    hasOwnProvider.Clear();
                 }
                 else if (called.Name == AppendPart &&
-                         hasOwnProvider.GetValueOrDefault(LocalUnder(index, called.Parameters.Count)))
+                         !EveryPusher(index, called.Parameters.Count, load => VariableAddressed(load) is { } handler &&
+                             hasOwnProvider.TryGetValue(handler, out var isOwn) && !isOwn, MaxInstructionsBack))
                 {
                     parts.Add(index);
                 }
@@ -131,23 +137,17 @@ public static partial class DataFlowAnalyzer
             return parts;
         }
 
-        private int LocalMade(int at, CalledMember constructor)
+        private Variable? VariableMade(int at, CalledMember constructor)
         {
-            if (instructions[at].OpCode != OpCodes.Newobj)
+            if (instructions[at].OpCode == OpCodes.Newobj)
             {
-                return LocalUnder(at, constructor.Parameters.Count);
+                return at + 1 < instructions.Count ? VariableStored(instructions[at + 1]) : null;
             }
 
-            return at + 1 < instructions.Count && VariableStored(instructions[at + 1]) is { IsField: false } made
-                ? made.LocalOrToken
-                : NotALocal;
-        }
-
-        private int LocalUnder(int at, int depth)
-        {
-            var local = NotALocal;
-            EveryPusher(at, depth, load => TryGetLdlocaIndex(load.OpCode, load.Operand, out local));
-            return local;
+            Variable? variable = null;
+            EveryPusher(at, constructor.Parameters.Count, load => (variable = VariableAddressed(load)) is not null,
+                MaxInstructionsBack);
+            return variable;
         }
 
         /// <summary>
@@ -162,7 +162,8 @@ public static partial class DataFlowAnalyzer
                 return true;
             }
 
-            return VariableLoaded(load) is { } variable &&
+            _variablesWithATakenAddress ??= instructions.Select(VariableAddressed).OfType<Variable>().ToHashSet();
+            return VariableLoaded(load) is { } variable && !_variablesWithATakenAddress.Contains(variable) &&
                 instructionIndexByOffset.TryGetValue(load.Offset, out var at) &&
                 HoldsFrameworkFormatProvider(variable, at, followed);
         }
@@ -170,7 +171,6 @@ public static partial class DataFlowAnalyzer
         private bool HoldsFrameworkFormatProvider(Variable variable, int at,
             HashSet<(int At, Variable Of)> followed)
         {
-            var isStored = false;
             var pending = new Stack<int>([at]);
             while (pending.TryPop(out var index))
             {
@@ -183,8 +183,9 @@ public static partial class DataFlowAnalyzer
 
                 foreach (var from in arrivals.Where(from => followed.Add((from, variable))))
                 {
-                    if (VariableAddressed(instructions[from]) == variable ||
-                        followed.Count > MaxInstructionsBackToAStore)
+                    // Control leaves a try through its finally block, whose stores the arrivals do not show.
+                    if (instructions[from].OpCode == OpCodes.Leave || instructions[from].OpCode == OpCodes.Leave_S ||
+                        followed.Count > MaxInstructionsBack)
                     {
                         return false;
                     }
@@ -192,20 +193,15 @@ public static partial class DataFlowAnalyzer
                     if (VariableStored(instructions[from]) != variable)
                     {
                         pending.Push(from);
-                        continue;
                     }
-
-                    if (!EveryPusher(from, 0, stored => LoadsFrameworkFormatProvider(stored, followed)))
+                    else if (!EveryPusher(from, 0, stored => LoadsFrameworkFormatProvider(stored, followed)))
                     {
                         return false;
                     }
-
-                    isStored = true;
                 }
             }
 
-            // Another method, such as a constructor, stored what a field without a store here holds.
-            return isStored || !variable.IsField;
+            return true;
         }
 
         private static Variable? VariableAddressed(AssemblyInstruction load) =>
@@ -218,15 +214,31 @@ public static partial class DataFlowAnalyzer
             : store.OpCode == OpCodes.Stfld && store.Operand is int field ? new Variable(IsField: true, field)
             : null;
 
-        /// <summary>The variable a load reads, null for a field that other methods may store in as well.</summary>
+        /// <summary>What a load reads, null for a field that may hold what another method or call stored.</summary>
         private Variable? VariableLoaded(AssemblyInstruction load) =>
             TryGetLdlocIndex(load.OpCode, load.Operand, out var local) ? new Variable(IsField: false, local)
-            : load.OpCode == OpCodes.Ldfld && load.Operand is int field && IsNamedByCompiler(field)
+            : load.OpCode == OpCodes.Ldfld && load.Operand is int field && IsKeptOverAwait(field)
                 ? new Variable(IsField: true, field)
             : null;
 
-        private bool IsNamedByCompiler(int field) =>
-            MetadataTokens.EntityHandle(field) is { Kind: HandleKind.FieldDefinition } handle &&
-            reader.GetString(reader.GetFieldDefinition((FieldDefinitionHandle)handle).Name).StartsWith('<');
+        /// <summary>
+        ///     Whether the field holds a local of an async method, and not a parameter, which the method's caller
+        ///     fills. The stores before an await lead to the code after it as well, when there is nothing to wait
+        ///     for, but those before a <c>yield return</c> do not.
+        /// </summary>
+        private bool IsKeptOverAwait(int field)
+        {
+            if (MetadataTokens.EntityHandle(field) is not { Kind: HandleKind.FieldDefinition } handle)
+            {
+                return false;
+            }
+
+            var definition = reader.GetFieldDefinition((FieldDefinitionHandle)handle);
+            return reader.GetString(definition.Name).StartsWith('<') &&
+                reader.GetTypeDefinition(definition.GetDeclaringType()).GetInterfaceImplementations()
+                    .Select(implementation => reader.GetInterfaceImplementation(implementation).Interface)
+                    .Select(implemented => ResolveMemberParent(reader, implemented))
+                    .SequenceEqual([AsyncStateMachine]);
+        }
     }
 }
