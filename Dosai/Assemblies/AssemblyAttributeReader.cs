@@ -130,25 +130,11 @@ internal sealed class AssemblyAttributeReader(Assembly assembly, string filePath
         };
     }
 
-    private static string NameOf(MetadataReader reader, TypeDefinitionHandle handle)
-    {
-        var type = reader.GetTypeDefinition(handle);
-        var name = reader.GetString(type.Name);
-        return type.GetDeclaringType() is { IsNil: false } outer
-            ? $"{NameOf(reader, outer)}+{name}"
-            : Qualified(reader.GetString(type.Namespace), name);
-    }
+    private static string NameOf(MetadataReader reader, TypeDefinitionHandle handle) =>
+        NestedTypeName.Of(reader, reader.GetTypeDefinition(handle), separator: '+');
 
-    private static string NameOf(MetadataReader reader, TypeReferenceHandle handle)
-    {
-        var type = reader.GetTypeReference(handle);
-        var name = reader.GetString(type.Name);
-        return type.ResolutionScope.Kind == HandleKind.TypeReference
-            ? $"{NameOf(reader, (TypeReferenceHandle)type.ResolutionScope)}+{name}"
-            : Qualified(reader.GetString(type.Namespace), name);
-    }
-
-    private static string Qualified(string space, string name) => space.Length == 0 ? name : $"{space}.{name}";
+    private static string NameOf(MetadataReader reader, TypeReferenceHandle handle) =>
+        NestedTypeName.Of(reader, reader.GetTypeReference(handle), separator: '+');
 
     private static string SimpleName(string fullName) => fullName[(fullName.LastIndexOfAny(['.', '+']) + 1)..];
 

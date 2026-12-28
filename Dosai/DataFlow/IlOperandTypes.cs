@@ -141,31 +141,11 @@ public static partial class DataFlowAnalyzer
         return !plain && isEnum(reference) ? EnumMark + full : full;
     }
 
-    private static string QualifiedName(MetadataReader reader, TypeDefinition type)
-    {
-        var name = reader.GetString(type.Name);
-        for (var depth = 0; depth < DependencyReachIndex.MaxNestingDepth && !type.GetDeclaringType().IsNil; depth++)
-        {
-            type = reader.GetTypeDefinition(type.GetDeclaringType());
-            name = $"{reader.GetString(type.Name)}.{name}";
-        }
+    private static string QualifiedName(MetadataReader reader, TypeDefinition type) =>
+        NestedTypeName.Of(reader, type, separator: '.');
 
-        return TypeForwarding.FullName(reader.GetString(type.Namespace), name);
-    }
-
-    private static string QualifiedName(MetadataReader reader, TypeReference type)
-    {
-        var name = reader.GetString(type.Name);
-        for (var depth = 0;
-             depth < DependencyReachIndex.MaxNestingDepth && type.ResolutionScope.Kind == HandleKind.TypeReference;
-             depth++)
-        {
-            type = reader.GetTypeReference((TypeReferenceHandle)type.ResolutionScope);
-            name = $"{reader.GetString(type.Name)}.{name}";
-        }
-
-        return TypeForwarding.FullName(reader.GetString(type.Namespace), name);
-    }
+    private static string QualifiedName(MetadataReader reader, TypeReference type) =>
+        NestedTypeName.Of(reader, type, separator: '.');
 
     /// <summary>An interface has no base type: its handle is nil, of the type definition kind.</summary>
     private static bool DerivesFromEnum(MetadataReader reader, TypeDefinition type)
