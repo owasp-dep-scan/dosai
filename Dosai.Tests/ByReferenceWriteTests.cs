@@ -58,6 +58,30 @@ public sealed class ByReferenceWriteTests
             static void Fill(out string s) { s = Console.ReadLine(); }
             static void FillOn(out string s) { Fill(out s); }
             static void Measure(out long n) { n = Console.ReadLine()!.Length; }
+            static void Parse(out int n) { n = int.Parse(Console.ReadLine()!); }
+            static void ParseLocal(out int n) { var typed = int.Parse(Console.ReadLine()!); n = typed; }
+            static void ParseOn(out int n) { Parse(out n); }
+            static void NameOnly(out string s) { s = System.IO.Path.GetFileName(Console.ReadLine())!; }
+            static void Compare(out bool same) { same = Console.ReadLine() == "yes"; }
+            static void CompareText(out string s) { s = (Console.ReadLine() == "yes").ToString(); }
+            static void Longer(out bool longer) { longer = Console.ReadLine() is { } typed && typed.Length > 3; }
+            static void Choose(out string s) { s = Console.ReadLine() == "fast" ? "-f" : string.Empty; }
+            static void ChooseLocal(out string s)
+            {
+                var typed = Console.ReadLine();
+                var mode = typed == "fast" ? "-f" : "-s";
+                s = mode;
+            }
+            static void ChooseBySwitch(out string s) { s = Console.ReadLine() switch { "fast" => "-f", _ => "-s" }; }
+            static void NameOrAll(out string s)
+            {
+                var t = Console.ReadLine()!;
+                s = Flag ? System.IO.Path.GetFileName(t) : t;
+            }
+            static void ModeOrAll(out string s) { var t = Console.ReadLine()!; s = t == "fast" ? "-f" : t; }
+            static void OneLine(out string s) { s = Console.ReadLine()!.Replace("\n", " "); }
+            static void ReadInCondition(out string s) { s = Console.ReadLine() is { } typed ? typed : ""; }
+            static void ReadInSwitch(out string s) { s = Console.ReadLine()! switch { "fast" => "-f", var t => t }; }
             static void Copy(string from, out string to) { to = from; }
             static void Maybe(ref string s) { if (Flag) s = "ls"; }
             static void Throws(out string s) { if (Flag) throw new Exception(); s = "ls"; }
@@ -104,6 +128,21 @@ public sealed class ByReferenceWriteTests
             static void T_Filled() { var t = ""; Fill(out t); Process.Start(t); }
             static void T_FilledOn() { var t = ""; FillOn(out t); Process.Start(t); }
             static void T_Measured() { long n = 0; Measure(out n); Process.Start(n.ToString()); }
+            static void F_Parsed() { Parse(out var n); Process.Start(n.ToString()); }
+            static void F_ParsedLocal() { ParseLocal(out var n); Process.Start(n.ToString()); }
+            static void F_ParsedOn() { ParseOn(out var n); Process.Start(n.ToString()); }
+            static void F_NameOnly() { NameOnly(out var t); Process.Start(t); }
+            static void F_Compared() { Compare(out var same); Process.Start(same.ToString()); }
+            static void F_ComparedText() { CompareText(out var t); Process.Start(t); }
+            static void F_Longer() { Longer(out var longer); Process.Start(longer.ToString()); }
+            static void F_Chosen() { Choose(out var t); Process.Start(t); }
+            static void F_ChosenLocal() { ChooseLocal(out var t); Process.Start(t); }
+            static void F_ChosenBySwitch() { ChooseBySwitch(out var t); Process.Start(t); }
+            static void T_NameOrAll() { NameOrAll(out var t); Process.Start(t); }
+            static void T_ModeOrAll() { ModeOrAll(out var t); Process.Start(t); }
+            static void T_OneLine() { OneLine(out var t); Process.Start(t); }
+            static void T_ReadInCondition() { ReadInCondition(out var t); Process.Start(t); }
+            static void T_ReadInSwitch() { ReadInSwitch(out var t); Process.Start(t); }
             static void T_Copy() { var t = Console.ReadLine(); Copy(t, out var u); Process.Start(u); }
             static void T_Maybe() { var t = Console.ReadLine(); Maybe(ref t); Process.Start(t); }
             static void T_Catch()

@@ -13,23 +13,56 @@ public static partial class DataFlowAnalyzer
 
         private ParameterOverwrites Overwrites => _overwrites ??= new ParameterOverwrites();
 
+        // Not those of kind Code: rendering the text of each call in a chain costs the square of its length.
+        private readonly DataFlowPattern[] _unscopedSanitizers = patterns.Sanitizers
+            .Where(pattern => IsUnscopedSanitizer(pattern) && pattern.Kind != DataFlowPatternKind.Code).ToArray();
+
         /// <summary>
         ///     The sources in a value written to an <c>out</c> or <c>ref</c> parameter, which a call
-        ///     site mints for its variable: those the value is, and those it is computed from
-        ///     (<c>Console.ReadLine()!.Length</c>, a local that holds one).
+        ///     site mints for its variable: those the value is, and those left in what it is computed
+        ///     from (<c>Console.ReadLine()!.Length</c>, a local that holds one). A bool holds a decision
+        ///     about a source and not the source, as in <see cref="VisitReturn" />.
         /// </summary>
         private void RecordOutSources(DataFlowMethodSummary summary, int index, IOperation value)
         {
+            if (value.Type?.SpecialType == SpecialType.System_Boolean)
+            {
+                return;
+            }
+
             var derived = Derive(value);
             var sources = MatchSourceExpression(value)
                 .Where(pattern => !string.IsNullOrWhiteSpace(pattern.Category))
                 .Select(pattern => (Category: pattern.Category!, pattern.Confidence))
-                .Concat(derived.Sources.Select(category => (Category: category, Confidence: derived.SourceConfidence)));
+                .Concat(derived.SourcesLeft
+                    .Select(category => (Category: category, Confidence: derived.SourceConfidence)));
             foreach (var (category, confidence) in sources.ToList())
             {
                 AddOutSources(summary, index, [category], confidence);
             }
         }
+
+        private bool IsSanitizerCall(IOperation operation)
+        {
+            var called = operation switch
+            {
+                IInvocationOperation call => call.TargetMethod,
+                IObjectCreationOperation creation => creation.Constructor,
+                _ => null
+            };
+            return called is not null && MatchSymbol(called, operation.Syntax, _unscopedSanitizers).Any();
+        }
+
+        /// <summary>
+        ///     Whether a condition in the value may put a source in a variable that the rest of the value reads,
+        ///     as in <c>Console.ReadLine() is { } typed ? typed : ""</c>.
+        /// </summary>
+        private static bool WritesAVariable(IOperation value) => value.DescendantsAndSelf().Any(part => part is
+            IAssignmentOperation or IDeclarationExpressionOperation or
+            IDeclarationPatternOperation { DeclaredSymbol: not null } or
+            IRecursivePatternOperation { DeclaredSymbol: not null } or
+            IListPatternOperation { DeclaredSymbol: not null } or
+            IArgumentOperation { Parameter.RefKind: RefKind.Out or RefKind.Ref });
 
         private static void AddOutSources(DataFlowMethodSummary summary, int index, IEnumerable<string> categories,
             string confidence)
@@ -69,8 +102,8 @@ public static partial class DataFlowAnalyzer
                 var index = ParameterIndex(_currentMethod, written);
                 if (callee?.OutSourceCategories.TryGetValue(argument.Index, out var categories) == true)
                 {
-                    derivation.Sources.UnionWith(categories);
                     var confidence = callee.OutSourceConfidence.GetValueOrDefault(argument.Index, "Medium");
+                    derivation.AddSources(categories, confidence);
                     RecordPassedOnSources(written, index, categories, confidence);
                 }
 

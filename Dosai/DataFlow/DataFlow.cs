@@ -2851,16 +2851,35 @@ public static partial class DataFlowAnalyzer
             public HashSet<string> Members { get; } = new(StringComparer.Ordinal);
 
             /// <summary>
+            ///     Those of <see cref="Sources" /> that the value may still hold: no sanitizer cleans them, and
+            ///     they do more than decide which value it is.
+            /// </summary>
+            public HashSet<string> SourcesLeft { get; } = new(StringComparer.Ordinal);
+
+            /// <summary>
             ///     The lowest confidence of the source patterns behind <see cref="Sources" />, so a
             ///     returned value or out parameter seeded from a Low-confidence match keeps that
             ///     confidence where the categories travel (issue #167).
             /// </summary>
             public string SourceConfidence { get; set; } = "Medium";
 
+            public void AddSources(ICollection<string> categories, string confidence)
+            {
+                if (categories.Count == 0)
+                {
+                    return;
+                }
+
+                Sources.UnionWith(categories);
+                SourcesLeft.UnionWith(categories);
+                SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, confidence);
+            }
+
             public void UnionWith(Derivation other)
             {
                 Parameters.UnionWith(other.Parameters);
                 Sources.UnionWith(other.Sources);
+                SourcesLeft.UnionWith(other.SourcesLeft);
                 Members.UnionWith(other.Members);
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
             }
@@ -3167,22 +3186,27 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private Derivation Derive(IOperation? operation)
         {
-            var derivation = new Derivation();
+            var result = new Derivation();
             if (operation is null || _currentMethod is null)
             {
-                return derivation;
+                return result;
             }
 
-            var pending = new Stack<IOperation>();
-            pending.Push(operation);
-            while (pending.Count > 0)
+            var notLeft = new Derivation();
+            var writesAVariable = new Lazy<bool>(() => WritesAVariable(operation));
+            var pending = new Stack<(IOperation Operation, bool IsLeft)>();
+            pending.Push((operation, true));
+            while (pending.TryPop(out var next))
             {
-                var current = Strip(pending.Pop());
+                var current = Strip(next.Operation);
                 if (IsCompileTimeOnly(current))
                 {
                     continue;
                 }
 
+                var isLeft = next.IsLeft && !IsSanitizerCall(current) &&
+                    (current.Type?.SpecialType != SpecialType.System_Boolean || writesAVariable.Value);
+                var derivation = isLeft ? result : notLeft;
                 switch (current)
                 {
                     case IParameterReferenceOperation parameterReference:
@@ -3213,31 +3237,21 @@ public static partial class DataFlowAnalyzer
                         derivation.Members.Add(memberKey);
                         if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
                         {
-                            derivation.Sources.UnionWith(memberSources);
-                            if (memberSources.Count > 0)
-                            {
-                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"));
-                            }
+                            derivation.AddSources(memberSources,
+                                memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"));
                         }
 
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
                         {
                             derivation.Members.UnionWith(getterSummary.ReturnMembers);
-                            derivation.Sources.UnionWith(getterSummary.ReturnSourceCategories);
-                            if (getterSummary.ReturnSourceCategories.Count > 0)
-                            {
-                                derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, getterSummary.ReturnSourceConfidence);
-                            }
+                            derivation.AddSources(getterSummary.ReturnSourceCategories,
+                                getterSummary.ReturnSourceConfidence);
                         }
 
                         break;
                     case IInvocationOperation invocation when TryGetCalleeSummary(invocation.TargetMethod, out var calleeSummary):
-                        derivation.Sources.UnionWith(calleeSummary.ReturnSourceCategories);
-                        if (calleeSummary.ReturnSourceCategories.Count > 0)
-                        {
-                            derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, calleeSummary.ReturnSourceConfidence);
-                        }
-
+                        derivation.AddSources(calleeSummary.ReturnSourceCategories,
+                            calleeSummary.ReturnSourceConfidence);
                         if (IsOwnReceiver(invocation.Instance))
                         {
                             derivation.Members.UnionWith(calleeSummary.ReturnMembers);
@@ -3248,18 +3262,22 @@ public static partial class DataFlowAnalyzer
 
                 foreach (var pattern in MatchSourceExpression(current).Where(pattern => pattern.Kind is not (DataFlowPatternKind.Parameter or DataFlowPatternKind.Attribute) && !string.IsNullOrWhiteSpace(pattern.Category)))
                 {
-                    derivation.Sources.Add(pattern.Category!);
-                    derivation.SourceConfidence = TransparencyBuilder.LowerConfidence(derivation.SourceConfidence, pattern.Confidence);
+                    derivation.AddSources([pattern.Category!], pattern.Confidence);
                 }
 
+                var lookedAt = current is ISwitchExpressionOperation choice && !writesAVariable.Value
+                    ? choice.Value
+                    : null;
                 var children = current.ChildOperations.ToList();
                 for (var i = children.Count - 1; i >= 0; i--)
                 {
-                    pending.Push(children[i]);
+                    pending.Push((children[i], isLeft && !ReferenceEquals(children[i], lookedAt)));
                 }
             }
 
-            return derivation;
+            notLeft.SourcesLeft.Clear();
+            result.UnionWith(notLeft);
+            return result;
         }
 
         private bool TryGetCalleeSummary(IMethodSymbol method, out DataFlowMethodSummary summary) =>

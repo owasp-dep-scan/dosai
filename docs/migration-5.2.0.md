@@ -268,6 +268,12 @@ an override, an exception or an alias can leave the old value in place. A source
 writes into such a parameter reaches the caller, also through a second method that passes the
 parameter on.
 
+A source that the written value no longer holds does not reach the caller: one that a sanitizer
+has cleaned, as in `port = int.Parse(Console.ReadLine())`, and one that only decides which value is
+written, as in `mode = typed == "fast" ? "-f" : "-s"`. The source pass still reports a source that
+another method cleaned, one cleaned before it went into a field, and one in a condition that
+declares a variable.
+
 The source pass, which had no rule for exceptions, now follows the same one in C# and Visual
 Basic, so a tree that is not built reports the flows through a caught exception that its build
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
