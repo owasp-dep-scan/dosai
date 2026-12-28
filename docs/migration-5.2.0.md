@@ -231,7 +231,10 @@ concatenation of strings, `String.Format` of numbers and strings, a `Like`, the 
 of `decimal`, `BigInteger`, `Rune` and the date types, the construction of a tuple, an anonymous
 type or a span, a conversion of a number to `int?`, a `switch` on text, a `lock` or `SyncLock`, an
 implicit conversion, and a getter without parameters. `Task.Result` and `Lazy.Value` are the
-exception among the getters, because they throw what the work behind them threw.
+exception among the getters, because they throw what the work behind them threw. A call that is
+given a format provider hands over its operands all the same, since the provider may be asked to
+write the value. The exceptions are `null` and a provider whose type in the code is one of the
+framework's, such as `CultureInfo`.
 
 The old value of an `out` argument is not handed over, since C# does not let the called method
 read it. In an assembly only the definition of that method says that the parameter is `out`, and

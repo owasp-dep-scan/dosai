@@ -283,10 +283,16 @@ public static partial class DataFlowAnalyzer
             base.VisitThrow(operation);
         }
 
-        private void HandOverCallTaint(IMethodSymbol? target, IReadOnlyList<CallArgument> arguments,
-            IReadOnlyList<TaintTrace?> argumentTaints, IOperation? instance)
+        private void HandOverCallTaint(IOperation call, IMethodSymbol? target,
+            IReadOnlyList<CallArgument> arguments, IReadOnlyList<TaintTrace?> argumentTaints, IOperation? instance)
         {
-            if (_thrown is null || target is null || CannotRaiseItsOperands(target))
+            if (_thrown is null || target is null)
+            {
+                return;
+            }
+
+            var usesOwnProvider = UsesOwnFormatProvider(call);
+            if (!usesOwnProvider && CannotRaiseItsOperands(target))
             {
                 return;
             }
@@ -294,7 +300,8 @@ public static partial class DataFlowAnalyzer
             for (var index = 0; index < argumentTaints.Count; index++)
             {
                 if (!IsOutParameter(arguments[index].Parameter) && !IsInlineFunction(arguments[index].Value)
-                    && !IsOnlyWrittenOut(target, arguments[index].Parameter, arguments[index].Value))
+                    && (usesOwnProvider
+                        || !IsOnlyWrittenOut(target, arguments[index].Parameter, arguments[index].Value)))
                 {
                     _thrown.Add(argumentTaints[index]);
                 }
@@ -433,16 +440,23 @@ public static partial class DataFlowAnalyzer
             base.VisitThrow(operation);
         }
 
-        private void HandOverCallDerivation(IMethodSymbol? target, IEnumerable<IArgumentOperation> arguments, IOperation? instance)
+        private void HandOverCallDerivation(IOperation call, IMethodSymbol? target,
+            IEnumerable<IArgumentOperation> arguments, IOperation? instance)
         {
-            if (_thrown is null || target is null || CannotRaiseItsOperands(target))
+            if (_thrown is null || target is null)
+            {
+                return;
+            }
+
+            var usesOwnProvider = UsesOwnFormatProvider(call);
+            if (!usesOwnProvider && CannotRaiseItsOperands(target))
             {
                 return;
             }
 
             foreach (var argument in arguments
                 .Where(argument => !IsOutParameter(argument.Parameter) && !IsInlineFunction(argument)
-                    && !IsOnlyWrittenOut(target, argument.Parameter, argument.Value)))
+                    && (usesOwnProvider || !IsOnlyWrittenOut(target, argument.Parameter, argument.Value))))
             {
                 _thrown.UnionWith(Derive(argument.Value));
             }

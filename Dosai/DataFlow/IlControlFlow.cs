@@ -432,11 +432,13 @@ public static partial class DataFlowAnalyzer
         List<TTaint?> stack, Func<TTaint?, TTaint?> resolve, AssemblyDataFlowContext context, OperandOrigins origins,
         int instructionIndex) where TTaint : class
     {
-        var count = Math.Min(OperandsHandedToHandlers(reader, instruction, context), stack.Count);
+        var usesOwnProvider = UsesOwnFormatProvider(reader, instruction, context, origins, instructionIndex);
+        var count = Math.Min(OperandsHandedToHandlers(reader, instruction, context, usesOwnProvider), stack.Count);
         for (var depth = count; depth > 0; depth--)
         {
             if (resolve(stack[^depth]) is { } taint && !IsOutArgument(reader, instruction, depth, context)
-                && !IsOnlyWrittenOut(reader, instruction, depth, context, origins, instructionIndex))
+                && (usesOwnProvider
+                    || !IsOnlyWrittenOut(reader, instruction, depth, context, origins, instructionIndex)))
             {
                 yield return taint;
             }
@@ -476,17 +478,18 @@ public static partial class DataFlowAnalyzer
     ///     How many values on top of the stack the instruction may put into an exception it raises:
     ///     a call's arguments and receiver, and nothing for any other instruction, for a getter
     ///     without parameters that throws nothing stored, for an implicit conversion, or for a
-    ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />).
+    ///     member that raises no exception carrying its operands (<see cref="NeverRaisesItsOperands" />)
+    ///     and uses no format provider of the program's own.
     /// </summary>
     private static int OperandsHandedToHandlers(MetadataReader reader, AssemblyInstruction instruction,
-        AssemblyDataFlowContext context)
+        AssemblyDataFlowContext context, bool usesOwnProvider)
     {
         if (instruction.OpCode == OpCodes.Calli)
         {
             return GetStackEffect(reader, instruction).Pop;
         }
 
-        if (instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt && instruction.OpCode != OpCodes.Newobj ||
+        if (!IsCall(instruction.OpCode) ||
             instruction.Operand is not int token || ResolveMember(reader, token) is not { } member ||
             member.Name == "op_Implicit" || member.ParameterCount == 0 && member.Name.StartsWith("get_", StringComparison.Ordinal) && !RethrowsStoredException(member.ContainingType, member.Name))
         {
@@ -494,7 +497,7 @@ public static partial class DataFlowAnalyzer
         }
 
         var called = context.CalledMemberOf(reader, token, instruction.Constrained);
-        if (called is not null && NeverRaisesItsOperands(called))
+        if (!usesOwnProvider && called is not null && NeverRaisesItsOperands(called))
         {
             return 0;
         }

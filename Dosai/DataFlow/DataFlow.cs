@@ -3368,7 +3368,7 @@ public static partial class DataFlowAnalyzer
             var receiver = target.IsStatic || TakesExtensionReceiver(target) ? null : operation.Instance;
             RecordSinkSummary(operation, target, arguments.Select(argument => (argument.Value, argument.Parameter)),
                 receiver);
-            HandOverCallDerivation(operation.TargetMethod, operation.Arguments, operation.Instance);
+            HandOverCallDerivation(operation, operation.TargetMethod, operation.Arguments, operation.Instance);
             PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
             RecordByReferenceWrites(target, arguments, receiver);
             IndexCaller(target);
@@ -3499,7 +3499,7 @@ public static partial class DataFlowAnalyzer
         public override void VisitObjectCreation(IObjectCreationOperation operation)
         {
             RecordSinkSummary(operation, operation.Constructor, operation.Arguments, null);
-            HandOverCallDerivation(operation.Constructor, operation.Arguments, null);
+            HandOverCallDerivation(operation, operation.Constructor, operation.Arguments, null);
             IndexCaller(operation.Constructor);
             base.VisitObjectCreation(operation);
         }
@@ -4454,7 +4454,7 @@ public static partial class DataFlowAnalyzer
             PropagateCopyIntoMemory(operation);
             PropagateOutArgumentTaint(operation, target, arguments, receiver);
             var argumentTaints = ProcessSink(operation, target, arguments, receiver);
-            HandOverCallTaint(target, arguments, argumentTaints, receiver);
+            HandOverCallTaint(operation, target, arguments, argumentTaints, receiver);
             ProcessReceiverMemberSink(operation);
             ProcessCodeSink(operation, operation.Arguments);
             if (operation.Instance is not null)
@@ -4609,7 +4609,7 @@ public static partial class DataFlowAnalyzer
             RecordMethodEdge(operation.Constructor);
             var arguments = BoundArguments(operation.Arguments);
             var argumentTaints = ProcessSink(operation, operation.Constructor, arguments, receiver: null);
-            HandOverCallTaint(operation.Constructor, arguments, argumentTaints, null);
+            HandOverCallTaint(operation, operation.Constructor, arguments, argumentTaints, null);
             ProcessCodeSink(operation, operation.Arguments);
             base.VisitObjectCreation(operation);
         }

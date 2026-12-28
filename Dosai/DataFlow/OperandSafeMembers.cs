@@ -172,7 +172,7 @@ public static partial class DataFlowAnalyzer
     /// <summary>
     ///     Whether the argument for <paramref name="parameter" /> is a plain value or text that the
     ///     call only writes out: an <c>object</c> argument of <c>String.Concat</c> or
-    ///     <c>String.Format</c>. A format provider the call is given may run on the value.
+    ///     <c>String.Format</c>.
     /// </summary>
     private static bool OnlyWritesOut(CalledMember member, int parameter, OperandShape? value) =>
         value is { IsPlainValueOrText: true } && WritesObjectsOut(member, parameter);
@@ -180,13 +180,12 @@ public static partial class DataFlowAnalyzer
     private static bool WritesObjectsOut(CalledMember member, int parameter) =>
         member is { Type.Name: "System.String", Name: "Concat" or "Format" }
         && parameter >= 0 && parameter < member.Parameters.Count
-        && member.Parameters[parameter].Name == "System.Object"
-        && !member.Parameters.Any(candidate => candidate.Name == "System.IFormatProvider");
+        && member.Parameters[parameter].Name == "System.Object";
 
     private static bool IsSpanMember(CalledMember member) => member.Name is ".ctor" or "Slice" or "get_Item";
 
     private static bool TakesPlainValues(CalledMember member) =>
-        member.Parameters.All(parameter => parameter.IsPlainValue);
+        member.Parameters.All(parameter => parameter.IsPlainValue || parameter.Name == FormatProvider);
 
     private static bool IsConversionOfPlainValue(CalledMember member) =>
         member.Name.StartsWith("To", StringComparison.Ordinal) && TakesPlainValues(member);
@@ -197,7 +196,9 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>A method that only takes over what a framework handler has already formatted.</summary>
     private static bool TakesFrameworkHandler(CalledMember member, string name) =>
-        member.Name == name &&
+        member.Name == name && TakesFrameworkHandler(member);
+
+    private static bool TakesFrameworkHandler(CalledMember member) =>
         member.Parameters.Any(parameter => FrameworkInterpolationHandlers.Contains(parameter.Name));
 
     /// <summary>The arity in a metadata name, <c>`1</c> in <c>List`1</c>.</summary>

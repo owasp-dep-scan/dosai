@@ -21,6 +21,7 @@ public sealed partial class OperandSafeMemberTests
         using System.Text;
         using System.Text.Unicode;
         using System.Threading;
+        using System.Threading.Tasks;
         using Microsoft.VisualBasic;
         using Microsoft.VisualBasic.CompilerServices;
 
@@ -54,6 +55,23 @@ public sealed partial class OperandSafeMemberTests
             private readonly string _name;
             public Loud(string name) { _name = name; }
             public override string ToString() => throw new Exception(_name);
+        }
+        public class Telling : IFormatProvider, ICustomFormatter
+        {
+            public object? GetFormat(Type? type) => type == typeof(ICustomFormatter) ? this : null;
+            public string Format(string? format, object? value, IFormatProvider? provider) =>
+                throw new Exception($"{value}");
+        }
+        public class Named : IFormatProvider
+        {
+            private readonly string _name;
+            public Named(string name) { _name = name; }
+            public object? GetFormat(Type? type) => throw new Exception(_name);
+        }
+        public class Report(IFormatProvider provider)
+        {
+            public void OwnProviderInConstructor_YES() { var t = Console.ReadLine(); try {
+                var a = string.Format(provider, "{0}", t); } catch (Exception e) { Process.Start(e.Message); } }
         }
         [InlineArray(2)] public struct Pair { private string _first; }
 
@@ -214,6 +232,52 @@ public sealed partial class OperandSafeMemberTests
                 try { var a = string.Format("{0}", loud); } catch (Exception e) { Process.Start(e.Message); } }
             static void FormatProvided_YES(IFormatProvider provider) { var n = Input().Length;
                 try { var a = string.Format(provider, "{0}", n); } catch (Exception e) { Process.Start(e.Message); } }
+            static void FrameworkProvider_NO(CultureInfo culture) { var n = Input().Length;
+                try { var a = string.Format(CultureInfo.InvariantCulture, "{0}", n);
+                var b = string.Format((IFormatProvider?)null, "{0}", n);
+                var c = string.Create(NumberFormatInfo.InvariantInfo, $"got {n}"); var d = Convert.ToString(n, culture);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderCreate_YES() { var t = Input(); try {
+                var a = string.Create(new Telling(), $"got {t}"); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderAppend_YES() { var t = Input(); var line = new StringBuilder(); try {
+                line.Append(new Telling(), $"got {t}"); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderWrite_YES() { var t = Input(); var chars = new char[64]; try {
+                var a = chars.AsSpan().TryWrite(new Telling(), $"got {t}", out var written);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void AnyProviderCreate_YES(IFormatProvider provider) { var t = Input(); try {
+                var a = string.Create(provider, $"got {t}"); } catch (Exception e) { Process.Start(e.Message); } }
+            static void ChosenProviderCreate_YES(CultureInfo culture) { var t = Input(); try {
+                var a = string.Create(t.Length > 3 ? culture : new Telling(), $"got {t}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void ProviderThatRaises_YES() { var named = new Named(Input()); try { var a = 5.ToString(named);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderHandler_YES() { var t = Input(); try {
+                var handler = new DefaultInterpolatedStringHandler(4, 1, new Telling()); handler.AppendFormatted(t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void StringAfterOwnProvider_NO() { var t = Input(); var n = t.Length;
+                var a = string.Create(new Telling(), $"{1}"); try { var b = $"got {t} {n}";
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderFound_YES(Dictionary<string, IFormatProvider> known) { var t = Input();
+                if (!known.TryGetValue("own", out var provider)) provider = CultureInfo.InvariantCulture;
+                try { var a = string.Create(provider, $"got {t}"); } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnProviderInCatch_YES(IFormatProvider given) { var t = Input(); var own = given; try { try {
+                int.Parse("a"); } catch (FormatException) { var a = string.Create(own, $"got {t}"); }
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void OwnThenFrameworkProvider_NO() { var t = Input(); var line = new StringBuilder();
+                line.Append(new Telling(), $"{1}"); try { line.Append(CultureInfo.InvariantCulture, $"got {t}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static void FrameworkProviderManyParts_NO() { var line = new StringBuilder(Input()); try {
+                line.Append(CultureInfo.InvariantCulture, $"{0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static IEnumerable<string> OwnProviderOverYield_YES() { var t = Input();
+                IFormatProvider own = new Telling(); yield return "a"; try { var a = string.Format(own, "{0}", t);
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task OwnProviderAwaited_YES() { var t = Input(); var line = new StringBuilder(); try {
+                line.Append(new Telling(), $"got {t} {await Task.FromResult(1)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
+            static async Task FrameworkProviderAwaited_NO() { var t = Input(); var line = new StringBuilder(); try {
+                line.Append(CultureInfo.InvariantCulture, $"got {t} {await Task.FromResult(1)}");
+                } catch (Exception e) { Process.Start(e.Message); } }
             static void TryEnterTimeout_YES() { var n = Input().Length; var gate = new object();
                 try { Monitor.TryEnter(gate, n); } catch (Exception e) { Process.Start(e.Message); } }
             static void TryEnterTimeSpan_YES() { var span = TimeSpan.FromTicks(Input().Length); var gate = new object();

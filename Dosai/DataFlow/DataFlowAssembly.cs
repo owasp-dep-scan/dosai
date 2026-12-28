@@ -3722,7 +3722,7 @@ public static partial class DataFlowAnalyzer
     ///     which the copy sinks' destination rule asks. The body's signatures and the table of
     ///     where control arrives from are decoded when first asked for: few bodies hold such a copy.
     /// </summary>
-    private sealed class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
+    private sealed partial class OperandOrigins(MetadataReader reader, MethodDefinition method, MethodBodyBlock body, IReadOnlyList<AssemblyInstruction> instructions, IReadOnlyDictionary<int, int> instructionIndexByOffset)
     {
         /// <summary>Stack positions one walk follows before it gives up: inspected IL is untrusted, and the arms of an argument are short.</summary>
         private const int MaxPositionsFollowed = 64;
@@ -3735,14 +3735,16 @@ public static partial class DataFlowAnalyzer
         ///     Whether every instruction that may have pushed the operand at <paramref name="at" />
         ///     boxes a type <paramref name="boxesPlainValue" /> accepts or loads a <c>string</c>.
         /// </summary>
-        public bool PushesPlainValue(int at, int depth, Func<int, bool> boxesPlainValue)
+        public bool PushesPlainValue(int at, int depth, Func<int, bool> boxesPlainValue) =>
+            EveryPusher(at, depth, load => load.OpCode == OpCodes.Box
+                ? load.Operand is int token && boxesPlainValue(token)
+                : load.OpCode == OpCodes.Ldstr || StaticTypeOf(load) == "string");
+
+        private bool EveryPusher(int at, int depth, Func<AssemblyInstruction, bool> accepts)
         {
             try
             {
-                return Pushers(at, depth) is { Count: > 0 } loads && loads.All(load =>
-                    load.OpCode == OpCodes.Box
-                        ? load.Operand is int token && boxesPlainValue(token)
-                        : load.OpCode == OpCodes.Ldstr || StaticTypeOf(load) == "string");
+                return Pushers(at, depth) is { Count: > 0 } loads && loads.All(accepts);
             }
             catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException
                                            or ArgumentOutOfRangeException or InvalidCastException)
