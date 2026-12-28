@@ -181,7 +181,10 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>Whether comparing two values of a type calls an operator that can raise them.</summary>
-    private static bool HasRaisingEquality(ITypeSymbol? type)
+    internal static bool HasRaisingEquality(ITypeSymbol? type) =>
+        HasRaisingEquality(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default));
+
+    private static bool HasRaisingEquality(ITypeSymbol? type, HashSet<ITypeSymbol> visitedTuples)
     {
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
@@ -190,7 +193,8 @@ public static partial class DataFlowAnalyzer
 
         if (type is INamedTypeSymbol { IsTupleType: true } tuple)
         {
-            return tuple.TupleElements.Any(element => HasRaisingEquality(element.Type));
+            return visitedTuples.Add(tuple) &&
+                tuple.TupleElements.Any(element => HasRaisingEquality(element.Type, visitedTuples));
         }
 
         for (var current = type; current is not null; current = current.BaseType)

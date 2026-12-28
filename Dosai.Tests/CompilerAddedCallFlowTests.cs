@@ -1,5 +1,8 @@
 using Depscan.DataFlow;
 using Depscan;
+using Depscan.References;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -569,6 +572,23 @@ public sealed class CompilerAddedCallFlowTests
             Path.Combine(tree.Root, "app.dll"), "app", ("Program.vb", VisualBasicSource));
 
         Assert.Equal(Expected(VisualBasicSource), Reached(dll, VisualBasicSource));
+    }
+
+    [Fact]
+    public async Task HasRaisingEquality_TupleHoldingTheLevelBelowTwice_VisitsEachLevelOnce()
+    {
+        const int Levels = 28;
+        var compilation = CSharpCompilation.Create("tuples",
+            references: FrameworkReferences.Current.References.Select(entry => (MetadataReference)entry.Reference));
+        ITypeSymbol type = compilation.GetSpecialType(SpecialType.System_Int32);
+        for (var level = 0; level < Levels; level++)
+        {
+            type = compilation.CreateTupleTypeSymbol([type, type]);
+        }
+
+        var answer = Task.Run(() => DataFlowAnalyzer.HasRaisingEquality(type));
+
+        Assert.False(await answer.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     private static List<string> Named(string source) =>
