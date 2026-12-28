@@ -262,13 +262,18 @@ public static class DebugLog
 
                 _disposed = true;
                 ActivePhases.Remove(this);
+                StopHeartbeatIfIdleLocked();
+                if (!Enabled)
+                {
+                    return;
+                }
+
                 if (CollectBeforeHeapRead)
                 {
                     GC.Collect(generation: GC.MaxGeneration, mode: GCCollectionMode.Forced, blocking: true, compacting: true);
                 }
 
                 Console.Error.WriteLine($"{Timestamp} end {Name} in {string.Create(CultureInfo.InvariantCulture, $"{_watch.Elapsed.TotalSeconds:F3}")}s, managed heap {FormatBytes(GC.GetTotalMemory(forceFullCollection: false))}, working set {FormatBytes(Environment.WorkingSet)}");
-                StopHeartbeatIfIdleLocked();
             }
         }
     }

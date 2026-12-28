@@ -13,10 +13,10 @@ namespace Dosai.Tests;
 // flip the static DebugLog flag; part of that class runs the CLI in parallel otherwise.
 public partial class DosaiTests
 {
-    private static readonly Regex DebugLinePrefix = new(@"^\[dosai \+\d+\.\d{3}s\] ", RegexOptions.Compiled);
+    internal static readonly Regex DebugLinePrefix = new(@"^\[dosai \+\d+\.\d{3}s\] ", RegexOptions.Compiled);
 
     /// <summary>A stderr capture that is safe across the heartbeat timer thread and the test thread.</summary>
-    private sealed class LineRecorder : TextWriter
+    internal sealed class LineRecorder : TextWriter
     {
         private readonly object _gate = new();
         private readonly List<string> _lines = [];
@@ -186,6 +186,32 @@ namespace App
         Assert.Equal(0, run.ExitCode);
         Assert.DoesNotContain("[dosai", run.Stderr, StringComparison.Ordinal);
         Assert.True(File.Exists(output));
+    }
+
+    [Fact]
+    public void Phase_EndingAfterTheLogIsTurnedOff_WritesNoEndLine()
+    {
+        var recorder = new LineRecorder();
+        lock (ConsoleOutputLock)
+        {
+            var originalError = Console.Error;
+            Console.SetError(recorder);
+            try
+            {
+                DebugLog.Configure(true);
+                var phase = DebugLog.Phase("late-phase");
+                DebugLog.Configure(false);
+                phase.Dispose();
+            }
+            finally
+            {
+                DebugLog.Configure(false);
+                Console.SetError(originalError);
+            }
+        }
+
+        var line = Assert.Single(recorder.Snapshot(), line => line.Contains("late-phase", StringComparison.Ordinal));
+        Assert.EndsWith(" start late-phase", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -425,54 +451,6 @@ namespace App
         {
             Assert.True(elapsed >= previousElapsed, $"timestamps must not go backwards: {elapsed} after {previousElapsed}");
             previousElapsed = elapsed;
-        }
-    }
-
-    [Fact]
-    public void DebugLog_Heartbeat_FiresWhileAPhaseRunsAndStopsAfterDisposal()
-    {
-        var previousInterval = DebugLog.HeartbeatInterval;
-        var recorder = new LineRecorder();
-        try
-        {
-            DebugLog.HeartbeatInterval = TimeSpan.FromMilliseconds(50);
-            lock (ConsoleOutputLock)
-            {
-                var originalError = Console.Error;
-                try
-                {
-                    Console.SetError(recorder);
-                    DebugLog.Configure(true);
-                    using (var phase = DebugLog.Phase("slow-phase"))
-                    {
-                        // The phase outlives the injected interval, so the heartbeat must fire.
-                        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-                        while (DateTime.UtcNow < deadline && recorder.Snapshot().All(line => !line.Contains("still in slow-phase", StringComparison.Ordinal)))
-                        {
-                            Thread.Sleep(20);
-                        }
-
-                        Assert.Contains(recorder.Snapshot(), line => DebugLinePrefix.IsMatch(line) && line.Contains("still in slow-phase", StringComparison.Ordinal) && line.Contains("managed heap ", StringComparison.Ordinal));
-                    }
-
-                    // Disposal stops the heartbeat: no further slow-phase lines after the timer
-                    // is gone (other test classes may contribute unrelated stderr lines while
-                    // this test holds Enabled=true, so filter to this phase's own lines).
-                    var settled = recorder.Snapshot().Count(line => line.Contains("still in slow-phase", StringComparison.Ordinal));
-                    Thread.Sleep(250);
-                    Assert.Equal(settled, recorder.Snapshot().Count(line => line.Contains("still in slow-phase", StringComparison.Ordinal)));
-                    DebugLog.Configure(false);
-                }
-                finally
-                {
-                    Console.SetError(originalError);
-                }
-            }
-        }
-        finally
-        {
-            DebugLog.Configure(false);
-            DebugLog.HeartbeatInterval = previousInterval;
         }
     }
 
