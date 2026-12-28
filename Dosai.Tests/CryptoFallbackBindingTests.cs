@@ -115,7 +115,7 @@ public sealed class CryptoFallbackBindingTests
     [InlineData("var x = System.Security.Cryptography.HashAlgorithm.Create(\"SHA1\");", "SHA-1")]
     [InlineData("var x = System.Security.Cryptography.CryptoConfig.CreateFromName(\"System.Security.Cryptography.MD5\");", "MD5")]
     [InlineData("settings.Algorithm = \"DES\";", "DES/RC2/RC4")]
-    [InlineData("settings.Algorithm = \"HMAC-SHA1\";", "SHA-1")]
+    [InlineData("settings.Algorithm = \"HMAC-SHA1\";", "HMAC-SHA1")]
     [InlineData("settings.Algorithm = \"DES/ECB\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"DES/ECB/PKCS7Padding\";", "DES/RC2/RC4")]
     [InlineData("settings.Algorithm = \"RC2/CBC/PKCS5Padding\";", "DES/RC2/RC4")]

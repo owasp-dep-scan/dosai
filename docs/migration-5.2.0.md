@@ -398,7 +398,8 @@ plus the diagnostics additions.
   and cipher lists of OpenSSL, of the IANA TLS suites, of JOSE (`"RSA-OAEP-256"`, `"HS256"`), of
   .NET (class names such as `"SHA1Managed"`, the names `CryptoConfig` accepts and the XML-DSig and
   XML-Enc URIs of `SignedXml`), `arcfour` and `ecdsa-sha2-nistp256` of SSH, and `PBKDF2With...` of
-  Java. An item that a cipher list excludes with `!` or `-` is not a use. Case does not matter in a
+  Java. An HMAC is reported as one and not as the digest it uses (`"HMAC-SHA1"`, `"hmac-md5"`).
+  An item that a cipher list excludes with `!` or `-` is not a use. Case does not matter in a
   name joined from several parts, such as `"des-ede3-cbc"`. A single word, or a digest and its
   size, counts only in upper case or in the spelling of .NET or BouncyCastle (`"MD5"`, `"SHA-256"`,
   `"TripleDES"`, not `"md5"` or `"sha-256"`). Every part must be a known word, so a path such as

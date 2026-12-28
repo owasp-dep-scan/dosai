@@ -345,11 +345,18 @@ internal static class CryptoTransformationName
 
     /// <summary>
     ///     The word at <paramref name="index" />, joined to the next ones that belong to it
-    ///     (<c>SHA-256</c>, <c>DES-CBC3</c>, <c>CHACHA20-POLY1305</c>); the index is left on the last one.
+    ///     (<c>SHA-256</c>, <c>DES-CBC3</c>, <c>CHACHA20-POLY1305</c>, <c>HMAC-SHA1</c>); the index is
+    ///     left on the last one.
     /// </summary>
     private static string Merged(string[] words, ref int index)
     {
         var word = words[index];
+        if (word.Equals("HMAC", StringComparison.OrdinalIgnoreCase) &&
+            HmacOverNextDigest(words, ref index) is { } keyed)
+        {
+            return keyed;
+        }
+
         while (index + 1 < words.Length)
         {
             var next = words[index + 1].ToUpperInvariant();
@@ -374,6 +381,25 @@ internal static class CryptoTransformationName
         }
 
         return word;
+    }
+
+    private static string? HmacOverNextDigest(string[] words, ref int index)
+    {
+        var last = index + 1;
+        if (last == words.Length)
+        {
+            return null;
+        }
+
+        var digest = Merged(words, ref last);
+        if (!Algorithms.TryGetValue(digest, out var word) && !JoinedOnly.TryGetValue(digest, out word)
+            || !Algorithms.TryGetValue($"HMAC{word}", out var keyed))
+        {
+            return null;
+        }
+
+        index = last;
+        return keyed;
     }
 
     /// <summary>AES in GCM or CCM mode is the authenticated cipher of that name.</summary>
