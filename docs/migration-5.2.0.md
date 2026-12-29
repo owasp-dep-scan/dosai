@@ -432,6 +432,12 @@ plus the diagnostics additions.
   where the stream is written out: `File.WriteAllBytes(path, buffer.ToArray())`, a
   further copy to a file, or `MemoryStream.WriteTo`, which is a file sink like
   `Stream.CopyTo`.
+- A field or property that a method assigns from a source is a source where other methods read that
+  member. The source pass went by its name alone, so `FileName` in one class made every `FileName` a
+  source. It now goes by the type that declares the member, and for a member of an interface by the
+  name, since any type may implement it. A member that only shares the name of such a member still
+  counts when a method assigns a source to it on another object, as in
+  `session.User = Console.ReadLine()`.
 - A `nameof` operand is no source and carries no taint, and the names inside `nameof` match no
   source `Code` pattern. A Visual Basic extension method that is called on its receiver hands its
   callers the same flows as one called by its full name. `dataflows` no longer ends with an `ArgumentNullException` on the

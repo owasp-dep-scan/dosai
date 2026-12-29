@@ -98,12 +98,12 @@ public static partial class DataFlowAnalyzer
             }
 
             var holder = HolderOf(target);
-            if (ReceiverMemberKey(holder, _currentMethod) is { } memberKey)
+            if (ReceiverMemberOf(holder, _currentMethod) is { } member)
             {
                 // Code that has nothing to do with this method uses a member of the framework, such as Session.
-                if (GetReferencedSymbol(holder) is { DeclaringSyntaxReferences.IsEmpty: false } member)
+                if (GetReferencedSymbol(holder) is { DeclaringSyntaxReferences.IsEmpty: false })
                 {
-                    RecordMemberWrite(memberKey, member, value);
+                    RecordMemberWrite(member, value);
                 }
             }
             else if (holder is ILocalReferenceOperation { Local: var local })

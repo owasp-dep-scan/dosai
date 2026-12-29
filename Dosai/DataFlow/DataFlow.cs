@@ -227,7 +227,7 @@ public sealed class DataFlowMethodSummary
     internal string ReturnSourceConfidence { get; set; } = "Medium";
 
     /// <summary>Receiver members (<c>this</c> fields, properties and captured primary-constructor parameters) the method returns.</summary>
-    internal List<string> ReturnMembers { get; } = [];
+    internal List<ReceiverMember> ReturnMembers { get; } = [];
 
     /// <summary>
     ///     Receiver members whose value reaches a sink inside the method, each with the categories of its sinks, so a
@@ -243,91 +243,6 @@ public sealed class DataFlowMethodSummary
 
     /// <summary>How often the method's body may still be walked.</summary>
     internal RevisitLimit Visits { get; } = new(RevisitLimit.MaxSourceWork);
-}
-
-/// <summary>
-///     Facts about fields and properties that hold across methods. A member assigned from a
-///     source anywhere in the tree (a constructor storing an environment variable) is a source
-///     wherever it is read, because the method that reads it cannot see the assignment.
-/// </summary>
-internal sealed class DataFlowMemberFacts
-{
-    public Dictionary<string, List<string>> SourceCategories { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>
-    ///     The lowest confidence of the source patterns behind each entry of
-    ///     <see cref="SourceCategories" />, keyed by the same member key: the source minted for a
-    ///     read of the member carries it, so a Low-confidence match keeps demoting the slices it
-    ///     starts across methods (issue #167).
-    /// </summary>
-    public Dictionary<string, string> SourceConfidence { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>
-    ///     Where a member's source was assigned, when the assignment is a member initializer
-    ///     (issue #131), with the initializer's own file (its path is made tree-relative where
-    ///     the node is written, so two files of one name stay apart): the source node of a slice through that member is minted at the
-    ///     initializer, exactly where the IL pass places it. Constructor-stored members keep no
-    ///     origin and mint at the read site as before.
-    /// </summary>
-    public Dictionary<string, (string FilePath, int LineNumber, Microsoft.CodeAnalysis.SyntaxNode Anchor, IMethodSymbol? Owner)> Origins { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>
-    ///     The methods that read each member, which a new source in it concerns. The member goes by its declaring
-    ///     type here: a source in one <c>Length</c> says nothing about what reads another. What an interface
-    ///     declares goes by its name alone, since a member of that name in any type may be what implements it.
-    /// </summary>
-    public Dictionary<string, HashSet<string>> Readers { get; } = new(StringComparer.Ordinal);
-
-    private readonly HashSet<(string Declared, string Category)> _known = [];
-
-    private HashSet<string> _grown = new(StringComparer.Ordinal);
-
-    public void AddSources(string member, string? declared, IEnumerable<string> categories, string confidence)
-    {
-        if (!SourceCategories.TryGetValue(member, out var held))
-        {
-            SourceCategories[member] = held = [];
-        }
-
-        foreach (var category in categories)
-        {
-            if (!held.Contains(category, StringComparer.Ordinal))
-            {
-                held.Add(category);
-            }
-
-            if (_known.Add((declared ?? member, category)))
-            {
-                _grown.UnionWith(
-                    declared is null ? Readers.Keys.Where(key => IsNamed(key, member)) : [declared, member]);
-            }
-        }
-
-        SourceConfidence[member] =
-            TransparencyBuilder.LowerConfidence(SourceConfidence.GetValueOrDefault(member, "Medium"), confidence);
-    }
-
-    /// <summary>The members that took a new source since the last call.</summary>
-    public HashSet<string> TakeGrown()
-    {
-        var grown = _grown;
-        _grown = new HashSet<string>(StringComparer.Ordinal);
-        return grown;
-    }
-
-    private static bool IsNamed(string key, string member) =>
-        key == member || key.EndsWith($".{member}", StringComparison.Ordinal);
-
-    public void AddReader(string member, string? declared, string method)
-    {
-        var key = declared ?? member;
-        if (!Readers.TryGetValue(key, out var readers))
-        {
-            Readers[key] = readers = new HashSet<string>(StringComparer.Ordinal);
-        }
-
-        readers.Add(method);
-    }
 }
 
 public sealed class DataFlowNode
@@ -2881,13 +2796,16 @@ public static partial class DataFlowAnalyzer
         {
             public HashSet<int> Parameters { get; } = [];
             public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
-            public HashSet<string> Members { get; } = new(StringComparer.Ordinal);
+            public HashSet<ReceiverMember> Members { get; } = [];
 
             /// <summary>
             ///     Those of <see cref="Sources" /> that the value may still hold: no sanitizer cleans them, and
             ///     they do more than decide which value it is.
             /// </summary>
             public HashSet<string> SourcesLeft { get; } = new(StringComparer.Ordinal);
+
+            /// <summary>The members of the tree's own types, on whichever object, that the value may still hold.</summary>
+            public HashSet<ReceiverMember> Read { get; } = [];
 
             /// <summary>
             ///     The lowest confidence of the source patterns behind <see cref="Sources" />, so a
@@ -2896,7 +2814,7 @@ public static partial class DataFlowAnalyzer
             /// </summary>
             public string SourceConfidence { get; set; } = "Medium";
 
-            public void AddSources(ICollection<string> categories, string confidence)
+            public void AddSources(IReadOnlyCollection<string> categories, string confidence)
             {
                 if (categories.Count == 0)
                 {
@@ -2916,13 +2834,15 @@ public static partial class DataFlowAnalyzer
                 Sources.UnionWith(other.Sources);
                 SourcesLeft.UnionWith(other.SourcesLeft);
                 Members.UnionWith(other.Members);
+                Read.UnionWith(other.Read);
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
                 return Count > before;
             }
 
-            public bool IsEmpty => Count == 0;
+            public bool IsEmpty => Parameters.Count + Sources.Count + Members.Count == 0;
 
-            private int Count => Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count;
+            private int Count =>
+                Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count + Read.Count;
         }
 
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation) =>
@@ -3015,15 +2935,15 @@ public static partial class DataFlowAnalyzer
                 Visit(operation);
                 if (_currentMethod is not null)
                 {
-                    var memberKey = member.IsStatic ? GlobalMemberPrefix + MemberName(member) : MemberName(member);
-                    RecordMemberWrite(memberKey, member, Derive(operation));
+                    var written = Derive(operation);
+                    RecordMemberWrite(MemberOf(member), written);
                     // The origin is where a source was assigned: an initializer that derives no
                     // source of its own (a constant) is not one, whatever other writers of the
                     // member assign elsewhere.
-                    if (memberFacts is not null && Derive(operation).Sources.Count > 0 && memberFacts.SourceCategories.TryGetValue(memberKey, out var categories) && categories.Count > 0)
+                    if (written.Sources.Count > 0)
                     {
-                        var origin = initializer.Value.GetLocation().GetLineSpan().StartLinePosition;
-                        memberFacts.Origins.TryAdd(memberKey, (initializer.SyntaxTree.FilePath, origin.Line + 1, initializer.Value, _currentMethod));
+                        memberFacts?.SetOrigin(MemberOf(member),
+                            new MemberOrigin(initializer.SyntaxTree.FilePath, initializer.Value, _currentMethod));
                     }
                 }
             }
@@ -3264,6 +3184,11 @@ public static partial class DataFlowAnalyzer
                 var isLeft = next.IsLeft && !IsSanitizerCall(current) &&
                     (current.Type?.SpecialType != SpecialType.System_Boolean || writesAVariable.Value);
                 var derivation = isLeft ? result : notLeft;
+                if (TreeMemberOf(current) is { } read)
+                {
+                    derivation.Read.Add(read);
+                }
+
                 switch (current)
                 {
                     case IParameterReferenceOperation parameterReference:
@@ -3281,28 +3206,27 @@ public static partial class DataFlowAnalyzer
                                 derivation.Parameters.Add(index);
                             }
                         }
-                        else if (ReceiverMemberKey(current, _currentMethod) is { } capturedKey)
+                        else if (ReceiverMemberOf(current, _currentMethod) is { } captured)
                         {
-                            derivation.Members.Add(capturedKey);
+                            derivation.Members.Add(captured);
                         }
 
                         break;
                     case ILocalReferenceOperation localReference when _values.TryReadLocal(localReference.Local, out var localDerivation):
                         derivation.UnionWith(localDerivation);
                         break;
-                    case IFieldReferenceOperation or IPropertyReferenceOperation when ReceiverMemberKey(current, _currentMethod) is { } memberKey:
-                        derivation.Members.Add(memberKey);
-                        if (_values.TryReadMember(memberKey, out var storedParameters))
+                    case IFieldReferenceOperation or IPropertyReferenceOperation
+                        when ReceiverMemberOf(current, _currentMethod) is { } member:
+                        derivation.Members.Add(member);
+                        if (_values.TryReadMember(member.Key, out var storedParameters))
                         {
                             derivation.Parameters.UnionWith(storedParameters);
                         }
 
-                        memberFacts?.AddReader(memberKey, DeclaredMember(((IMemberReferenceOperation)current).Member),
-                            DescribeSymbol(_currentMethod));
-                        if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
+                        memberFacts?.AddReader(member, DescribeSymbol(_currentMethod));
+                        if (memberFacts?.SourcesOf(member) is { } memberSources)
                         {
-                            derivation.AddSources(memberSources,
-                                memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"));
+                            derivation.AddSources(memberSources.Categories, memberSources.Confidence);
                         }
 
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
@@ -3345,6 +3269,7 @@ public static partial class DataFlowAnalyzer
             }
 
             notLeft.SourcesLeft.Clear();
+            notLeft.Read.Clear();
             result.UnionWith(notLeft);
             return result;
         }
@@ -3402,13 +3327,14 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            if (stripped is not IMemberReferenceOperation { Member: var member } ||
-                ReceiverMemberKey(stripped, _currentMethod) is not { } memberKey)
+            if (stripped is IMemberReferenceOperation && ReceiverMemberOf(stripped, _currentMethod) is { } member)
             {
-                return;
+                RecordMemberWrite(member, Derive(value));
             }
-
-            RecordMemberWrite(memberKey, member, Derive(value));
+            else if (TreeMemberOf(stripped) is { } outside)
+            {
+                RecordOutsideWrite(outside, Derive(value));
+            }
         }
 
         /// <summary>
@@ -3417,7 +3343,7 @@ public static partial class DataFlowAnalyzer
         ///     categories it is assigned from. The initializer path (issue #131) records the
         ///     same write with the initializer's value.
         /// </summary>
-        private void RecordMemberWrite(string memberKey, ISymbol member, Derivation written)
+        private void RecordMemberWrite(ReceiverMember member, Derivation written)
         {
             if (_currentMethod is null)
             {
@@ -3431,27 +3357,26 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            _values.AddMember(memberKey, written.Parameters);
+            _values.AddMember(member.Key, written.Parameters);
             var summary = GetSummary(_currentMethod);
             foreach (var parameterIndex in written.Parameters)
             {
                 var members = summary.MemberWrites.TryGetValue(parameterIndex, out var existing) ? existing : summary.MemberWrites[parameterIndex] = [];
-                AddAll(members, [memberKey]);
+                AddAll(members, [member.Key]);
             }
 
             if (written.Sources.Count > 0)
             {
-                var categories = summary.MemberSources.TryGetValue(memberKey, out var existingCategories) ? existingCategories : summary.MemberSources[memberKey] = [];
-                AddAll(categories, written.Sources);
-                memberFacts?.AddSources(memberKey, DeclaredMember(member), written.Sources, written.SourceConfidence);
+                AddReached(summary.MemberSources, member.Key, [.. written.Sources]);
+                memberFacts?.AddSources(member, written.Sources, written.SourceConfidence);
             }
         }
 
-        private static void AddAll(List<string> target, IEnumerable<string> values)
+        private static void AddAll<T>(List<T> target, IEnumerable<T> values) where T : IEquatable<T>
         {
             foreach (var value in values)
             {
-                if (!target.Contains(value, StringComparer.Ordinal))
+                if (!target.Contains(value))
                 {
                     target.Add(value);
                 }
@@ -3907,12 +3832,12 @@ public static partial class DataFlowAnalyzer
             AddAll(summary.SinkCategories, categories);
         }
 
-        private static void AddSinkMembers(DataFlowMethodSummary summary, IEnumerable<string> members,
+        private static void AddSinkMembers(DataFlowMethodSummary summary, IEnumerable<ReceiverMember> members,
             List<string> categories)
         {
             foreach (var member in members)
             {
-                AddReached(summary.MemberSinkCategories, member, categories);
+                AddReached(summary.MemberSinkCategories, member.Key, categories);
             }
         }
 
@@ -5367,13 +5292,15 @@ public static partial class DataFlowAnalyzer
                 var receiverKey = ReceiverKeyFor(instance);
                 foreach (var member in summary.ReturnMembers)
                 {
-                    if (MemberKeyAt(member, receiverKey) is { } key && _flow.TaintOf(key) is { } memberTaint)
+                    if (MemberKeyAt(member.Key, receiverKey) is { } key && _flow.TaintOf(key) is { } memberTaint)
                     {
                         traces.Add(memberTaint);
                     }
-                    else if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(member, out var categories))
+                    else if (AssignedSources(member) is { } sources)
                     {
-                        traces.Add(MintSource(at, member, categories, "Member assigned from a source and returned by the callee", confidence: memberFacts.SourceConfidence.GetValueOrDefault(member, "Medium")));
+                        traces.Add(MintSource(at, member.Key, sources.Categories,
+                            "Member assigned from a source and returned by the callee",
+                            confidence: sources.Confidence));
                     }
                 }
             }
@@ -5435,13 +5362,14 @@ public static partial class DataFlowAnalyzer
             }
 
             var traces = new List<TaintTrace?>();
-            var factKey = member.IsStatic ? GlobalMemberPrefix + MemberName(member) : MemberName(member);
-            if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(factKey, out var categories))
+            var fact = MemberOf(member);
+            if (AssignedSources(fact) is { } sources)
             {
                 // A member-initializer origin moves the source node to the initializer (line and
                 // file of the assignment), matching the IL pass's placement (issue #131).
-                memberFacts.Origins.TryGetValue(factKey, out var origin);
-                traces.Add(MintSource(operation, factKey, categories, "Member assigned from a source in another method", origin.Anchor, origin.Owner, origin.FilePath, memberFacts.SourceConfidence.GetValueOrDefault(factKey, "Medium")));
+                traces.Add(MintSource(operation, fact.Key, sources.Categories,
+                    "Member assigned from a source in another method", sources.Origin?.Anchor, sources.Origin?.Owner,
+                    sources.Origin?.FilePath, sources.Confidence));
             }
 
             if (member is IPropertySymbol { GetMethod: { } getter })
@@ -7534,7 +7462,7 @@ public static partial class DataFlowAnalyzer
     ///     a field or non-indexer property of <c>this</c>, or a primary-constructor parameter a
     ///     member captured. A static needs no receiver and is keyed <c>global:{member}</c>.
     /// </summary>
-    private static string? ReceiverMemberKey(IOperation operation, IMethodSymbol currentMethod)
+    private static ReceiverMember? ReceiverMemberOf(IOperation operation, IMethodSymbol currentMethod)
     {
         while (operation is IConversionOperation conversion)
         {
@@ -7543,41 +7471,44 @@ public static partial class DataFlowAnalyzer
 
         return operation switch
         {
-            IFieldReferenceOperation field => MemberKeyOn(field.Field, field.Instance),
-            IPropertyReferenceOperation { Property.IsIndexer: false } property => MemberKeyOn(property.Property, property.Instance),
+            IFieldReferenceOperation field => MemberOn(field.Field, field.Instance),
+            IPropertyReferenceOperation { Property.IsIndexer: false } property =>
+                MemberOn(property.Property, property.Instance),
             IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } constructor } parameter
-                when !SymbolEqualityComparer.Default.Equals(constructor, currentMethod) => MemberName(parameter.Parameter),
+                when !SymbolEqualityComparer.Default.Equals(constructor, currentMethod) => MemberOf(parameter.Parameter),
             _ => null
         };
 
-        static string? MemberKeyOn(ISymbol member, IOperation? instance) =>
-            member.IsStatic ? GlobalMemberPrefix + MemberName(member)
-            : IsOwnReceiver(instance) ? MemberName(member)
-            : null;
+        static ReceiverMember? MemberOn(ISymbol member, IOperation? instance) =>
+            member.IsStatic || IsOwnReceiver(instance) ? MemberOf(member) : null;
     }
+
+    private static readonly ConditionalWeakTable<ISymbol, StrongBox<ReceiverMember>> Members = [];
+
+    private static ReceiverMember MemberOf(ISymbol member) => Members.GetValue(member, static symbol =>
+        new StrongBox<ReceiverMember>(new ReceiverMember(
+            symbol.IsStatic ? GlobalMemberPrefix + MemberName(symbol) : MemberName(symbol),
+            DeclaredMember(symbol),
+            symbol.ContainingType is { TypeKind: TypeKind.Interface }))).Value;
 
     /// <summary>A member's name in taint keys: the walker's <c>SymbolKey</c> for a non-method symbol.</summary>
     private static string MemberName(ISymbol member) => Normalize(member.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
 
-    private static readonly ConditionalWeakTable<ISymbol, string> DeclaredMembers = [];
-
     /// <summary>
-    ///     A member with the type that declares it, which tells members of one name apart, or null where that is
-    ///     an interface. An override goes by the member it overrides, through which the base type reads it.
+    ///     A member with the type that declares it, which tells members of one name apart. An override goes by the
+    ///     member it overrides, through which the base type reads it.
     /// </summary>
-    private static string? DeclaredMember(ISymbol member) => member.ContainingType is { TypeKind: TypeKind.Interface }
-        ? null
-        : DeclaredMembers.GetValue(member, static symbol =>
+    private static string DeclaredMember(ISymbol member)
+    {
+        while (member is IPropertySymbol { OverriddenProperty: { } overridden })
         {
-            while (symbol is IPropertySymbol { OverriddenProperty: { } overridden })
-            {
-                symbol = overridden;
-            }
+            member = overridden;
+        }
 
-            var declared = symbol.OriginalDefinition;
-            var type = declared.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            return Normalize($"{type}.{declared.Name}");
-        });
+        var declared = member.OriginalDefinition;
+        var type = declared.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return Normalize($"{type}.{declared.Name}");
+    }
 
     /// <summary>True for <c>this</c>, explicit or implicit.</summary>
     private static bool IsOwnReceiver(IOperation? instance)
