@@ -761,16 +761,28 @@ public static partial class DataFlowAnalyzer
             var caught = thrown?.Combined();
             enclosing?.Add(caught);
             if (operation.Catches.IsEmpty) return end;
-            var raised = AnyOf(passed, fork, operation.Syntax);
+            var start = AnyOf(passed, fork, operation.Syntax);
             foreach (var clause in operation.Catches)
             {
-                _flow.Follow(raised);
-                _caught = caught;
+                _flow.Follow(start);
+                (_caught, _filtered) = (caught, null);
                 Visit(clause);
                 end = Join(end, _flow.TakePathSince(fork), operation.Syntax);
+                if (_filtered is { } filtered)
+                {
+                    start = StartAfterFilter(start, filtered, fork, clause.Syntax);
+                }
             }
 
             return end;
+        }
+
+        /// <summary>What the next clause starts with when the filter of the one before it may have refused.</summary>
+        private FlowPath StartAfterFilter(FlowPath start, FlowPath filtered, FlowFork fork, SyntaxNode at)
+        {
+            _flow.Follow(start);
+            _flow.Follow(Join(FlowPath.Unchanged(start.IsReachable), filtered, at));
+            return _flow.TakePathSince(fork);
         }
 
         // Scopes

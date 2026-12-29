@@ -241,12 +241,44 @@ public sealed class BranchFlowTests
             run: Process.Start(a);
         }
 
+        // What a filter wrote before it refused is there in the next clause, and what the handler wrote is not. A
+        // filter whose clause does not take the exception never ran, and wrote nothing.
+        static void Case51()
+        {
+            var a = "";
+            try { throw new Exception(); }
+            catch (Exception) when (Read(out a)) { }
+            catch (Exception) { Process.Start(a); }
+        }
+        static void Case52()
+        {
+            var a = "";
+            try { throw new Exception(); }
+            catch (Exception) when (Read(out a)) { return; }
+            catch (Exception) { Flag(); }
+            Process.Start(a);
+        }
+        static void Case53()
+        {
+            var a = "";
+            try { throw new Exception(); }
+            catch (Exception) when (Flag()) { a = Console.ReadLine(); }
+            catch (Exception) { Process.Start(a); }
+        }
+        static void Case54()
+        {
+            var a = Console.ReadLine();
+            try { throw new Exception(); }
+            catch (FormatException) when ((a = "ls") == "") { }
+            catch (Exception) { Process.Start(a); }
+        }
+
         """;
 
     private static readonly int[] WithFlow =
     [
         1, 3, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 22, 23, 24, 27, 28, 29, 31, 33, 35, 36, 37, 38, 42, 44, 46,
-        47, 49, 50
+        47, 49, 50, 51, 52, 54
     ];
 
     // The parameter is a source by its name, so an assignment must not make it one again.

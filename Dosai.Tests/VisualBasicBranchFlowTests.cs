@@ -182,6 +182,19 @@ public sealed class VisualBasicBranchFlowTests
                 a = ""
             End Try
         End Sub
+        Function Read(ByRef text As String) As Boolean
+            text = Console.ReadLine()
+            Return Flag()
+        End Function
+        Sub CatchWhenRefuses()
+            Dim a = ""
+            Try
+                Throw New Exception()
+            Catch ex As Exception When Read(a)
+            Catch ex As Exception
+                Process.Start(a)
+            End Try
+        End Sub
 
         Property Inner As String
             Get

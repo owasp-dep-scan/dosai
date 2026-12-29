@@ -175,6 +175,9 @@ public static partial class DataFlowAnalyzer
         // The value the clause about to be visited catches.
         private TaintTrace? _caught;
 
+        // What the filter of the clause that was visited last changed; null when it has none.
+        private FlowPath? _filtered;
+
         private sealed class ThrownValues
         {
             // Every trace after the first only lengthens the node list the catch variable
@@ -245,6 +248,7 @@ public static partial class DataFlowAnalyzer
             // The runtime swallows what a filter raises.
             var enclosing = _thrown;
             _thrown = null;
+            var start = _flow.Fork();
             try
             {
                 Visit(operation.Filter);
@@ -254,7 +258,9 @@ public static partial class DataFlowAnalyzer
                 _thrown = enclosing;
             }
 
+            var filtered = operation.Filter is null ? null : _flow.PathSince(start);
             Visit(operation.Handler);
+            _filtered = filtered;
         }
 
         public override void VisitThrow(IThrowOperation operation)
