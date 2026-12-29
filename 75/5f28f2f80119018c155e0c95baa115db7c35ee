@@ -1,0 +1,49 @@
+docs/commands.md
+  s_60ba6a14e23a8e::t_74d43106509f49 349
+docs/migration-5.2.0.md
+  s_60ba6a14e23a8e::t_74d43106509f49 492-502
+Dosai.Tests/PackageReachTests.cs
+  s_60ba6a14e23a8e::t_a75fc214923b89 1,220,222-237
+  s_60ba6a14e23a8e::t_0a71cba4e14a57 23-34,94,98
+  s_60ba6a14e23a8e::t_3d73b8b45d0d62 2-22,35-93,95-97,99-219,221,238-254
+docs/compiler-engineering.md
+  s_60ba6a14e23a8e::t_74d43106509f49 631,641
+Dosai/DataFlow/SourceReachSeeds.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 11-12
+Dosai/References/PackageUrlResolver.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 1703,1706,1718-1724,1728,1738,1741,1744,1747,1756,1783-1787,1794
+Dosai/Assemblies/AssemblyEndpointAnalyzer.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 45,1499,1515-1516,1519
+Dosai/References/HintPathReferences.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 1-9
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 83-84,88-92,105,217-222,292-296,393,395,397,420,424-425,427,429,431-436,438-441,443-455,457,459-469,471-479,481-489,494-495,497-504,506-507,509-514,516,518,521-524,526,528-532,535,537-538,540-566,569,571-574,577,579-580,584-587,590,592,596-597,601-604,606-609,3022,5211-5212,5216-5219,5222-5224,5228-5237,5969-5971
+  s_60ba6a14e23a8e::t_0a71cba4e14a57 103-104,299-304,593-595,598-599,5220-5221,5225-5227,5966-5968
+  s_60ba6a14e23a8e::t_79ea068fb30e80 297
+Dosai.Tests/CorpusTests.cs
+  s_60ba6a14e23a8e::t_6ca7189abe5887 220-221,225
+Dosai/DataFlow/ServedPackages.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 1-91
+Dosai/Reports/Transparency.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 521-522,546,830,834-839
+Dosai/DataFlow/DataFlow.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 477,479-481,812-813,815
+Dosai/Assemblies/DependencyAssemblies.cs
+  s_60ba6a14e23a8e::t_f07ac05033ad7f 20-22,175-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "755f28f2f80119018c155e0c95baa115db7c35ee",
+  "prompts": {},
+  "sessions": {
+    "s_60ba6a14e23a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6384f819-3824-4fa1-8327-f4355a75a432",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
