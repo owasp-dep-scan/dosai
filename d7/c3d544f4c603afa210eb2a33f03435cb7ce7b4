@@ -1,0 +1,31 @@
+docs/THREAT_MODEL.md
+  s_270faae2607f95::t_9017facf1aec25 100
+Dosai.Tests/ByReferenceWriteTests.cs
+  s_270faae2607f95::t_7e6cd892196903 370-628,635-667,673,679-680,683,686,692,697,700
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_270faae2607f95::t_ae0ecda823bdc6 2639-2652,2758-2759,2761,3353,3574-3576,6270-6279,6343
+Dosai.Tests/CorpusTests.cs
+  s_270faae2607f95::t_34ded358ba2d4f 217-218
+Dosai/DataFlow/DataFlowReferences.cs
+  s_270faae2607f95::t_dc99dff3963ffd 173-174,179-181,183,185-222,224-226
+docs/compiler-engineering.md
+  s_270faae2607f95::t_f3b650c47e8ace 625
+docs/migration-5.2.0.md
+  s_270faae2607f95::t_af49015152768e 286-289,291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d7c3d544f4c603afa210eb2a33f03435cb7ce7b4",
+  "prompts": {},
+  "sessions": {
+    "s_270faae2607f95": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "00e0b33f-588f-4c17-a716-e0e003929d94",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
