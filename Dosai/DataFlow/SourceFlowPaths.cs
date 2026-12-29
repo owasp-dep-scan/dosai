@@ -402,7 +402,12 @@ public static partial class DataFlowAnalyzer
                 var next = Join(head, _flow.TakePathSince(fork), syntax);
                 if (!BringsMore(head, next) || !_repeats.TryVisit())
                 {
-                    foreach (var exit in exits) after = Join(after, _exits[exit].Arrived, syntax);
+                    after = AfterRounds(after, head, next);
+                    foreach (var exit in exits)
+                    {
+                        after = Join(after, AfterRounds(_exits[exit].Arrived, head, next), syntax);
+                    }
+
                     _flow.Follow(after);
                     return;
                 }
@@ -410,6 +415,25 @@ public static partial class DataFlowAnalyzer
                 _repeats.Spend(syntax.Span.Length);
                 head = next;
             }
+        }
+
+        /// <summary>
+        ///     A way out of a loop with the steps that a round before it can have added. A round that brings no new
+        ///     source ends the walk, so a value that the way left as it was still lacks them.
+        /// </summary>
+        private static FlowPath AfterRounds(FlowPath way, FlowPath head, FlowPath next)
+        {
+            var changes = new Dictionary<string, (HeldValue Before, HeldValue After)>(way.Changes,
+                StringComparer.Ordinal);
+            foreach (var (key, change) in next.Changes)
+            {
+                if (way.Of(key, next).IsSameAs(head.Of(key, next)))
+                {
+                    changes[key] = change;
+                }
+            }
+
+            return way with { Changes = changes };
         }
 
         private void WalkLoop(ILoopOperation loop, Func<FlowFork, FlowPath> round) =>

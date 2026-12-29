@@ -352,6 +352,35 @@ public sealed class BranchFlowTests
             result.Slices.Select(slice => nodes[slice.SourceId].Name).Order(StringComparer.Ordinal));
     }
 
+    [Theory]
+    [InlineData("foreach (var word in words) text = WebUtility.HtmlDecode(text);")]
+    [InlineData("while (text.Length > 3) text = WebUtility.HtmlDecode(text);")]
+    [InlineData("while (true) { if (text.Length < 3) break; text = WebUtility.HtmlDecode(text); }")]
+    [InlineData("Array.ForEach(words, word => text = WebUtility.HtmlDecode(text));")]
+    public void DataFlows_ValueChangedInALoop_KeepsTheStepsOfTheLoop(string loop)
+    {
+        using var tree = new TempTree("steps-of-a-loop");
+        File.WriteAllText(Path.Combine(tree.Root, "Cases.cs"), $$"""
+            using System;
+            using System.Diagnostics;
+            using System.Net;
+            static class Cases
+            {
+                static void Run(string[] words)
+                {
+                    var text = Console.ReadLine();
+                    {{loop}}
+                    Process.Start(text);
+                }
+            }
+            """);
+
+        var result = DataFlowAnalyzer.Analyze(tree.Root);
+
+        var names = result.Nodes.ToDictionary(node => node.Id, node => node.Name, StringComparer.Ordinal);
+        Assert.Contains("HtmlDecode", Assert.Single(result.Slices).NodeIds.Select(id => names[id]));
+    }
+
     private static string[] Names(IEnumerable<int> cases) =>
         [.. cases.Select(number => $"Case{number}").Order(StringComparer.Ordinal)];
 
