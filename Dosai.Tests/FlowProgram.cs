@@ -133,5 +133,8 @@ internal sealed class FlowProgram(string members)
             .Select(flow => row(flow.Method, flow.Slice)).Distinct());
     }
 
+    /// <summary>The names of the cases with these numbers, in the order that a run and a scan give them.</summary>
+    public static string[] Names(IEnumerable<int> cases) => Sorted(cases.Select(number => $"Case{number}"));
+
     private static string[] Sorted(IEnumerable<string> names) => [.. names.Order(StringComparer.Ordinal)];
 }

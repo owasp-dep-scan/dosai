@@ -269,22 +269,36 @@ internal sealed class DataFlowMemberFacts
     /// </summary>
     public Dictionary<string, (string FilePath, int LineNumber, Microsoft.CodeAnalysis.SyntaxNode Anchor, IMethodSymbol? Owner)> Origins { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>The methods that read each member, which a new source in it concerns.</summary>
+    /// <summary>
+    ///     The methods that read each member, which a new source in it concerns. The member goes by its declaring
+    ///     type here: a source in one <c>Length</c> says nothing about what reads another. What an interface
+    ///     declares goes by its name alone, since a member of that name in any type may be what implements it.
+    /// </summary>
     public Dictionary<string, HashSet<string>> Readers { get; } = new(StringComparer.Ordinal);
+
+    private readonly HashSet<(string Declared, string Category)> _known = [];
 
     private HashSet<string> _grown = new(StringComparer.Ordinal);
 
-    public void AddSources(string member, IEnumerable<string> categories, string confidence)
+    public void AddSources(string member, string? declared, IEnumerable<string> categories, string confidence)
     {
         if (!SourceCategories.TryGetValue(member, out var held))
         {
             SourceCategories[member] = held = [];
         }
 
-        foreach (var category in categories.Where(category => !held.Contains(category, StringComparer.Ordinal)))
+        foreach (var category in categories)
         {
-            held.Add(category);
-            _grown.Add(member);
+            if (!held.Contains(category, StringComparer.Ordinal))
+            {
+                held.Add(category);
+            }
+
+            if (_known.Add((declared ?? member, category)))
+            {
+                _grown.UnionWith(
+                    declared is null ? Readers.Keys.Where(key => IsNamed(key, member)) : [declared, member]);
+            }
         }
 
         SourceConfidence[member] =
@@ -299,11 +313,15 @@ internal sealed class DataFlowMemberFacts
         return grown;
     }
 
-    public void AddReader(string member, string method)
+    private static bool IsNamed(string key, string member) =>
+        key == member || key.EndsWith($".{member}", StringComparison.Ordinal);
+
+    public void AddReader(string member, string? declared, string method)
     {
-        if (!Readers.TryGetValue(member, out var readers))
+        var key = declared ?? member;
+        if (!Readers.TryGetValue(key, out var readers))
         {
-            Readers[member] = readers = new HashSet<string>(StringComparer.Ordinal);
+            Readers[key] = readers = new HashSet<string>(StringComparer.Ordinal);
         }
 
         readers.Add(method);
@@ -2986,7 +3004,7 @@ public static partial class DataFlowAnalyzer
                 if (_currentMethod is not null)
                 {
                     var memberKey = member.IsStatic ? GlobalMemberPrefix + MemberName(member) : MemberName(member);
-                    RecordMemberWrite(memberKey, operation);
+                    RecordMemberWrite(memberKey, member, operation);
                     // The origin is where a source was assigned: an initializer that derives no
                     // source of its own (a constant) is not one, whatever other writers of the
                     // member assign elsewhere.
@@ -3267,7 +3285,8 @@ public static partial class DataFlowAnalyzer
                             derivation.Parameters.UnionWith(storedParameters);
                         }
 
-                        memberFacts?.AddReader(memberKey, DescribeSymbol(_currentMethod));
+                        memberFacts?.AddReader(memberKey, DeclaredMember(((IMemberReferenceOperation)current).Member),
+                            DescribeSymbol(_currentMethod));
                         if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
                         {
                             derivation.AddSources(memberSources,
@@ -3365,12 +3384,13 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            if (ReceiverMemberKey(stripped, _currentMethod) is not { } memberKey)
+            if (stripped is not IMemberReferenceOperation { Member: var member } ||
+                ReceiverMemberKey(stripped, _currentMethod) is not { } memberKey)
             {
                 return;
             }
 
-            RecordMemberWrite(memberKey, value);
+            RecordMemberWrite(memberKey, member, value);
         }
 
         /// <summary>
@@ -3379,7 +3399,7 @@ public static partial class DataFlowAnalyzer
         ///     categories it is assigned from. The initializer path (issue #131) records the
         ///     same write with the initializer's value.
         /// </summary>
-        private void RecordMemberWrite(string memberKey, IOperation value)
+        private void RecordMemberWrite(string memberKey, ISymbol member, IOperation value)
         {
             if (_currentMethod is null)
             {
@@ -3406,7 +3426,7 @@ public static partial class DataFlowAnalyzer
             {
                 var categories = summary.MemberSources.TryGetValue(memberKey, out var existingCategories) ? existingCategories : summary.MemberSources[memberKey] = [];
                 AddAll(categories, written.Sources);
-                memberFacts?.AddSources(memberKey, written.Sources, written.SourceConfidence);
+                memberFacts?.AddSources(memberKey, DeclaredMember(member), written.Sources, written.SourceConfidence);
             }
         }
 
@@ -7590,6 +7610,26 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>A member's name in taint keys: the walker's <c>SymbolKey</c> for a non-method symbol.</summary>
     private static string MemberName(ISymbol member) => Normalize(member.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+
+    private static readonly ConditionalWeakTable<ISymbol, string> DeclaredMembers = [];
+
+    /// <summary>
+    ///     A member with the type that declares it, which tells members of one name apart, or null where that is
+    ///     an interface. An override goes by the member it overrides, through which the base type reads it.
+    /// </summary>
+    private static string? DeclaredMember(ISymbol member) => member.ContainingType is { TypeKind: TypeKind.Interface }
+        ? null
+        : DeclaredMembers.GetValue(member, static symbol =>
+        {
+            while (symbol is IPropertySymbol { OverriddenProperty: { } overridden })
+            {
+                symbol = overridden;
+            }
+
+            var declared = symbol.OriginalDefinition;
+            var type = declared.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            return Normalize($"{type}.{declared.Name}");
+        });
 
     /// <summary>True for <c>this</c>, explicit or implicit.</summary>
     private static bool IsOwnReceiver(IOperation? instance)
