@@ -256,7 +256,7 @@ public static partial class DataFlowAnalyzer
             {
                 var syntax = declaration!.Syntax;
                 var node = graph.AddNode("Assignment", symbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(syntax));
-                graph.AddEdges(caught.NodeIds, node.Id, "ExceptionAssignment", syntax, sourceFilePath, symbol.Name);
+                graph.AddEdges(caught.LastSteps, node.Id, "ExceptionAssignment", syntax, sourceFilePath, symbol.Name);
                 _taintedSymbols[key] = caught.Append(node.Id);
             }
             else

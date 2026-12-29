@@ -96,7 +96,10 @@ False positives can occur when:
 
 False negatives can occur when:
 
-- flow crosses method boundaries that summaries do not model; since schema 4.1.0 summaries iterate to a fixpoint, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than simple wrappers
+- in source mode, a method that reads the input assigns the variable a clean value in one branch only, as in `if (text == "") text = "ls";`: the walk takes the last assignment whatever branch it is in. The same method loses a value that moves through its locals from one round of a loop to the next. A parameter and the assembly pass are not affected
+- in source mode, a value goes through a property accessor that only calls another accessor
+- a value is written into a field or an array element that is passed by `ref` or `out`
+- flow crosses method boundaries that summaries do not model; summaries iterate to a fixpoint whatever the length of a call chain, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than wrappers. The repeated visits to one method end when they have cost a fixed amount of work, and `Diagnostics` then has a line that ends in `flows through them may be missing`
 - taint is stored in object graphs not tracked field-sensitively; `foreach` variables and element/indexer stores are tracked, but arbitrary aliasing is not
 - dynamic/reflection calls hide sink invocations
 - dynamic framework dispatch is driven by configuration not visible in source or IL metadata

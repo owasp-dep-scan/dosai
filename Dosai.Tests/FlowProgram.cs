@@ -1,0 +1,124 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Depscan.DataFlow;
+
+namespace Dosai.Tests;
+
+/// <summary>
+///     A program whose flows are known because it is run. Each entry method, <c>Case1</c> and so on in the class
+///     <c>Cases</c>, may read a line from <c>Console</c> and may start a <c>Process</c>, and asks <c>Flag()</c>
+///     which way to go. <see cref="Run" /> gives the cases where the line reaches the process on some path, and
+///     <see cref="Scan" /> the ones where Dosai says that it does.
+/// </summary>
+internal sealed class FlowProgram(string members)
+{
+    public enum Pass { Source, Debug, Release }
+
+    private const int RunsPerCase = 300;
+
+    private const string Host = """
+        using System;
+        using System.IO;
+
+        static class Console { public static string ReadLine() => "TYPED"; }
+
+        static class Process
+        {
+            public static bool Reached;
+            public static void Start(string text) => Reached |= text?.Contains("TYPED") == true;
+        }
+
+        static partial class Cases
+        {
+            static Random random = new Random(0);
+            static double bias;
+            static int fuel;
+
+            // A run ends after some answers, since a loop around `text += text` doubles it every time.
+            static bool Flag() => --fuel > 0 && random.NextDouble() < bias;
+
+            static bool Reaches(Action entry, int run)
+            {
+                (random, bias, fuel) = (new Random(run), 0.2 + run % 7 * 0.1, 24);
+                Process.Reached = false;
+                try { entry(); } catch (Exception) { }
+                return Process.Reached;
+            }
+
+            static void Main() { }
+        }
+        """;
+
+    private const string ScannedFlag = """
+        static partial class Cases
+        {
+            static bool Flag() => System.Environment.TickCount % 2 == 0;
+            static void Main() { }
+        }
+        """;
+
+    private string Cases(string usings) => $"{usings}\nstatic partial class Cases\n{{\n{members}\n}}\n";
+
+    public string[] Run()
+    {
+        using var tree = new TempTree("flow-program-run");
+        var path = EmitFixture.EmitApplication(Path.Combine(tree.Root, "Run.dll"), "Run",
+            ("Cases.cs", Cases("using System;")), ("Host.cs", Host));
+        var loaded = new AssemblyLoadContext("flow-program", isCollectible: true);
+        try
+        {
+            using var image = new MemoryStream(File.ReadAllBytes(path));
+            var cases = loaded.LoadFromStream(image).GetType("Cases")!;
+            var methods = cases.GetMethods(BindingFlags.Static | BindingFlags.NonPublic);
+            var reaches = methods.Single(method => method.Name == "Reaches")
+                .CreateDelegate<Func<Action, int, bool>>();
+            var fields = cases.GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+                .Where(field => field.Name.StartsWith("Field", StringComparison.Ordinal)).ToList();
+            return Sorted(methods.Where(method => method.Name.StartsWith("Case", StringComparison.Ordinal))
+                .Where(method => ReachesOnSomePath(method.CreateDelegate<Action>(), reaches, fields))
+                .Select(method => method.Name));
+        }
+        finally
+        {
+            loaded.Unload();
+        }
+    }
+
+    private static bool ReachesOnSomePath(Action entry, Func<Action, int, bool> reaches, List<FieldInfo> fields)
+    {
+        for (var run = 0; run < RunsPerCase; run++)
+        {
+            foreach (var field in fields) field.SetValue(null, "");
+            if (reaches(entry, run)) return true;
+        }
+
+        return false;
+    }
+
+    public string[] Scan(Pass pass)
+    {
+        using var tree = new TempTree("flow-program-scan");
+        var cases = Cases("using System;\nusing System.Diagnostics;");
+        var path = tree.Root;
+        if (pass == Pass.Source)
+        {
+            File.WriteAllText(Path.Combine(tree.Root, "Cases.cs"), cases);
+            File.WriteAllText(Path.Combine(tree.Root, "Flag.cs"), ScannedFlag);
+        }
+        else if (pass == Pass.Release)
+        {
+            path = EmitFixture.EmitApplication(Path.Combine(tree.Root, "App.dll"), "App",
+                ("Cases.cs", cases), ("Flag.cs", ScannedFlag));
+        }
+        else
+        {
+            path = EmitFixture.Emit(tree.Root, "App", cases + ScannedFlag, "Cases.cs");
+        }
+
+        var result = DataFlowAnalyzer.Analyze(path);
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        return Sorted(result.Slices.Select(slice => nodes[slice.SourceId].MethodName!).Distinct());
+    }
+
+    private static string[] Sorted(IEnumerable<string> names) => [.. names.Order(StringComparer.Ordinal)];
+}

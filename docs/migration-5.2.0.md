@@ -281,6 +281,42 @@ reports. The catch variable is an `Assignment` node reached over an `ExceptionAs
 One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
 that overwrites a tainted value with a clean one does not end the flow.
 
+## Edges lead from the last steps of a value (behavioral)
+
+A step used to get an edge from every step its value had passed before, so the edges grew with the
+square of a flow's length. An edge now leads only from the steps the value can have passed last.
+After `var b = a.Trim();` a call to `Concat(a, b)` has one edge from `a` and one from `b`, and none
+from the steps before them. This holds for both passes.
+
+In the assembly pass a field that a value is stored in is a step of its own, a `DataFlowNode` of kind
+`Field` that `AssemblyFieldStore` edges lead to. Without it every reader of the field had an edge
+from every store. The step has the place of the first step that leads to it, and a flow through a
+field has one step more.
+
+`Slices[].NodeIds` still lists every step of a flow, and `Slices[].EdgeIds` lists the edges between
+them. `PackageReachability` still lists the lines a value reached after it passed a package. A
+consumer that read "passed before" from a single edge has to follow the edges instead. The exported
+graphs have fewer edges.
+
+## Flows through long chains and reassigned parameters are found (issue #200, fix)
+
+Both passes stopped after three rounds of method summaries, and the assembly pass after three rounds
+over the method bodies. A flow through four methods or four static fields could be lost, depending
+on the order they were declared in. A method is now visited again whenever a summary or field it read
+has changed. The visits to one method end when they have cost a fixed amount of work, and
+`Diagnostics` then has a line that ends in `flows through them may be missing`. The source pass now
+also follows a value that one constructor hands to another.
+
+Flows through a parameter that its own method assigns are found in more shapes. The source pass
+follows a swap by tuple assignment, `??=`, a value that goes through a field and back, a value
+assigned later in a loop, one that a call writes into a local by `out`, and one that a call moves from
+one `ref` argument to another. The assembly pass follows a local or parameter that a method passes on by
+`ref`, and a value that it stores in a field and reads back. A field or an array element that is
+itself passed by `ref` is still not followed.
+
+An application with deep call chains reports more flows than before. Most of the new ones in packages
+stay inside dependency code, with `Scope: dependency` and severity `low`.
+
 ## The call graph lists the calls the compiler adds (issue #176, behavioral)
 
 `MethodCalls` and `CallGraph` left out every call that no expression in the source names. They

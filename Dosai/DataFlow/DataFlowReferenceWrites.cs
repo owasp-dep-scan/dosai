@@ -78,13 +78,16 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>
-        ///     A call that takes one of this method's parameters by reference may write it: with what
-        ///     the other arguments carry, or with the sources the callee writes.
+        ///     A call that takes a parameter or local of this method by reference may write it: with what
+        ///     the other arguments carry, or with the sources the callee writes. A validator writes a
+        ///     clean value.
         /// </summary>
-        private void RecordByReferenceWrites(IMethodSymbol target, IReadOnlyList<CallArgument> arguments,
-            IOperation? receiver)
+        private void RecordByReferenceWrites(IOperation call, IMethodSymbol target,
+            IReadOnlyList<CallArgument> arguments, IOperation? receiver)
         {
-            if (_currentMethod is null)
+            if (_currentMethod is null ||
+                !arguments.Any(argument => argument.Parameter is { RefKind: RefKind.Out or RefKind.Ref }) ||
+                IsSanitizerCall(call))
             {
                 return;
             }
@@ -93,22 +96,68 @@ public static partial class DataFlowAnalyzer
             foreach (var argument in arguments)
             {
                 if (argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref } ||
-                    Strip(argument.Value) is not IParameterReferenceOperation { Parameter: var written })
+                    WrittenVariable(argument.Value) is not { } written)
                 {
                     continue;
                 }
 
                 var derivation = DeriveOtherOperands(arguments, receiver);
-                var index = ParameterIndex(_currentMethod, written);
+                var parameter = written as IParameterSymbol;
+                var index = parameter is null ? -1 : ParameterIndex(_currentMethod, parameter);
                 if (callee?.OutSourceCategories.TryGetValue(argument.Index, out var categories) == true)
                 {
                     var confidence = callee.OutSourceConfidence.GetValueOrDefault(argument.Index, "Medium");
                     derivation.AddSources(categories, confidence);
-                    RecordPassedOnSources(written, index, categories, confidence);
+                    if (parameter is not null) RecordPassedOnSources(parameter, index, categories, confidence);
+                }
+
+                if (parameter is not null)
+                {
+                    RecordPassedOnInputs(parameter, index, target, callee, argument.Index, arguments, derivation);
                 }
 
                 DeriveLocal(written, derivation);
             }
+        }
+
+        private static ISymbol? WrittenVariable(IOperation argument) =>
+            Strip(argument) is IParameterReferenceOperation { Parameter: var parameter }
+                ? parameter
+                : DeclaredOrReferencedLocals(argument).FirstOrDefault();
+
+        /// <summary>
+        ///     The parameters a call writes into a parameter of this method that its own caller sees: those
+        ///     the callee's summary names, and for a method without source every other operand.
+        /// </summary>
+        private void RecordPassedOnInputs(IParameterSymbol written, int index, IMethodSymbol target,
+            DataFlowMethodSummary? callee, int calleeIndex, IReadOnlyList<CallArgument> arguments, Derivation others)
+        {
+            if (index < 0 || written.RefKind is not (RefKind.Out or RefKind.Ref))
+            {
+                return;
+            }
+
+            if (target.DeclaringSyntaxReferences.IsEmpty)
+            {
+                AddOutInputs(GetSummary(_currentMethod!), index, others.Parameters);
+            }
+            else if (callee is not null && callee.OutParameterInputs.TryGetValue(calleeIndex, out var inputs))
+            {
+                foreach (var argument in arguments.Where(argument => inputs.Contains(argument.Index)))
+                {
+                    AddOutInputs(GetSummary(_currentMethod!), index, Derive(argument.Value).Parameters);
+                }
+            }
+        }
+
+        private static void AddOutInputs(DataFlowMethodSummary summary, int index, IEnumerable<int> parameters)
+        {
+            if (!summary.OutParameterInputs.TryGetValue(index, out var inputs))
+            {
+                summary.OutParameterInputs[index] = inputs = [];
+            }
+
+            inputs.UnionWith(parameters);
         }
 
         private Derivation DeriveOtherOperands(IReadOnlyList<CallArgument> arguments, IOperation? receiver)

@@ -95,37 +95,7 @@ public static partial class DataFlowAnalyzer
 
             PruneUnreachableDependencyMethods(assemblies, context, result, DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts));
             CollectMethodSummaries(assemblies, context, summaries, summaryLookup);
-            var readsByMethod = new Dictionary<(int Assembly, MethodDefinitionHandle Method), Dictionary<string, int>>();
-            for (var index = 0; index < assemblies.Count; index++)
-            {
-                var assembly = assemblies[index];
-                PreseedAssemblyFieldTaints(assembly, context, summaryLookup);
-                foreach (var methodHandle in assembly.Reader.MethodDefinitions)
-                {
-                    if (!assembly.Analyzes(methodHandle))
-                    {
-                        continue;
-                    }
-
-                    AnalyzeMethodBody(assembly, index, methodHandle, context, summaryLookup, readsByMethod, result);
-                }
-            }
-
-            // Bounded, in assembly and metadata order: a method is analyzed again only when a field
-            // it read has taken a store since, and its nodes, edges and slices de-duplicate by key.
-            for (var round = 0; round < MaxFieldTaintRounds; round++)
-            {
-                var stale = readsByMethod.Where(pair => context.IsStale(pair.Value)).Select(pair => pair.Key).OrderBy(key => key.Assembly).ThenBy(key => MetadataTokens.GetToken(key.Method)).ToList();
-                if (stale.Count == 0)
-                {
-                    break;
-                }
-
-                foreach (var (index, methodHandle) in stale)
-                {
-                    AnalyzeMethodBody(assemblies[index], index, methodHandle, context, summaryLookup, readsByMethod, result);
-                }
-            }
+            AnalyzeBodies(assemblies, context, summaryLookup);
         }
         finally
         {
@@ -220,9 +190,6 @@ public static partial class DataFlowAnalyzer
 
     /// <summary>The state budget of a summary that tracks the receiver; past it the method is summarized without one.</summary>
     private const int ReceiverSummaryBudget = 2000;
-
-    /// <summary>Re-analysis rounds for methods whose field reads went stale; the per-assembly summary loop's bound.</summary>
-    private const int MaxFieldTaintRounds = 3;
 
     /// <summary>One analyzed file, open for the whole pass: its readers and source map are read once.</summary>
     private sealed class AnalyzedAssembly(string path, Stream stream, PEReader peReader, MetadataReader reader, AssemblySourceMap sourceMap) : IDisposable
@@ -1819,101 +1786,11 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     Every assembly's method summaries, before any body is analyzed, callees first: a caller
-    ///     analyzed before its callee's assembly saw no summary for it, so a flow into another
-    ///     assembly depended on the order the files were listed in. Each assembly settles on its
-    ///     own (at most <see cref="MaxFieldTaintRounds" /> rounds, as before), in the order of
-    ///     <see cref="CalleesFirst" />; an assembly is settled again only when an assembly it
-    ///     references gained a summary after its own rounds, which only a reference cycle allows.
-    /// </summary>
-    private static void CollectMethodSummaries(List<AnalyzedAssembly> assemblies, AssemblyDataFlowContext context, Dictionary<string, AssemblyMethodSummary> summaries, AssemblySummaryLookup lookup)
-    {
-        var order = CalleesFirst(assemblies);
-        // When each assembly last settled, and when its summaries last changed, in settle steps.
-        var settledAt = new int[assemblies.Count];
-        var changedAt = new int[assemblies.Count];
-        Array.Fill(settledAt, -1);
-        Array.Fill(changedAt, -1);
-        var step = 0;
-        for (var sweep = 0; sweep < MaxFieldTaintRounds; sweep++)
-        {
-            var settledAny = false;
-            foreach (var index in order.Order)
-            {
-                var stale = settledAt[index] < 0 || order.References[index].Any(callee => changedAt[callee] > settledAt[index]);
-                if (!stale)
-                {
-                    continue;
-                }
-
-                settledAny = true;
-                if (SettleAssemblySummaries(assemblies[index], context, summaries, lookup))
-                {
-                    changedAt[index] = step;
-                }
-
-                settledAt[index] = step++;
-            }
-
-            if (!settledAny)
-            {
-                break;
-            }
-        }
-    }
-
-    /// <summary>One assembly's summaries until they stop changing (at most <see cref="MaxFieldTaintRounds" /> rounds); whether any changed.</summary>
-    private static bool SettleAssemblySummaries(AnalyzedAssembly assembly, AssemblyDataFlowContext context, Dictionary<string, AssemblyMethodSummary> summaries, AssemblySummaryLookup lookup)
-    {
-        var anyChange = false;
-        for (var round = 0; round < MaxFieldTaintRounds; round++)
-        {
-            var changed = false;
-            foreach (var methodHandle in assembly.Reader.MethodDefinitions)
-            {
-                var method = assembly.Reader.GetMethodDefinition(methodHandle);
-                if (method.RelativeVirtualAddress == 0 || !assembly.Analyzes(methodHandle))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    var summary = BuildAssemblyMethodSummary(assembly.PeReader, assembly.Reader, methodHandle, method, assembly.Path, assembly.SourceMap, context, lookup);
-                    // A summary is kept under its declaring assembly and its symbol (issue #128):
-                    // every compiler-generates a `<>f__AnonymousType0`2.get_X` shape, so a symbol
-                    // alone names one method in every assembly of the tree and, once dependency
-                    // state machines are analyzed, one package's summary answered another's
-                    // same-shaped call. The lookup resolves the call's own assembly first.
-                    var key = $"{OwnAssemblyName(assembly.Reader)}\u001f{summary.Method}";
-                    if (!summaries.TryGetValue(key, out var existing) || existing.Merge(summary))
-                    {
-                        lookup.Set(key, existing ?? summary);
-                        changed = true;
-                    }
-                }
-                catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidOperationException or ArgumentOutOfRangeException)
-                {
-                    // Best-effort: body-level diagnostics are emitted by the main analysis pass.
-                }
-            }
-
-            anyChange |= changed;
-            if (!changed)
-            {
-                break;
-            }
-        }
-
-        return anyChange;
-    }
-
-    /// <summary>
     ///     The assemblies in an order where each comes after the ones it references (by simple
-    ///     name; every analyzed file of a name counts), ties and cycles broken by the input order,
-    ///     with each assembly's references among them. Depends on the files' metadata alone.
+    ///     name; every analyzed file of a name counts), ties and cycles broken by the input order.
+    ///     Depends on the files' metadata alone.
     /// </summary>
-    private static (List<int> Order, List<int>[] References) CalleesFirst(List<AnalyzedAssembly> assemblies)
+    private static List<int> CalleesFirst(List<AnalyzedAssembly> assemblies)
     {
         var byName = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < assemblies.Count; index++)
@@ -1975,38 +1852,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        return (order, references);
-    }
-
-    /// <summary>One method body's flows, recording the stored field taints it read for the re-analysis rounds.</summary>
-    private static void AnalyzeMethodBody(AnalyzedAssembly assembly, int index, MethodDefinitionHandle methodHandle, AssemblyDataFlowContext context, AssemblySummaryLookup summaries, Dictionary<(int Assembly, MethodDefinitionHandle Method), Dictionary<string, int>> readsByMethod, DataFlowResult result)
-    {
-        var method = assembly.Reader.GetMethodDefinition(methodHandle);
-        if (method.RelativeVirtualAddress == 0)
-        {
-            return;
-        }
-
-        context.BeginMethodReads();
-        try
-        {
-            AnalyzeAssemblyMethod(assembly.PeReader, assembly.Reader, methodHandle, method, assembly.Path, context, assembly.SourceMap, summaries);
-        }
-        catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidOperationException or ArgumentOutOfRangeException)
-        {
-            context.RecordDiagnostic($"Could not analyze IL body {DescribeMethod(assembly.Reader, methodHandle, method)} in {assembly.Path}: {ex.Message}");
-        }
-        finally
-        {
-            if (context.EndMethodReads() is { } reads)
-            {
-                readsByMethod[(index, methodHandle)] = reads;
-            }
-            else
-            {
-                readsByMethod.Remove((index, methodHandle));
-            }
-        }
+        return order;
     }
 
     private static void PreseedAssemblyFieldTaints(AnalyzedAssembly assembly, AssemblyDataFlowContext context, AssemblySummaryLookup summaries)
@@ -2118,7 +1964,7 @@ public static partial class DataFlowAnalyzer
             byRefArguments.Count > 0 && RetainsReferences(reader, instructions) ? JoinTaint : null;
         var flow = new IlControlFlow<AssemblyMethodState, AssemblyTaint>(instructions, instructionIndexByOffset, exceptionRegions);
         var worklist = new IlWorklist<AssemblyMethodState, AssemblyTaint>(
-            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions));
+            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions), context.Spend);
         var visitCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var taintKeys = new TaintKeys();
         worklist.Enqueue((0, initialState.Clone()));
@@ -2202,7 +2048,7 @@ public static partial class DataFlowAnalyzer
                 {
                     var localName = sourceMap.GetLocalName(methodInfo.MetadataToken, stlocIndex, instruction.Offset) ?? $"local_{stlocIndex}";
                     var assignmentNode = context.AddNode("Assignment", localName, methodInfo, assemblyPath, isSource: false, isSink: false, [], null, $"{methodInfo.Symbol}.{localName}", null, localName, instruction.Offset);
-                    context.AddEdges(localTaint.NodeIds, assignmentNode.Id, "AssemblyLocalAssignment", methodInfo, assemblyPath, instruction.Offset, localName);
+                    context.AddEdges(localTaint.LastSteps, assignmentNode.Id, "AssemblyLocalAssignment", methodInfo, assemblyPath, instruction.Offset, localName);
                     localTaint = localTaint.Append(assignmentNode.Id);
                 }
                 state.Locals[stlocIndex] = localTaint;
@@ -2403,7 +2249,7 @@ public static partial class DataFlowAnalyzer
                 if (returned is { } returnTaint)
                 {
                     var node = context.AddNode("Return", "return", methodInfo, assemblyPath, isSource: false, isSink: false, [], null, methodInfo.Symbol, methodInfo.ReturnType, "ret", instruction.Offset);
-                    context.AddEdges(returnTaint.NodeIds, node.Id, "AssemblyReturn", methodInfo, assemblyPath, instruction.Offset, "returned value");
+                    context.AddEdges(returnTaint.LastSteps, node.Id, "AssemblyReturn", methodInfo, assemblyPath, instruction.Offset, "returned value");
                 }
                 continue;
             }
@@ -2610,7 +2456,7 @@ public static partial class DataFlowAnalyzer
             var forwardedNode = context.AddNode("Source", member.Name, currentMethod, assemblyPath, isSource: true, isSink: false, [forwardedPattern], ForwardedHeaders.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
             forwardedNode.Properties[ForwardedHeaders.HeaderProperty] = ForwardedHeaders.HeaderOf(forwardedPattern)!;
             var forwardedTaint = new AssemblyTaint([forwardedNode.Id], ToTaintKinds([forwardedPattern]), []);
-            WriteCallTargets(state, targets, forwardedTaint);
+            WriteCallTargets(state, targets, forwardedTaint, JoinTaint);
             state.Push(forwardedTaint);
             return;
         }
@@ -2667,7 +2513,7 @@ public static partial class DataFlowAnalyzer
             if (sinkTaint is not null && livePatterns.Count > 0)
             {
                 var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, livePatterns, livePatterns.FirstOrDefault()?.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
-                context.AddEdges(sinkTaint.NodeIds, sinkNode.Id, opCode == OpCodes.Newobj ? "AssemblySinkObjectCreation" : "AssemblySinkCall", currentMethod, assemblyPath, instruction.Offset, member.Name);
+                context.AddEdges(sinkTaint.LastSteps, sinkNode.Id, opCode == OpCodes.Newobj ? "AssemblySinkObjectCreation" : "AssemblySinkCall", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var sinkArgumentIndex = dangerous is null
                     ? resolvedArguments.FindIndex(taint => taint is not null)
                     : dangerous.Where(index => index >= 0 && resolvedArguments[index] is not null).DefaultIfEmpty(-1).First();
@@ -2690,7 +2536,7 @@ public static partial class DataFlowAnalyzer
         // key. Over-tainting keeps binary flows visible; under-tainting would hide them.
         if (sanitizerPatterns.Count == 0)
         {
-            WriteCallTargets(state, targets, combined);
+            WriteCallTargets(state, targets, combined, JoinTaint);
             // A struct can be constructed in place: `call .ctor` on the address of what takes it.
             if (member.Name == ".ctor")
             {
@@ -2753,7 +2599,7 @@ public static partial class DataFlowAnalyzer
                 };
                 var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [summaryPattern], summaryPattern.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                 sinkNode.Properties["summaryMethod"] = summary.Method;
-                context.AddEdges(taint.NodeIds, sinkNode.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
+                context.AddEdges(taint.LastSteps, sinkNode.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 var label = sinkParameterIndex == ReceiverIndex ? "receiver" : $"arg{sinkParameterIndex}";
                 context.AddSlice(taint, sinkNode, assemblyPath, summaryPattern, label, sinkParameterIndex);
             }
@@ -2773,7 +2619,7 @@ public static partial class DataFlowAnalyzer
                     var memberSink = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [memberPattern], category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
                     memberSink.Properties["summaryMethod"] = summary.Method;
                     memberSink.Properties["receiverMember"] = field.Symbol;
-                    context.AddEdges(fieldTaint.NodeIds, memberSink.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
+                    context.AddEdges(fieldTaint.LastSteps, memberSink.Id, "AssemblyInterproceduralSink", currentMethod, assemblyPath, instruction.Offset, member.Name);
                     context.AddSlice(fieldTaint, memberSink, assemblyPath, memberPattern, "receiver", ReceiverIndex);
                 }
             }
@@ -2850,7 +2696,7 @@ public static partial class DataFlowAnalyzer
             if (returnTaints.Count > 0 && CombineAssemblyTaints(returnTaints) is { } returnCombined)
             {
                 var callNode = context.AddNode("CallSummary", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
-                context.AddEdges(returnCombined.NodeIds, callNode.Id, "AssemblyInterproceduralReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
+                context.AddEdges(returnCombined.LastSteps, callNode.Id, "AssemblyInterproceduralReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
                 state.Push(returnCombined.Append(callNode.Id), opCode == OpCodes.Newobj ? receiverOrigin : null);
                 return;
             }
@@ -2867,7 +2713,7 @@ public static partial class DataFlowAnalyzer
         if (passthroughPatterns.Count > 0 || sanitizerPatterns.Count > 0 || member.Symbol.StartsWith("System.", StringComparison.Ordinal))
         {
             var callNode = context.AddNode("Call", member.Name, currentMethod, assemblyPath, isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
-            context.AddEdges(combined.NodeIds, callNode.Id, "AssemblyCallReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
+            context.AddEdges(combined.LastSteps, callNode.Id, "AssemblyCallReturn", currentMethod, assemblyPath, instruction.Offset, member.Name);
             state.Push(combined.Append(callNode.Id), resultOrigin);
         }
         else
@@ -2924,7 +2770,11 @@ public static partial class DataFlowAnalyzer
         }
 
         var sanitizedFor = (taint.SanitizedFor ?? []).Concat(sanitizerPatterns.SelectMany(pattern => pattern.SanitizesCategories)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return taint with { TaintKinds = kinds, SanitizedFor = sanitizedFor.Count > 0 ? sanitizedFor : null };
+        return new AssemblyTaint(taint.NodeIds, kinds, taint.FieldPaths, taint.LocalSlot, taint.ArgumentSlot,
+            sanitizedFor.Count > 0 ? sanitizedFor : null)
+        {
+            LastSteps = taint.LastSteps
+        };
     }
 
     /// <summary>Instance methods that store their argument into the receiver: setters and collection adds.</summary>
@@ -3124,13 +2974,16 @@ public static partial class DataFlowAnalyzer
     /// </summary>
     private static AssemblyMethodSummary BuildAssemblyMethodSummary(PEReader peReader, MetadataReader reader, MethodDefinitionHandle methodHandle, MethodDefinition method, string assemblyPath, AssemblySourceMap sourceMap, AssemblyDataFlowContext context, AssemblySummaryLookup summaries)
     {
-        if ((method.Attributes & MethodAttributes.Static) == 0)
+        var receiverRun = (assemblyPath, MetadataTokens.GetToken(methodHandle), IlRun.ReceiverSummary);
+        if ((method.Attributes & MethodAttributes.Static) == 0 && !context.OverBudget.Contains(receiverRun))
         {
             var withReceiver = BuildAssemblyMethodSummaryCore(peReader, reader, methodHandle, method, assemblyPath, sourceMap, context, summaries, trackReceiver: true, ReceiverSummaryBudget, out var exhausted);
             if (!exhausted)
             {
                 return withReceiver;
             }
+
+            context.OverBudget.Add(receiverRun);
         }
 
         return BuildAssemblyMethodSummaryCore(peReader, reader, methodHandle, method, assemblyPath, sourceMap, context, summaries, trackReceiver: false, SummaryBudget, out _);
@@ -3158,6 +3011,7 @@ public static partial class DataFlowAnalyzer
         var exceptionRegions = body.ExceptionRegions.ToList();
         var origins = new OperandOrigins(reader, method, body, instructions, instructionIndexByOffset);
         var ownDelegate = SummaryOwnDelegate.For(instructions, reader);
+        var fieldsReadBack = FieldsReadBack(instructions);
 
         var isStatic = (method.Attributes & MethodAttributes.Static) != 0;
         var argumentTaints = new Dictionary<int, AssemblySummaryTaint?>();
@@ -3183,11 +3037,20 @@ public static partial class DataFlowAnalyzer
 
         var flow = new IlControlFlow<AssemblySummaryState, AssemblySummaryTaint>(instructions, instructionIndexByOffset, exceptionRegions);
         var worklist = new IlWorklist<AssemblySummaryState, AssemblySummaryTaint>(
-            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions));
+            () => IlJoinPoints(instructions, instructionIndexByOffset, exceptionRegions), context.Spend);
         var visits = new Dictionary<string, int>(StringComparer.Ordinal);
         var initialState = new AssemblySummaryState([], [], argumentTaints);
         SeedByRefOrigins(initialState.ArgumentOrigins, byRefArguments);
-        worklist.Enqueue((0, initialState.Clone()));
+        var run = (assemblyPath, MetadataTokens.GetToken(methodHandle), IlRun.Summary);
+        if (!trackReceiver && context.OverBudget.Contains(run))
+        {
+            JoinStates();
+        }
+        else
+        {
+            worklist.Enqueue((0, initialState.Clone()));
+        }
+
         while (worklist.TryDequeue(out var instructionIndex, out var state))
         {
             if (instructionIndex < 0 || instructionIndex >= instructions.Count) continue;
@@ -3204,8 +3067,8 @@ public static partial class DataFlowAnalyzer
                     return summary;
                 }
 
-                if (!isStatic) initialState.Arguments[0] = new AssemblySummaryTaint([ReceiverIndex]);
-                worklist.JoinFrom(initialState);
+                context.OverBudget.Add(run);
+                JoinStates();
                 continue;
             }
 
@@ -3274,10 +3137,8 @@ public static partial class DataFlowAnalyzer
                 continue;
             }
 
-            // The address of a local or a value parameter is a reference origin without a value. A
-            // write through it reaches the slot. A call or a field read does not take the slot's
-            // value: code full of structs and references then taints most of a package, and the
-            // report grows many times over without another flow.
+            // The address of a local or a value parameter is a reference origin without a value:
+            // whoever reads through it takes what the slot holds then, and a write reaches the slot.
             if (TryGetLdlocaIndex(opCode, instruction.Operand, out var ldlocaIndex))
             {
                 state.Push(null, new ByRefSlot(false, ldlocaIndex).Origin);
@@ -3349,10 +3210,13 @@ public static partial class DataFlowAnalyzer
             {
                 var (instance, instanceOrigin) = opCode == OpCodes.Ldfld ? state.PopWithOrigin() : (null, null);
                 instance = ReadHeld(state, instance, instanceOrigin);
+                var isShared = opCode == OpCodes.Ldsfld;
                 var read = instruction.Operand is int readToken && ResolveMember(reader, readToken) is { } readField
                     ? new AssemblySummaryTaint([], [new AssemblyFieldRef(FieldTaintKey(reader, readToken, readField.Symbol, summaries), readField.Symbol, instance?.ParameterIndexes.Contains(ReceiverIndex) == true)])
                     : null;
-                state.Push(CombineSummaryTaints(new[] { instance, read }.OfType<AssemblySummaryTaint>()));
+                // What this method stored there on the way is the value too.
+                var kept = instruction.Operand is int keptToken ? state.StoredFields.GetValueOrDefault(StoredFieldKey(keptToken, isShared, instance)) : null;
+                state.Push(CombineSummaryTaints(new[] { instance, read, kept }.OfType<AssemblySummaryTaint>()));
                 flow.Enqueue(instructionIndex, state, worklist);
                 continue;
             }
@@ -3362,6 +3226,13 @@ public static partial class DataFlowAnalyzer
                 var stored = state.Pop();
                 var (owner, ownerOrigin) = opCode == OpCodes.Stfld ? state.PopWithOrigin() : (null, null);
                 owner = ReadHeld(state, owner, ownerOrigin);
+                if (instruction.Operand is int keptToken && fieldsReadBack.Contains(keptToken))
+                {
+                    // The field of another object of the type may hold what an earlier store left.
+                    var key = StoredFieldKey(keptToken, opCode == OpCodes.Stsfld, owner);
+                    state.StoredFields[key] =
+                        key > 0 ? stored : JoinTaint(state.StoredFields.GetValueOrDefault(key), stored);
+                }
 
                 if (stored is { ParameterIndexes.Count: > 0 } && instruction.Operand is int storeToken && ResolveMember(reader, storeToken) is { } storeField)
                 {
@@ -3456,7 +3327,32 @@ public static partial class DataFlowAnalyzer
             worklist.LostPlaces);
 
         return summary;
+
+        // Joined states cost nothing extra for the receiver, so it is tracked again.
+        void JoinStates()
+        {
+            if (!isStatic) initialState.Arguments[0] = new AssemblySummaryTaint([ReceiverIndex]);
+            worklist.JoinFrom(initialState);
+        }
     }
+
+    /// <summary>The metadata tokens of the fields a body both stores and loads.</summary>
+    private static HashSet<int> FieldsReadBack(List<AssemblyInstruction> instructions)
+    {
+        var loaded = instructions.Where(load => load.OpCode == OpCodes.Ldfld || load.OpCode == OpCodes.Ldsfld)
+            .Select(load => load.Operand).OfType<int>().ToHashSet();
+        return instructions.Where(store => store.OpCode == OpCodes.Stfld || store.OpCode == OpCodes.Stsfld)
+            .Select(store => store.Operand).OfType<int>().Where(loaded.Contains).ToHashSet();
+    }
+
+    /// <summary>
+    ///     Where a body keeps what it stored in a field: under the token for a static field and a field of
+    ///     its own receiver, and under the negated token for the fields of all other objects together.
+    /// </summary>
+    private static int StoredFieldKey(int token, bool isStatic, AssemblySummaryTaint? owner) =>
+        isStatic || owner is { ParameterIndexes: [ReceiverIndex], Fields: null or [], Sources: null or [] }
+            ? token
+            : -token;
 
     private static void ProcessAssemblySummaryCall(MetadataReader reader, AssemblyInstruction instruction, OpCode opCode, OperandOrigins origins, AssemblyDataFlowContext context, AssemblySummaryState state, AssemblySummaryLookup summaries, AssemblyMethodSummary currentSummary, SummaryOwnDelegate? ownDelegate, IReadOnlyList<AssemblyInstruction> instructions, int instructionIndex)
     {
@@ -3471,7 +3367,7 @@ public static partial class DataFlowAnalyzer
         var targets = new List<ByRefSlot?>();
         for (var i = 0; i < member.ParameterCount; i++)
         {
-            var (argument, argumentOrigin, target) = PopReferred(state, readsAddress: false);
+            var (argument, argumentOrigin, target) = PopOperand<AssemblySummaryTaint>(state, SummaryTargetOf);
             targets.Add(target);
             argumentTaints.Add(argument);
             argumentOrigins.Add(argumentOrigin);
@@ -3493,7 +3389,7 @@ public static partial class DataFlowAnalyzer
         else
         {
             (receiverTaint, receiverOrigin, receiverTarget) =
-                member.HasThis ? PopReferred(state, instruction.Constrained is not null) : (null, null, null);
+                member.HasThis ? PopOperand<AssemblySummaryTaint>(state, SummaryTargetOf) : (null, null, null);
         }
 
         // The delegate object is dropped as the receiver when the Invoke is rewritten; the
@@ -3573,10 +3469,15 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        // A struct can be constructed in place, as in the body interpreter.
-        if (sanitizerPatterns.Count == 0 && member.Name == ".ctor")
+        // What the callee may write, by the rule of the body interpreter: every slot it takes by
+        // reference holds what entered the call, and a struct can be constructed in place.
+        if (sanitizerPatterns.Count == 0)
         {
-            receiverTarget?.Write(state, combined);
+            WriteCallTargets(state, targets, combined, JoinTaint);
+            if (member.Name == ".ctor")
+            {
+                receiverTarget?.Write(state, combined);
+            }
         }
 
         if (summaries.TryGetScoped(member.DeclaringAssembly, member.Symbol, IsClosedGenericCallSite(reader, token),
@@ -5067,12 +4968,21 @@ public static partial class DataFlowAnalyzer
 
     private static AssemblyTaint? PopOrNull(Stack<AssemblyTaint?> stack) => stack.Count == 0 ? null : stack.Pop();
 
-    private static AssemblyTaint? CombineAssemblyTaints(IEnumerable<AssemblyTaint> traces)
+    private static AssemblyTaint? CombineAssemblyTaints(IEnumerable<AssemblyTaint> values)
     {
+        // The value itself when the others add nothing: its key in a state signature is known.
+        var traces = values.Where(value => value.NodeIds.Count > 0).ToList();
+        if (traces.Count > 0 && traces.TrueForAll(trace => ReferenceEquals(trace, traces[0]) || traces[0].CoversAllOf(trace)))
+        {
+            return traces[0];
+        }
+
         var nodeIds = new List<string>();
         var taintKinds = new List<string>();
         var fieldPaths = new List<string>();
         var seenNodes = new HashSet<string>(StringComparer.Ordinal);
+        var lastSteps = new List<string>();
+        var seenLastSteps = new HashSet<string>(StringComparer.Ordinal);
         var seenTaints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // A category stays sanitized only when every combined value was sanitized for it.
@@ -5081,14 +4991,15 @@ public static partial class DataFlowAnalyzer
 
         foreach (var trace in traces)
         {
-            if (trace.NodeIds.Count > 0)
-            {
-                sanitizedFor = first
-                    ? trace.SanitizedFor is { Count: > 0 } own ? [.. own] : []
-                    : sanitizedFor!.Where(category => trace.IsSanitizedFor(category)).ToList();
-                first = false;
-            }
+            sanitizedFor = first
+                ? trace.SanitizedFor is { Count: > 0 } own ? [.. own] : []
+                : sanitizedFor!.Where(category => trace.IsSanitizedFor(category)).ToList();
+            first = false;
 
+            foreach (var nodeId in trace.LastSteps)
+            {
+                if (seenLastSteps.Add(nodeId)) lastSteps.Add(nodeId);
+            }
             foreach (var nodeId in trace.NodeIds)
             {
                 if (seenNodes.Add(nodeId)) nodeIds.Add(nodeId);
@@ -5103,7 +5014,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        return nodeIds.Count == 0 ? null : new AssemblyTaint(nodeIds, taintKinds, fieldPaths, SanitizedFor: sanitizedFor is { Count: > 0 } ? sanitizedFor : null);
+        return nodeIds.Count == 0 ? null : new AssemblyTaint(nodeIds, taintKinds, fieldPaths, SanitizedFor: sanitizedFor is { Count: > 0 } ? sanitizedFor : null) { LastSteps = lastSteps };
     }
 
     private static AssemblySummaryTaint? CombineSummaryTaints(IEnumerable<AssemblySummaryTaint> traces)
@@ -5190,7 +5101,7 @@ public static partial class DataFlowAnalyzer
         };
     }
 
-    private sealed class AssemblyDataFlowContext(DataFlowResult result, DataFlowPatternSet patterns, string basePath, PackageUrlResolver? sharedPurlResolver = null) : IDisposable
+    private sealed partial class AssemblyDataFlowContext(DataFlowResult result, DataFlowPatternSet patterns, string basePath, PackageUrlResolver? sharedPurlResolver = null) : IDisposable
     {
         /// <summary>
         ///     Sink categories whose exploitability hinges on a guard only the source walker can
@@ -5210,10 +5121,6 @@ public static partial class DataFlowAnalyzer
         private readonly Dictionary<string, List<DataFlowEdge>> _outgoingEdgesBySource = result.Edges.GroupBy(edge => edge.SourceId, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         private readonly DataFlowPatternIndex _patternIndex = new(patterns);
         private readonly PackageUrlResolver _purlResolver = sharedPurlResolver ?? PackageUrlResolver.Create(basePath);
-        private readonly Dictionary<string, AssemblyTaint> _fieldTaints = new(StringComparer.Ordinal);
-        // Per field, how many times its stored taint grew; and the reads of the method under analysis.
-        private readonly Dictionary<string, int> _fieldVersions = new(StringComparer.Ordinal);
-        private Dictionary<string, int>? _currentReads;
         private DependencyAssemblies? _dependencies;
         private readonly string? _treeRoot = SourceDocumentPaths.Root(basePath);
         private readonly Dictionary<(string Document, string Assembly), string> _treePaths = [];
@@ -5834,65 +5741,6 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        public void RecordFieldTaint(string fieldSymbol, AssemblyTaint taint)
-        {
-            if (_fieldTaints.TryGetValue(fieldSymbol, out var existing))
-            {
-                if (CombineAssemblyTaints([existing, taint]) is not { } combined || !Grows(existing, combined))
-                {
-                    return;
-                }
-
-                _fieldTaints[fieldSymbol] = combined;
-            }
-            else
-            {
-                _fieldTaints[fieldSymbol] = taint;
-            }
-
-            // A method that read the field before this store saw less than a later reader does
-            // (issue #83 review): the version tells the re-analysis rounds who is stale.
-            _fieldVersions[fieldSymbol] = _fieldVersions.GetValueOrDefault(fieldSymbol) + 1;
-        }
-
-        public bool TryGetFieldTaint(string fieldSymbol, out AssemblyTaint taint)
-        {
-            // Reads are recorded only while a method body is analyzed (not during summaries), and
-            // a read of a field with no taint yet counts: a store analyzed after it is what makes
-            // the reader stale.
-            _currentReads?.TryAdd(fieldSymbol, _fieldVersions.GetValueOrDefault(fieldSymbol));
-            return _fieldTaints.TryGetValue(fieldSymbol, out taint!);
-        }
-
-        /// <summary>Starts recording the stored field taints the method about to be analyzed reads.</summary>
-        public void BeginMethodReads() => _currentReads = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        /// <summary>The fields (with the version seen) the method just analyzed read; null when it read none.</summary>
-        public Dictionary<string, int>? EndMethodReads()
-        {
-            var reads = _currentReads;
-            _currentReads = null;
-            return reads is { Count: > 0 } ? reads : null;
-        }
-
-        /// <summary>Whether any field in <paramref name="reads" /> has taken a store since that read.</summary>
-        public bool IsStale(Dictionary<string, int> reads)
-        {
-            foreach (var (field, version) in reads)
-            {
-                if (_fieldVersions.GetValueOrDefault(field) != version)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        /// <summary>A combined taint grows when it holds a node id, taint kind or field path the stored one lacks.</summary>
-        private static bool Grows(AssemblyTaint existing, AssemblyTaint combined) =>
-            combined.NodeIds.Count != existing.NodeIds.Count || combined.TaintKinds.Count != existing.TaintKinds.Count || combined.FieldPaths.Count != existing.FieldPaths.Count;
-
         private static bool IsAssemblySourceMemberPattern(DataFlowPattern pattern) => pattern.Kind switch
         {
             DataFlowPatternKind.Code or DataFlowPatternKind.Parameter or DataFlowPatternKind.Attribute => false,
@@ -6035,34 +5883,39 @@ public static partial class DataFlowAnalyzer
             var location = method.ResolveLocation(ilOffset, assemblyPath);
             foreach (var sourceId in sourceIds.Distinct(StringComparer.Ordinal))
             {
-                var key = $"{sourceId}\u001f{targetId}\u001f{kind}\u001f{label}";
-                if (!_edgeKeys.Add(key))
+                AddEdge(new DataFlowEdge
                 {
-                    continue;
-                }
-
-                var edge = new DataFlowEdge
-                {
-                    Id = $"dfe{++_edgeCounter}",
+                    Id = string.Empty,
                     SourceId = sourceId,
                     TargetId = targetId,
                     Kind = kind,
                     Label = label,
-                    SourcePurl = _nodesById.TryGetValue(sourceId, out var sourceNode) ? sourceNode.Purl : null,
-                    TargetPurl = _nodesById.TryGetValue(targetId, out var targetNode) ? targetNode.Purl : null,
                     Path = TreePath(location.FilePath, string.IsNullOrWhiteSpace(method.AssemblyPath) ? assemblyPath : method.AssemblyPath),
                     FileName = SourceDocumentPaths.FileName(location.FilePath),
                     LineNumber = location.LineNumber,
                     ColumnNumber = location.ColumnNumber
-                };
-                result.Edges.Add(edge);
-                if (!_outgoingEdgesBySource.TryGetValue(edge.SourceId, out var outgoing))
-                {
-                    outgoing = [];
-                    _outgoingEdgesBySource[edge.SourceId] = outgoing;
-                }
-                outgoing.Add(edge);
+                });
             }
+        }
+
+        /// <summary>Adds an edge with the next id and the packages of its ends, unless there is one like it.</summary>
+        private void AddEdge(DataFlowEdge edge)
+        {
+            if (!_edgeKeys.Add($"{edge.SourceId}\u001f{edge.TargetId}\u001f{edge.Kind}\u001f{edge.Label}"))
+            {
+                return;
+            }
+
+            edge.Id = $"dfe{++_edgeCounter}";
+            edge.SourcePurl = _nodesById.GetValueOrDefault(edge.SourceId)?.Purl;
+            edge.TargetPurl = _nodesById.GetValueOrDefault(edge.TargetId)?.Purl;
+            result.Edges.Add(edge);
+            if (!_outgoingEdgesBySource.TryGetValue(edge.SourceId, out var outgoing))
+            {
+                outgoing = [];
+                _outgoingEdgesBySource[edge.SourceId] = outgoing;
+            }
+            outgoing.Add(edge);
         }
 
         /// <summary>
@@ -6099,6 +5952,14 @@ public static partial class DataFlowAnalyzer
 
         public void AddSlice(AssemblyTaint trace, DataFlowNode sinkNode, string assemblyPath, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
         {
+            var firstSource = trace.NodeIds.FirstOrDefault(id => _nodesById.TryGetValue(id, out var candidate) && candidate.IsSource) ?? trace.NodeIds.First();
+            var sliceKey = $"{firstSource}\u001f{sinkNode.Id}\u001f{sinkArgumentIndex}\u001f{sinkArgument}";
+            if (!_sliceKeys.Add(sliceKey))
+            {
+                return;
+            }
+
+            _nodesById.TryGetValue(firstSource, out var sourceNode);
             var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
             var nodeIdSet = nodeIds.ToHashSet(StringComparer.Ordinal);
             var edgeIds = nodeIds
@@ -6108,14 +5969,6 @@ public static partial class DataFlowAnalyzer
                 .Select(edge => edge.Id)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
-            var firstSource = trace.NodeIds.FirstOrDefault(id => _nodesById.TryGetValue(id, out var candidate) && candidate.IsSource) ?? trace.NodeIds.First();
-            var sliceKey = $"{firstSource}\u001f{sinkNode.Id}\u001f{sinkArgumentIndex}\u001f{sinkArgument}";
-            if (!_sliceKeys.Add(sliceKey))
-            {
-                return;
-            }
-
-            _nodesById.TryGetValue(firstSource, out var sourceNode);
             var sliceNodes = nodeIds.Select(nodeId => _nodesById.TryGetValue(nodeId, out var node) ? node : null).Where(node => node is not null).ToList();
             // The source pass already reported this exact flow on a built tree (issue #131):
             // flows only this pass finds, package-internal ones included, keep their
@@ -6362,6 +6215,7 @@ public static partial class DataFlowAnalyzer
             var changed = false;
             foreach (var index in other.ReturnParameterIndexes) changed |= AddUnique(ReturnParameterIndexes, index);
             foreach (var index in other.SinkParameterIndexes) changed |= AddUnique(SinkParameterIndexes, index);
+            foreach (var index in other.MemoryDestinationParameterIndexes) changed |= AddUnique(MemoryDestinationParameterIndexes, index);
             foreach (var field in other.ReturnFields) changed |= AddReturnField(field);
             foreach (var pattern in other.ReturnSources) changed |= AddReturnSource(pattern);
             foreach (var (parameter, field) in other.FieldStores) changed |= AddFieldStore(parameter, field);
@@ -6396,6 +6250,12 @@ public static partial class DataFlowAnalyzer
     private sealed class AssemblySummaryLookup(Dictionary<string, AssemblyMethodSummary> summaries) : IReadOnlyDictionary<string, AssemblyMethodSummary>
     {
         private const char Separator = '\u001f';
+
+        /// <summary>Told each question a call site asks, answered or not, as <see cref="QuestionFor" /> names it.</summary>
+        public Action<string>? Asked { get; set; }
+
+        /// <summary>The symbol opened over its generic arguments: every key a summary can answer to opens to the same one.</summary>
+        public static string QuestionFor(string symbol) => DependencyReachIndex.OpenCallSymbol(symbol);
 
         private readonly Dictionary<string, AssemblyMethodSummary> _byAssemblyOpen = new(StringComparer.Ordinal);
         private readonly Dictionary<string, AssemblyMethodSummary> _bySymbol = new(StringComparer.Ordinal);
@@ -6533,6 +6393,7 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         public bool TryGetScoped(string? declaringAssembly, string symbol, bool openFallback, out AssemblyMethodSummary? summary)
         {
+            Asked?.Invoke(QuestionFor(symbol));
             if (declaringAssembly is null)
             {
                 return TryGetValue(symbol, openFallback, out summary);
@@ -6739,6 +6600,9 @@ public static partial class DataFlowAnalyzer
         public Dictionary<int, int> LocalOrigins { get; private init; } = [];
         public Dictionary<int, int> ArgumentOrigins { get; private init; } = [];
 
+        // What this path stored in the fields the method also reads, by their metadata tokens.
+        public Dictionary<int, AssemblySummaryTaint?> StoredFields { get; private init; } = [];
+
         // The delegate-construction sites (newobj offsets) this path reached: each took this
         // method's ldftn pointer as its last argument.
         public HashSet<int> DelegateCtorSites { get; private init; } = [];
@@ -6782,6 +6646,7 @@ public static partial class DataFlowAnalyzer
             Origins = [.. Origins],
             LocalOrigins = new Dictionary<int, int>(LocalOrigins),
             ArgumentOrigins = new Dictionary<int, int>(ArgumentOrigins),
+            StoredFields = new Dictionary<int, AssemblySummaryTaint?>(StoredFields),
             DelegateCtorSites = [.. DelegateCtorSites]
         };
 
@@ -6794,6 +6659,7 @@ public static partial class DataFlowAnalyzer
             }
             foreach (var slot in Locals.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Locals[slot] = replacement;
             foreach (var slot in Arguments.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) Arguments[slot] = replacement;
+            foreach (var field in StoredFields.Where(pair => ReferenceEquals(pair.Value, value)).Select(pair => pair.Key).ToList()) StoredFields[field] = replacement;
         }
 
         public string Signature() =>
@@ -6801,6 +6667,7 @@ public static partial class DataFlowAnalyzer
             ";L=" + SlotSignature(Locals, LocalOrigins, SummaryTaintSignature) +
             ";A=" + SlotSignature(Arguments, ArgumentOrigins, SummaryTaintSignature) +
             Regions.Signature(SummaryTaintSignature) +
+            (StoredFields.Count > 0 ? ";F=" + SlotSignature(StoredFields, [], SummaryTaintSignature) : string.Empty) +
             // Two paths whose delegate-construction sites differ, or that hold such a delegate
             // in different places, must not share a state: the Invoke rewrite reads both, so a
             // collapsed pair would answer by visit order. Other origins decide nothing in a
@@ -6843,6 +6710,9 @@ public static partial class DataFlowAnalyzer
 
     private sealed record AssemblyTaint(List<string> NodeIds, List<string> TaintKinds, List<string> FieldPaths, int? LocalSlot = null, int? ArgumentSlot = null, List<string>? SanitizedFor = null)
     {
+        /// <summary>The steps this value can have passed last. Its next step gets an edge from each of them.</summary>
+        public List<string> LastSteps { get; init; } = NodeIds;
+
         /// <summary>
         ///     True for the marker pushed by <c>ldloca</c>/<c>ldarga</c>: the value is the address
         ///     of a local or argument, not a taint. A call with a by-ref parameter writes the
@@ -6852,17 +6722,39 @@ public static partial class DataFlowAnalyzer
         public static AssemblyTaint LocalAddress(int slot) => new([], [], [], LocalSlot: slot);
         public static AssemblyTaint ArgumentAddress(int slot) => new([], [], [], ArgumentSlot: slot);
 
-        // A `with` copy takes this along, so it must not change NodeIds.
+        // Kept from one use to the next. A `with` copy would take them along, so make a new value instead.
         private HashSet<string>? _nodes;
 
+        private HashSet<string>? _ends;
+
+        private AssemblyTaint? _appended;
+
+        private AssemblyTaint? _covered;
+
         private HashSet<string> Nodes => _nodes ??= NodeIds.ToHashSet(StringComparer.Ordinal);
+
+        private HashSet<string> Ends => _ends ??= LastSteps.ToHashSet(StringComparer.Ordinal);
 
         /// <summary>Whether <paramref name="other" /> adds nothing to this value.</summary>
         public bool Covers(AssemblyTaint other)
         {
-            foreach (var nodeId in other.NodeIds)
+            // Paths that meet again and again mostly hold the same two values.
+            if (ReferenceEquals(this, other) || ReferenceEquals(_covered, other)) return true;
+            if (!CoversStepsOf(other)) return false;
+            _covered = other;
+            return true;
+        }
+
+        private bool CoversStepsOf(AssemblyTaint other)
+        {
+            foreach (var nodeId in ReferenceEquals(NodeIds, other.NodeIds) ? [] : other.NodeIds)
             {
                 if (!Nodes.Contains(nodeId)) return false;
+            }
+
+            foreach (var nodeId in other.LastSteps)
+            {
+                if (!Ends.Contains(nodeId)) return false;
             }
 
             foreach (var category in SanitizedFor ?? [])
@@ -6873,13 +6765,29 @@ public static partial class DataFlowAnalyzer
             return true;
         }
 
+        /// <summary>Whether <paramref name="other" /> adds nothing, its kinds and field paths included.</summary>
+        public bool CoversAllOf(AssemblyTaint other) =>
+            Covers(other) && other.TaintKinds.TrueForAll(HoldsKind) && other.FieldPaths.TrueForAll(HoldsPath);
+
+        private bool HoldsKind(string kind) => TaintKinds.Contains(kind, StringComparer.OrdinalIgnoreCase);
+
+        private bool HoldsPath(string path) => FieldPaths.Contains(path, StringComparer.OrdinalIgnoreCase);
+
         public AssemblyTaint Append(string nodeId)
         {
-            if (Nodes.Contains(nodeId))
+            if (LastSteps.Count == 1 && LastSteps[0] == nodeId)
             {
                 return this;
             }
-            return new AssemblyTaint(NodeIds.Concat([nodeId]).ToList(), TaintKinds, FieldPaths, SanitizedFor: SanitizedFor);
+
+            // Each state that reaches an instruction appends the same step to the same value.
+            if (_appended?.LastSteps[0] == nodeId)
+            {
+                return _appended;
+            }
+
+            var nodeIds = Nodes.Contains(nodeId) ? NodeIds : NodeIds.Concat([nodeId]).ToList();
+            return _appended = new AssemblyTaint(nodeIds, TaintKinds, FieldPaths, SanitizedFor: SanitizedFor) { LastSteps = [nodeId] };
         }
 
         /// <summary>Whether a category-scoped sanitizer on every path of this value neutralized it for <paramref name="category" />.</summary>

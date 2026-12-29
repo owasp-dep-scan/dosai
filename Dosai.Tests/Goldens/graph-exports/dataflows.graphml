@@ -69,15 +69,7 @@
       <data key="edge_file">NastyLabels.cs</data>
       <data key="edge_line">16</data>
     </edge>
-    <edge id="dfe2" source="dfn1" target="dfn3">
-      <data key="edge_kind">SinkArgument</data>
-      <data key="edge_label">fileName</data>
-      <data key="edge_sourcePurl"></data>
-      <data key="edge_targetPurl">pkg:nuget/System.Diagnostics.Process</data>
-      <data key="edge_file">NastyLabels.cs</data>
-      <data key="edge_line">16</data>
-    </edge>
-    <edge id="dfe3" source="dfn2" target="dfn3">
+    <edge id="dfe2" source="dfn2" target="dfn3">
       <data key="edge_kind">SinkArgument</data>
       <data key="edge_label">fileName</data>
       <data key="edge_sourcePurl"></data>

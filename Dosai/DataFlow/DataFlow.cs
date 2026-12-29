@@ -193,6 +193,12 @@ public sealed class DataFlowMethodSummary
     ///     the slices it starts (issue #167). Internal, the report carries no summary rows.
     /// </summary>
     internal Dictionary<int, string> OutSourceConfidence { get; } = [];
+
+    /// <summary>
+    ///     The parameters written into each <c>out</c> or <c>ref</c> parameter, by index. A call site
+    ///     needs it for the arguments it passes by reference: <c>Swap(ref a, ref b)</c> moves one to the other.
+    /// </summary>
+    internal Dictionary<int, HashSet<int>> OutParameterInputs { get; } = [];
     public List<string> SinkCategories { get; set; } = [];
     public List<string> TaintKinds { get; set; } = [];
     public List<string> FieldPaths { get; set; } = [];
@@ -223,6 +229,9 @@ public sealed class DataFlowMethodSummary
 
     /// <summary>Members the method assigns from a source, with the source categories.</summary>
     internal Dictionary<string, List<string>> MemberSources { get; } = [];
+
+    /// <summary>How often the method's body may still be walked.</summary>
+    internal RevisitLimit Visits { get; } = new(RevisitLimit.MaxSourceWork);
 }
 
 /// <summary>
@@ -250,6 +259,46 @@ internal sealed class DataFlowMemberFacts
     ///     origin and mint at the read site as before.
     /// </summary>
     public Dictionary<string, (string FilePath, int LineNumber, Microsoft.CodeAnalysis.SyntaxNode Anchor, IMethodSymbol? Owner)> Origins { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The methods that read each member, which a new source in it concerns.</summary>
+    public Dictionary<string, HashSet<string>> Readers { get; } = new(StringComparer.Ordinal);
+
+    private HashSet<string> _grown = new(StringComparer.Ordinal);
+
+    public void AddSources(string member, IEnumerable<string> categories, string confidence)
+    {
+        if (!SourceCategories.TryGetValue(member, out var held))
+        {
+            SourceCategories[member] = held = [];
+        }
+
+        foreach (var category in categories.Where(category => !held.Contains(category, StringComparer.Ordinal)))
+        {
+            held.Add(category);
+            _grown.Add(member);
+        }
+
+        SourceConfidence[member] =
+            TransparencyBuilder.LowerConfidence(SourceConfidence.GetValueOrDefault(member, "Medium"), confidence);
+    }
+
+    /// <summary>The members that took a new source since the last call.</summary>
+    public HashSet<string> TakeGrown()
+    {
+        var grown = _grown;
+        _grown = new HashSet<string>(StringComparer.Ordinal);
+        return grown;
+    }
+
+    public void AddReader(string member, string method)
+    {
+        if (!Readers.TryGetValue(member, out var readers))
+        {
+            Readers[member] = readers = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        readers.Add(method);
+    }
 }
 
 public sealed class DataFlowNode
@@ -717,12 +766,10 @@ public static partial class DataFlowAnalyzer
         var summaryMethodRoots = new Dictionary<string, (IOperation Root, SemanticModel Model)>(StringComparer.Ordinal);
         var memberInitializerRoots = new List<(Microsoft.CodeAnalysis.CSharp.Syntax.EqualsValueClauseSyntax Root, SemanticModel Model)>();
 
-        // Iterate summary collection to a fixpoint (capped at 3 rounds, mirroring the IL-mode
-        // fixpoint in DataFlowAssembly). Round one is a full pass that also records the caller
-        // index (callee summary key → enclosing methods) and each method's root operation; later
-        // rounds are a worklist over callers of summarized methods only, so a wrapper chain
-        // converges without re-walking every tree (and without re-fetching semantic models).
-        // Lists only ever grow, so recursion terminates via the cap.
+        // Iterate summary collection to a fixpoint. The first walk covers every method and records
+        // the caller index (callee summary key to enclosing methods) and each method's root
+        // operation; SettleSourceSummaries then walks only the methods whose callees or members
+        // changed, without fetching a semantic model again.
         using (DebugLog.Phase("dataflows.summary-fixpoint"))
         {
             foreach (var tree in csharpTrees)
@@ -749,50 +796,9 @@ public static partial class DataFlowAnalyzer
                 CollectCompilationUnitSummaries(model, path, root, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts);
             }
 
-            // The worklist is seeded with every key round one produced, then narrowed each round to the
-            // callers of the summaries that actually grew, so a converged wrapper chain is not
-            // re-walked just because some unrelated summary exists.
-            var changedSummaryKeys = new HashSet<string>(summaries.Keys, StringComparer.Ordinal);
-            var cellCountsByKey = SummaryCellCounts(summaries);
-            for (var round = 1; round < 3 && changedSummaryKeys.Count > 0; round++)
-            {
-                var callers = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var summaryKey in changedSummaryKeys)
-                {
-                    if (summaryCallerIndex.TryGetValue(summaryKey, out var indexedCallers))
-                    {
-                        callers.UnionWith(indexedCallers);
-                    }
-                }
-
-                callers.RemoveWhere(callerKey => !summaryMethodRoots.ContainsKey(callerKey));
-                if (callers.Count == 0)
-                {
-                    break;
-                }
-
-                foreach (var caller in callers)
-                {
-                    var (root, model) = summaryMethodRoots[caller];
-                    new DataFlowSummaryCollector(model, path, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).Visit(root);
-                }
-
-                var cellCountsAfter = SummaryCellCounts(summaries);
-                changedSummaryKeys = cellCountsAfter
-                    .Where(entry => entry.Value != cellCountsByKey.GetValueOrDefault(entry.Key))
-                    .Select(entry => entry.Key)
-                    .ToHashSet(StringComparer.Ordinal);
-                cellCountsByKey = cellCountsAfter;
-            }
-
-            // Member initializers are nobody's callee, so the fixpoint worklist never re-walks
-            // them; they are walked once more against the converged summaries, so member facts
-            // derived through a callee summary are not left stale (facts only ever grow, so the
-            // second pass strictly adds - issue #131).
-            foreach (var (initializerRoot, initializerModel) in memberInitializerRoots)
-            {
-                new DataFlowSummaryCollector(initializerModel, path, summaries, patterns, summaryCallerIndex, summaryMethodRoots, memberFacts).VisitMemberInitializer(initializerRoot);
-            }
+            var unsettled = SettleSourceSummaries(new SourceSummaryTables(path, patterns, summaries,
+                summaryCallerIndex, summaryMethodRoots, memberInitializerRoots, memberFacts));
+            if (unsettled is not null) result.Diagnostics.Add(unsettled);
         }
         DebugLog.Count("method summaries", summaries.Count);
 
@@ -2838,10 +2844,7 @@ public static partial class DataFlowAnalyzer
 
         private IMethodSymbol? _currentMethod;
 
-        // What each local of the current method was assigned from, flow-insensitively: a summary
-        // has to see through `var cmd = "run " + c; Process.Start(cmd);`, which names no
-        // parameter at the sink. Union over every assignment, so a loop or a branch only adds.
-        private Dictionary<ISymbol, Derivation> _locals = new(SymbolEqualityComparer.Default);
+        private BodyValues _values = new();
 
         /// <summary>The parameters, source categories and receiver members a value derives from.</summary>
         private sealed class Derivation
@@ -2875,20 +2878,25 @@ public static partial class DataFlowAnalyzer
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, confidence);
             }
 
-            public void UnionWith(Derivation other)
+            /// <summary>Adds what another value derives from; whether that was new.</summary>
+            public bool UnionWith(Derivation other)
             {
+                var before = Count;
                 Parameters.UnionWith(other.Parameters);
                 Sources.UnionWith(other.Sources);
                 SourcesLeft.UnionWith(other.SourcesLeft);
                 Members.UnionWith(other.Members);
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
+                return Count > before;
             }
+
+            private int Count => Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count;
         }
 
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation)
         {
-            var previousLocals = _locals;
-            _locals = new Dictionary<ISymbol, Derivation>(SymbolEqualityComparer.Default);
+            var previousValues = _values;
+            _values = new BodyValues();
             var previousMethod = _currentMethod;
             // The method-body operation's syntax is the whole declaration, whose span start sits
             // before the method name, GetEnclosingSymbol there returns the CONTAINING TYPE. Start
@@ -2900,9 +2908,9 @@ public static partial class DataFlowAnalyzer
             {
                 methodRoots.TryAdd(DescribeSymbol(_currentMethod), (operation, model));
             }
-            base.VisitMethodBodyOperation(operation);
+            WalkUntilSettled(operation, () => base.VisitMethodBodyOperation(operation));
             _currentMethod = previousMethod;
-            _locals = previousLocals;
+            _values = previousValues;
         }
 
         public override void VisitBlock(IBlockOperation operation)
@@ -2923,7 +2931,15 @@ public static partial class DataFlowAnalyzer
                 methodRoots.TryAdd(DescribeSymbol(_currentMethod), (operation, model));
             }
 
-            base.VisitBlock(operation);
+            if (previousMethod is null)
+            {
+                WalkUntilSettled(operation, () => base.VisitBlock(operation));
+            }
+            else
+            {
+                base.VisitBlock(operation);
+            }
+
             _currentMethod = previousMethod;
         }
 
@@ -2947,8 +2963,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var previousMethod = _currentMethod;
-            var previousLocals = _locals;
-            _locals = new Dictionary<ISymbol, Derivation>(SymbolEqualityComparer.Default);
+            var previousValues = _values;
+            _values = new BodyValues();
             var owners = Depscan.Dosai.InitializerOwnerConstructors(member);
             // No owner (a struct without a declared constructor): the walk still derives the
             // assignment, but no method summary can hold it, so nothing is recorded.
@@ -2975,7 +2991,7 @@ public static partial class DataFlowAnalyzer
             {
                 _initializerDepth--;
                 _currentMethod = previousMethod;
-                _locals = previousLocals;
+                _values = previousValues;
             }
         }
 
@@ -2990,8 +3006,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var previousMethod = _currentMethod;
-            var previousLocals = _locals;
-            _locals = new Dictionary<ISymbol, Derivation>(SymbolEqualityComparer.Default);
+            var previousValues = _values;
+            _values = new BodyValues();
             _currentMethod = model.GetEnclosingSymbol(root.SpanStart) as IMethodSymbol;
             if (_currentMethod is not null && methodRoots is not null)
             {
@@ -3005,7 +3021,7 @@ public static partial class DataFlowAnalyzer
             finally
             {
                 _currentMethod = previousMethod;
-                _locals = previousLocals;
+                _values = previousValues;
             }
         }
 
@@ -3088,16 +3104,24 @@ public static partial class DataFlowAnalyzer
         public override void VisitCompoundAssignment(ICompoundAssignmentOperation operation)
         {
             RecordWrite(operation.Target, operation.Value);
+            RecordOutWrite(operation.Target, operation.Value);
             base.VisitCompoundAssignment(operation);
+        }
+
+        public override void VisitCoalesceAssignment(ICoalesceAssignmentOperation operation)
+        {
+            RecordWrite(operation.Target, operation.Value);
+            RecordOutWrite(operation.Target, operation.Value);
+            base.VisitCoalesceAssignment(operation);
         }
 
         public override void VisitDeconstructionAssignment(IDeconstructionAssignmentOperation operation)
         {
-            // Every target may take any element: flow-insensitive, like the locals map itself.
-            var derivation = Derive(operation.Value);
-            foreach (var local in DeclaredOrReferencedLocals(operation.Target))
+            // Every target may take any element: flow-insensitive, like the values of the body.
+            foreach (var target in DeconstructionTargets(operation.Target))
             {
-                DeriveLocal(local, derivation);
+                RecordWrite(target, operation.Value);
+                RecordOutWrite(target, operation.Value);
             }
 
             base.VisitDeconstructionAssignment(operation);
@@ -3141,15 +3165,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        private void DeriveLocal(ISymbol local, Derivation derivation)
-        {
-            if (!_locals.TryGetValue(local, out var existing))
-            {
-                _locals[local] = existing = new Derivation();
-            }
-
-            existing.UnionWith(derivation);
-        }
+        private void DeriveLocal(ISymbol local, Derivation derivation) => _values.AddLocal(local, derivation);
 
         /// <summary>The locals a deconstruction target or loop variable declares or names, through nested tuples.</summary>
         private static IEnumerable<ILocalSymbol> DeclaredOrReferencedLocals(IOperation? operation)
@@ -3212,7 +3228,7 @@ public static partial class DataFlowAnalyzer
                     case IParameterReferenceOperation parameterReference:
                         var index = ParameterIndex(_currentMethod, parameterReference.Parameter);
                         // What the method wrote into the parameter, beside or instead of what came in.
-                        if (_locals.TryGetValue(parameterReference.Parameter, out var writtenValue))
+                        if (_values.TryReadLocal(parameterReference.Parameter, out var writtenValue))
                         {
                             derivation.UnionWith(writtenValue);
                         }
@@ -3230,11 +3246,17 @@ public static partial class DataFlowAnalyzer
                         }
 
                         break;
-                    case ILocalReferenceOperation localReference when _locals.TryGetValue(localReference.Local, out var localDerivation):
+                    case ILocalReferenceOperation localReference when _values.TryReadLocal(localReference.Local, out var localDerivation):
                         derivation.UnionWith(localDerivation);
                         break;
                     case IFieldReferenceOperation or IPropertyReferenceOperation when ReceiverMemberKey(current, _currentMethod) is { } memberKey:
                         derivation.Members.Add(memberKey);
+                        if (_values.TryReadMember(memberKey, out var storedParameters))
+                        {
+                            derivation.Parameters.UnionWith(storedParameters);
+                        }
+
+                        memberFacts?.AddReader(memberKey, DescribeSymbol(_currentMethod));
                         if (memberFacts is not null && memberFacts.SourceCategories.TryGetValue(memberKey, out var memberSources))
                         {
                             derivation.AddSources(memberSources,
@@ -3349,6 +3371,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
+            _values.AddMember(memberKey, written.Parameters);
             var summary = GetSummary(_currentMethod);
             foreach (var parameterIndex in written.Parameters)
             {
@@ -3360,12 +3383,7 @@ public static partial class DataFlowAnalyzer
             {
                 var categories = summary.MemberSources.TryGetValue(memberKey, out var existingCategories) ? existingCategories : summary.MemberSources[memberKey] = [];
                 AddAll(categories, written.Sources);
-                if (memberFacts is not null)
-                {
-                    var facts = memberFacts.SourceCategories.TryGetValue(memberKey, out var existingFacts) ? existingFacts : memberFacts.SourceCategories[memberKey] = [];
-                    AddAll(facts, written.Sources);
-                    memberFacts.SourceConfidence[memberKey] = TransparencyBuilder.LowerConfidence(memberFacts.SourceConfidence.GetValueOrDefault(memberKey, "Medium"), written.SourceConfidence);
-                }
+                memberFacts?.AddSources(memberKey, written.Sources, written.SourceConfidence);
             }
         }
 
@@ -3388,7 +3406,7 @@ public static partial class DataFlowAnalyzer
                 receiver);
             HandOverCallDerivation(operation, operation.TargetMethod, operation.Arguments, operation.Instance);
             PropagateCalleeSummary(target, arguments, IsOwnReceiver(receiver));
-            RecordByReferenceWrites(target, arguments, receiver);
+            RecordByReferenceWrites(operation, target, arguments, receiver);
             IndexCaller(target);
             base.VisitInvocation(operation);
         }
@@ -3518,8 +3536,22 @@ public static partial class DataFlowAnalyzer
         {
             RecordSinkSummary(operation, operation.Constructor, operation.Arguments, null);
             HandOverCallDerivation(operation, operation.Constructor, operation.Arguments, null);
+            PropagateCalleeSummary(operation.Constructor, BoundArguments(operation.Arguments), onOwnReceiver: false);
             IndexCaller(operation.Constructor);
             base.VisitObjectCreation(operation);
+        }
+
+        public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
+        {
+            RecordWrite(operation.Target, operation.Value);
+            if (Strip(operation.Target) is IPropertyReferenceOperation { Property.SetMethod: { } setter } property)
+            {
+                // `cmd.CommandText = q` runs the setter: a sink like any other call.
+                RecordSinkSummary(operation, setter, [(operation.Value, setter.Parameters.LastOrDefault())], property.Instance);
+            }
+
+            RecordOutWrite(operation.Target, operation.Value);
+            base.VisitSimpleAssignment(operation);
         }
 
         /// <summary>
@@ -3531,28 +3563,23 @@ public static partial class DataFlowAnalyzer
         ///     the caller can observe, and recording it would let an unrelated out parameter of the
         ///     same method inherit the category and mint a finding that cannot happen at runtime.
         /// </summary>
-        public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
+        private void RecordOutWrite(IOperation target, IOperation value)
         {
-            RecordWrite(operation.Target, operation.Value);
-            if (Strip(operation.Target) is IPropertyReferenceOperation { Property.SetMethod: { } setter } property)
+            if (_currentMethod is null ||
+                Strip(target) is not IParameterReferenceOperation { Parameter: var parameter } ||
+                parameter.RefKind is not (RefKind.Out or RefKind.Ref))
             {
-                // `cmd.CommandText = q` runs the setter: a sink like any other call.
-                RecordSinkSummary(operation, setter, [(operation.Value, setter.Parameters.LastOrDefault())], property.Instance);
+                return;
             }
 
-            if (_currentMethod is not null &&
-                Strip(operation.Target) is IParameterReferenceOperation { Parameter.RefKind: RefKind.Out or RefKind.Ref } parameterReference)
+            var parameterIndex = ParameterIndex(_currentMethod, parameter);
+            if (parameterIndex >= 0)
             {
-                var parameterIndex = ParameterIndex(_currentMethod, parameterReference.Parameter);
-                if (parameterIndex >= 0)
-                {
-                    var summary = GetSummary(_currentMethod);
-                    AddUnique(summary.OutParameterIndexes, parameterIndex);
-                    RecordOutSources(summary, parameterIndex, operation.Value);
-                }
+                var summary = GetSummary(_currentMethod);
+                AddUnique(summary.OutParameterIndexes, parameterIndex);
+                RecordOutSources(summary, parameterIndex, value);
+                AddOutInputs(summary, parameterIndex, Derive(value).Parameters);
             }
-
-            base.VisitSimpleAssignment(operation);
         }
 
         public override void VisitNameOf(INameOfOperation operation)
@@ -3657,10 +3684,12 @@ public static partial class DataFlowAnalyzer
                 AddAll(callerSummary.ReceiverSinkMembers, calleeSummary.ReceiverSinkMembers);
             }
 
+            RecordSinkMembers(callerSummary, calleeSummary, onOwnReceiver);
             foreach (var argument in arguments)
             {
                 var parameterIndex = argument.Index;
                 var derivation = Derive(argument.Value);
+                RecordCalleeMemberWrites(calleeSummary, parameterIndex, derivation, onOwnReceiver);
                 if (calleeSummary.SinkParameterIndexes.Contains(parameterIndex))
                 {
                     AddAll(callerSummary.ReceiverSinkMembers, derivation.Members);
@@ -4280,6 +4309,17 @@ public static partial class DataFlowAnalyzer
             base.VisitSimpleAssignment(operation);
         }
 
+        /// <summary><c>a ??= b</c> leaves the value <c>a</c> had, or <c>b</c>.</summary>
+        public override void VisitCoalesceAssignment(ICoalesceAssignmentOperation operation)
+        {
+            if (Combine([GetTaint(operation.Target), GetTaint(operation.Value)]) is { } taint)
+            {
+                AssignTargetTaint(operation.Target, taint, operation.Syntax, "Assignment");
+            }
+
+            base.VisitCoalesceAssignment(operation);
+        }
+
         /// <summary>
         ///     A property store runs the setter, so `cmd.CommandText = q`, `psi.Arguments = q` and
         ///     `request.RequestUri = u` reach a sink exactly as the equivalent call would. An object
@@ -4328,7 +4368,7 @@ public static partial class DataFlowAnalyzer
                 symbol: DescribeSymbol(method),
                 typeName: Normalize(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                 code: SyntaxText(operation.Syntax));
-            graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", value.Syntax, sourceFilePath, method.Parameters.LastOrDefault()?.Name ?? "value");
+            graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkArgument", value.Syntax, sourceFilePath, method.Parameters.LastOrDefault()?.Name ?? "value");
             graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(value.Syntax), 0);
         }
 
@@ -4556,16 +4596,18 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            foreach (var (argument, symbol) in writeBacks)
+            var written = writeBacks.ConvertAll(writeBack =>
+                Combine([inTaint, ReferenceInputTaint(summary, arguments, writeBack.Argument)]));
+            foreach (var ((argument, symbol), taint) in writeBacks.Zip(written))
             {
-                if (inTaint is not null)
+                if (taint is not null)
                 {
                     var node = graph.AddNode("OutArgument", argument.Parameter?.Name ?? "out", argument.Syntax, model,
                         basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [],
                         category: null, symbol: symbol!.ToDisplayString(), typeName: GetSymbolType(symbol),
                         code: SafeSyntaxText.Text(argument.Syntax));
-                    graph.AddEdges(inTaint.NodeIds, node.Id, "OutArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? "out");
-                    _taintedSymbols[SymbolKey(symbol)] = inTaint.Append(node.Id);
+                    graph.AddEdges(taint.LastSteps, node.Id, "OutArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? "out");
+                    _taintedSymbols[SymbolKey(symbol)] = taint.Append(node.Id);
                     continue;
                 }
 
@@ -4606,6 +4648,15 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        /// <summary>What the callee writes to one argument from the others that it takes by reference.</summary>
+        private TaintTrace? ReferenceInputTaint(DataFlowMethodSummary? summary, IReadOnlyList<CallArgument> arguments,
+            CallArgument written) =>
+            summary is not null && summary.OutParameterInputs.TryGetValue(written.Index, out var inputs)
+                ? Combine(arguments
+                    .Where(argument => argument.Parameter?.RefKind == RefKind.Ref && inputs.Contains(argument.Index))
+                    .Select(argument => GetTaint(argument.Value)))
+                : null;
+
         /// <summary>
         ///     The local/parameter/field/property a write-back argument fills: `out v`, `out var v`,
         ///     `ref field`. In this Roslyn version `out var v` is a declaration expression wrapping a
@@ -4643,7 +4694,7 @@ public static partial class DataFlowAnalyzer
             if (GetTaint(operation.Operation) is { } taint)
             {
                 var awaitNode = graph.AddNode("Await", "await", operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null);
-                graph.AddEdges(taint.NodeIds, awaitNode.Id, "Await", operation.Syntax, sourceFilePath, "await");
+                graph.AddEdges(taint.LastSteps, awaitNode.Id, "Await", operation.Syntax, sourceFilePath, "await");
                 _awaitTaintBySyntax[operation.Syntax] = taint.Append(awaitNode.Id);
             }
 
@@ -4870,7 +4921,7 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(described),
                     typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index + argumentOffset}");
+                graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkArgument", argumentSyntax, sourceFilePath, representativeParameters[index]?.Name ?? $"arg{index + argumentOffset}");
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns[0], SyntaxText(argumentSyntax), index + argumentOffset);
             }
 
@@ -4895,7 +4946,7 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(described),
                     typeName: Normalize(described.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, receiverSinkNode.Id, receiverParameter is null ? "SinkReceiver" : "SinkArgument", receiverSyntax, sourceFilePath, receiverParameter?.Name ?? "receiver");
+                graph.AddEdges(receiverTaint.LastSteps, receiverSinkNode.Id, receiverParameter is null ? "SinkReceiver" : "SinkArgument", receiverSyntax, sourceFilePath, receiverParameter?.Name ?? "receiver");
                 graph.AddSlice(receiverTaint, receiverSinkNode, matchedSinkPatterns[0], SyntaxText(receiverSyntax), receiverParameter is null ? -1 : 0);
             }
 
@@ -4907,7 +4958,7 @@ public static partial class DataFlowAnalyzer
             if (operation.ReturnedValue is not null && GetTaint(operation.ReturnedValue) is { } taint)
             {
                 var returnNode = graph.AddNode("Return", "return", operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null);
-                graph.AddEdges(taint.NodeIds, returnNode.Id, "Return", operation.Syntax, sourceFilePath, "returned value");
+                graph.AddEdges(taint.LastSteps, returnNode.Id, "Return", operation.Syntax, sourceFilePath, "returned value");
             }
             base.VisitReturn(operation);
         }
@@ -5026,12 +5077,12 @@ public static partial class DataFlowAnalyzer
                     symbol: GetOperationSymbol(value),
                     typeName: Normalize(value.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty),
                     code: valueText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkExpression", value.Syntax, sourceFilePath, symbol.Name);
+                graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkExpression", value.Syntax, sourceFilePath, symbol.Name);
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), valueText, 0);
             }
 
             var assignmentNode = graph.AddNode("Assignment", symbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(syntax));
-            graph.AddEdges(taint.NodeIds, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
+            graph.AddEdges(taint.LastSteps, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
             _taintedSymbols[SymbolKey(symbol)] = taint.Append(assignmentNode.Id);
         }
 
@@ -5061,7 +5112,7 @@ public static partial class DataFlowAnalyzer
             if (ContainerOf(target) is { } container && GetReferencedSymbol(container) is { } containerSymbol && valueTaint is { } containerTaint && TaintKey(container) is { } containerKey)
             {
                 var elementStoreNode = graph.AddNode("Assignment", containerSymbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: containerSymbol.ToDisplayString(), typeName: GetSymbolType(containerSymbol), code: SyntaxText(syntax));
-                graph.AddEdges(containerTaint.NodeIds, elementStoreNode.Id, "ElementStore", syntax, sourceFilePath, containerSymbol.Name);
+                graph.AddEdges(containerTaint.LastSteps, elementStoreNode.Id, "ElementStore", syntax, sourceFilePath, containerSymbol.Name);
                 _taintedSymbols[containerKey] = containerTaint.Append(elementStoreNode.Id);
             }
 
@@ -5093,7 +5144,7 @@ public static partial class DataFlowAnalyzer
             var assignmentNode = graph.AddNode("Assignment", symbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(syntax));
             if (taint.TaintKinds.Count > 0) assignmentNode.Properties["taintKinds"] = string.Join(',', taint.TaintKinds);
             if (taint.FieldPaths.Count > 0) assignmentNode.Properties["fieldPaths"] = string.Join(',', taint.FieldPaths);
-            graph.AddEdges(taint.NodeIds, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
+            graph.AddEdges(taint.LastSteps, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
             _taintedSymbols[taintKey] = taint.Append(assignmentNode.Id).WithFieldPath(TaintKey(target));
         }
 
@@ -5142,7 +5193,7 @@ public static partial class DataFlowAnalyzer
         private void SetMemberTaint(string memberKey, TaintTrace taint, string name, IOperation at, SyntaxNode syntax, string edgeKind)
         {
             var node = graph.AddNode("Assignment", name, at, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: memberKey, code: SyntaxText(syntax));
-            graph.AddEdges(taint.NodeIds, node.Id, edgeKind, syntax, sourceFilePath, name);
+            graph.AddEdges(taint.LastSteps, node.Id, edgeKind, syntax, sourceFilePath, name);
             _taintedSymbols[memberKey] = taint.Append(node.Id).WithFieldPath(memberKey);
             MarkMember(memberKey, clean: false);
         }
@@ -5399,7 +5450,7 @@ public static partial class DataFlowAnalyzer
                 code: SyntaxText(operation.Syntax));
             sinkNode.Properties["summaryMethod"] = summary.Method;
             sinkNode.Properties["sinkMethodId"] = Dosai.FormatMethodSignature(operation.TargetMethod);
-            graph.AddEdges(taint.NodeIds, sinkNode.Id, "InterproceduralSink", operation.Syntax, sourceFilePath, "receiver");
+            graph.AddEdges(taint.LastSteps, sinkNode.Id, "InterproceduralSink", operation.Syntax, sourceFilePath, "receiver");
             graph.AddSlice(taint, sinkNode, summaryPattern, operation.Instance is null ? SyntaxText(operation.Syntax) : SyntaxText(operation.Instance.Syntax), -1);
         }
 
@@ -5444,7 +5495,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var node = graph.AddNode("CallSummary", method.Name, at, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(method), typeName: Normalize(at.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(at.Syntax));
-            graph.AddEdges(combined.NodeIds, node.Id, "InterproceduralReturn", at.Syntax, sourceFilePath, method.Name);
+            graph.AddEdges(combined.LastSteps, node.Id, "InterproceduralReturn", at.Syntax, sourceFilePath, method.Name);
             return combined.Append(node.Id);
         }
 
@@ -5539,7 +5590,7 @@ public static partial class DataFlowAnalyzer
                 foreach (var symbol in ForEachLoopVariables(operation.LoopControlVariable))
                 {
                     var elementNode = graph.AddNode("Element", symbol.Name, operation.Collection, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(operation.Collection.Syntax));
-                    graph.AddEdges(collectionTaint.NodeIds, elementNode.Id, "Element", operation.Collection.Syntax, sourceFilePath, "element");
+                    graph.AddEdges(collectionTaint.LastSteps, elementNode.Id, "Element", operation.Collection.Syntax, sourceFilePath, "element");
                     _taintedSymbols[SymbolKey(symbol)] = collectionTaint.Append(elementNode.Id);
                 }
             }
@@ -5625,7 +5676,7 @@ public static partial class DataFlowAnalyzer
             foreach (var symbol in patterns.SelectMany(PatternDeclaredSymbols).Distinct<ISymbol>(SymbolEqualityComparer.Default))
             {
                 var bindingNode = graph.AddNode("PatternBinding", symbol.Name, operand, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(operand.Syntax));
-                graph.AddEdges(operandTaint.NodeIds, bindingNode.Id, "PatternBinding", operand.Syntax, sourceFilePath, symbol.Name);
+                graph.AddEdges(operandTaint.LastSteps, bindingNode.Id, "PatternBinding", operand.Syntax, sourceFilePath, symbol.Name);
                 _taintedSymbols[SymbolKey(symbol)] = operandTaint.Append(bindingNode.Id);
             }
         }
@@ -5782,7 +5833,7 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(targetMethod),
                     typeName: Normalize(targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath,
+                graph.AddEdges(receiverTaint.LastSteps, sinkNode.Id, "SinkReceiver", receiver.Syntax, sourceFilePath,
                     "receiver");
                 graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(),
                     SyntaxText(receiver.Syntax), -1);
@@ -5804,7 +5855,7 @@ public static partial class DataFlowAnalyzer
                     symbol: DescribeSymbol(targetMethod),
                     typeName: Normalize(targetMethod.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
                     code: operationText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
+                graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(argument.Syntax), index);
             }
 
@@ -5859,7 +5910,7 @@ public static partial class DataFlowAnalyzer
                 // The concrete sink frame (the summarized callee that reaches the real sink) in
                 // GenerateMethodSignature form, so exploit chains can path all the way to it.
                 sinkNode.Properties["sinkMethodId"] = Dosai.FormatMethodSignature(targetMethod);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "InterproceduralSink", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{argument.Index}");
+                graph.AddEdges(taint.LastSteps, sinkNode.Id, "InterproceduralSink", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{argument.Index}");
                 graph.AddSlice(taint, sinkNode, summaryPattern, SyntaxText(argument.Syntax), argument.Index);
             }
         }
@@ -6233,7 +6284,7 @@ public static partial class DataFlowAnalyzer
                     symbol: GetOperationSymbol(operation),
                     typeName: Normalize(operation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty),
                     code: operationText);
-                graph.AddEdges(receiverTaint.NodeIds, sinkNode.Id, "SinkReceiver", invocation.Instance.Syntax, sourceFilePath, "receiver");
+                graph.AddEdges(receiverTaint.LastSteps, sinkNode.Id, "SinkReceiver", invocation.Instance.Syntax, sourceFilePath, "receiver");
                 graph.AddSlice(receiverTaint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(invocation.Instance.Syntax), -1);
             }
 
@@ -6253,7 +6304,7 @@ public static partial class DataFlowAnalyzer
                     symbol: GetOperationSymbol(operation),
                     typeName: Normalize(operation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty),
                     code: operationText);
-                graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
+                graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkArgument", argument.Syntax, sourceFilePath, argument.Parameter?.Name ?? $"arg{index}");
                 graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), SyntaxText(argument.Syntax), index);
             }
         }
@@ -6288,7 +6339,7 @@ public static partial class DataFlowAnalyzer
                 symbol: GetOperationSymbol(operation),
                 typeName: Normalize(operation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty),
                 code: operationText);
-            graph.AddEdges(taint.NodeIds, sinkNode.Id, "SinkExpression", operation.Syntax, sourceFilePath, operation.Kind.ToString());
+            graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkExpression", operation.Syntax, sourceFilePath, operation.Kind.ToString());
             graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), operationText, 0);
         }
 
@@ -6419,7 +6470,7 @@ public static partial class DataFlowAnalyzer
             if (childTaint is not null && CreatesExpressionNode(operation))
             {
                 var expressionNode = graph.AddNode("Expression", GetOperationName(operation), operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: GetOperationSymbol(operation), typeName: Normalize(operation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                graph.AddEdges(childTaint.NodeIds, expressionNode.Id, "Expression", operation.Syntax, sourceFilePath, operation.Kind.ToString());
+                graph.AddEdges(childTaint.LastSteps, expressionNode.Id, "Expression", operation.Syntax, sourceFilePath, operation.Kind.ToString());
                 return childTaint.Append(expressionNode.Id);
             }
 
@@ -6437,7 +6488,7 @@ public static partial class DataFlowAnalyzer
                 if (receiverTaint is not null && ShouldPropagateReceiverThrough(invocation.TargetMethod))
                 {
                     var node = graph.AddNode("Call", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                    graph.AddEdges(receiverTaint.NodeIds, node.Id, "ReceiverReturn", operation.Syntax, sourceFilePath, invocation.TargetMethod.Name);
+                    graph.AddEdges(receiverTaint.LastSteps, node.Id, "ReceiverReturn", operation.Syntax, sourceFilePath, invocation.TargetMethod.Name);
                     return receiverTaint.Append(node.Id);
                 }
 
@@ -6449,7 +6500,7 @@ public static partial class DataFlowAnalyzer
                     if (delegateTaint is not null)
                     {
                         var node = graph.AddNode("Call", "Invoke", operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                        graph.AddEdges(delegateTaint.NodeIds, node.Id, "DelegateInvoke", operation.Syntax, sourceFilePath, "invoke");
+                        graph.AddEdges(delegateTaint.LastSteps, node.Id, "DelegateInvoke", operation.Syntax, sourceFilePath, "invoke");
                         return delegateTaint.Append(node.Id);
                     }
                 }
@@ -6472,7 +6523,7 @@ public static partial class DataFlowAnalyzer
                     if (matchingIndexes.Count > 0 && Combine(declaredTaints) is { } declaredTaint)
                     {
                         var node = graph.AddNode("CallSummary", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                        graph.AddEdges(declaredTaint.NodeIds, node.Id, "InterproceduralReturn", operation.Syntax,
+                        graph.AddEdges(declaredTaint.LastSteps, node.Id, "InterproceduralReturn", operation.Syntax,
                             sourceFilePath, string.Join(",", matchingIndexes));
                         return declaredTaint.Append(node.Id);
                     }
@@ -6480,7 +6531,7 @@ public static partial class DataFlowAnalyzer
                 if (argTaint is not null && propagatesPayload && ShouldPropagateThrough(invocation.TargetMethod))
                 {
                     var node = graph.AddNode("Call", invocation.TargetMethod.Name, operation, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: DescribeSymbol(invocation.TargetMethod), typeName: Normalize(invocation.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty), code: SyntaxText(operation.Syntax));
-                    graph.AddEdges(argTaint.NodeIds, node.Id, "CallReturn", operation.Syntax, sourceFilePath, invocation.TargetMethod.Name);
+                    graph.AddEdges(argTaint.LastSteps, node.Id, "CallReturn", operation.Syntax, sourceFilePath, invocation.TargetMethod.Name);
                     return argTaint.Append(node.Id);
                 }
                 // A boolean result is a decision about the input, not the payload itself.
@@ -6690,6 +6741,8 @@ public static partial class DataFlowAnalyzer
             var taintKinds = new List<string>();
             var fieldPaths = new List<string>();
             var seenNodeIds = new HashSet<string>(StringComparer.Ordinal);
+            var lastSteps = new List<string>();
+            var seenLastSteps = new HashSet<string>(StringComparer.Ordinal);
             var seenTaintKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenFieldPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // A value is neutralized for a sink category only when every part of it is.
@@ -6714,6 +6767,11 @@ public static partial class DataFlowAnalyzer
                     sanitizers!.AddRange(trace.Sanitizers ?? []);
                 }
 
+                foreach (var nodeId in trace.LastSteps)
+                {
+                    if (seenLastSteps.Add(nodeId)) lastSteps.Add(nodeId);
+                }
+
                 foreach (var nodeId in trace.NodeIds)
                 {
                     if (seenNodeIds.Add(nodeId)) nodeIds.Add(nodeId);
@@ -6734,7 +6792,10 @@ public static partial class DataFlowAnalyzer
                 ? null
                 : new TaintTrace(nodeIds, taintKinds, fieldPaths,
                     sanitizedFor is { Count: > 0 } ? sanitizedFor : null,
-                    sanitizedFor is { Count: > 0 } ? sanitizers!.Where(pattern => pattern.SanitizesCategories.Any(category => sanitizedFor.Contains(category, StringComparer.OrdinalIgnoreCase))).Distinct().ToList() : null);
+                    sanitizedFor is { Count: > 0 } ? sanitizers!.Where(pattern => pattern.SanitizesCategories.Any(category => sanitizedFor.Contains(category, StringComparer.OrdinalIgnoreCase))).Distinct().ToList() : null)
+                {
+                    LastSteps = lastSteps
+                };
         }
 
         private string SyntaxText(SyntaxNode syntax)
@@ -6843,17 +6904,20 @@ public static partial class DataFlowAnalyzer
     /// <param name="Sanitizers">The category-scoped sanitizer patterns behind <paramref name="SanitizedFor"/>, for negative evidence.</param>
     private sealed record TaintTrace(List<string> NodeIds, List<string> TaintKinds, List<string> FieldPaths, IReadOnlyList<string>? SanitizedFor = null, IReadOnlyList<DataFlowPattern>? Sanitizers = null)
     {
+        /// <summary>The steps this value can have passed last. Its next step gets an edge from each of them.</summary>
+        public List<string> LastSteps { get; init; } = NodeIds;
+
         public TaintTrace Append(string nodeId)
         {
             if (NodeIds.Contains(nodeId, StringComparer.Ordinal))
             {
-                return this;
+                return LastSteps is [var last] && last == nodeId ? this : this with { LastSteps = [nodeId] };
             }
 
             var nodeIds = new List<string>(NodeIds.Count + 1);
             nodeIds.AddRange(NodeIds);
             nodeIds.Add(nodeId);
-            return this with { NodeIds = nodeIds };
+            return this with { NodeIds = nodeIds, LastSteps = [nodeId] };
         }
 
         public TaintTrace WithFieldPath(string? fieldPath) => string.IsNullOrWhiteSpace(fieldPath) || FieldPaths.Contains(fieldPath, StringComparer.Ordinal)
@@ -7479,15 +7543,6 @@ public static partial class DataFlowAnalyzer
 
         public void AddSlice(TaintTrace trace, DataFlowNode sinkNode, DataFlowPattern? sinkPattern, string? sinkArgument, int sinkArgumentIndex)
         {
-            var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
-            var nodeIdSet = nodeIds.ToHashSet(StringComparer.Ordinal);
-            var edgeIds = nodeIds
-                .Where(nodeId => _outgoingEdgesBySource.ContainsKey(nodeId))
-                .SelectMany(nodeId => _outgoingEdgesBySource[nodeId])
-                .Where(edge => nodeIdSet.Contains(edge.TargetId))
-                .Select(edge => edge.Id)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
             var firstSource = trace.NodeIds.FirstOrDefault(id => _nodesById.TryGetValue(id, out var candidateSource) && candidateSource.IsSource) ?? trace.NodeIds.First();
             // Loops and guards evaluate a sink more than once, and each evaluation mints a fresh
             // node, so the key holds the sink's place in its file and not the node's id. The span
@@ -7498,6 +7553,16 @@ public static partial class DataFlowAnalyzer
             {
                 return;
             }
+
+            var nodeIds = trace.NodeIds.Concat([sinkNode.Id]).Distinct(StringComparer.Ordinal).ToList();
+            var nodeIdSet = nodeIds.ToHashSet(StringComparer.Ordinal);
+            var edgeIds = nodeIds
+                .Where(nodeId => _outgoingEdgesBySource.ContainsKey(nodeId))
+                .SelectMany(nodeId => _outgoingEdgesBySource[nodeId])
+                .Where(edge => nodeIdSet.Contains(edge.TargetId))
+                .Select(edge => edge.Id)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
             _nodesById.TryGetValue(firstSource, out var sourceNode);
             var sliceNodes = nodeIds.Select(nodeId => _nodesById.TryGetValue(nodeId, out var node) ? node : null).Where(node => node is not null).ToList();
@@ -7648,20 +7713,17 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     Cheap change signal for the summary fixpoint: total number of tracked cells across all
-    ///     summaries. Adding a sink/return/taint-kind entry grows the count; rewriting an identical
+    ///     Cheap change signal for the summary fixpoint: the number of tracked cells of a
+    ///     summary. Adding a sink/return/taint-kind entry grows the count; rewriting an identical
     ///     summary does not.
     /// </summary>
     private static int SummaryCellCount(DataFlowMethodSummary summary) =>
         2 + summary.ReturnParameterIndexes.Count + summary.SinkParameterIndexes.Count +
-        summary.OutParameterIndexes.Count +
+        summary.MemoryDestinationParameterIndexes.Count +
+        summary.OutParameterIndexes.Count + summary.OutParameterInputs.Sum(entry => entry.Value.Count) +
         summary.OutSourceCategories.Sum(entry => 1 + entry.Value.Count) + summary.SinkCategories.Count +
         summary.TaintKinds.Count + summary.FieldPaths.Count +
         summary.ReturnSourceCategories.Count + summary.ReturnMembers.Count + summary.ReceiverSinkMembers.Count + summary.MemberWrites.Sum(entry => 1 + entry.Value.Count) + summary.MemberSources.Sum(entry => 1 + entry.Value.Count);
-
-    /// <summary>Per-summary cell counts, so a fixpoint round can tell which summaries grew and walk only their callers.</summary>
-    private static Dictionary<string, int> SummaryCellCounts(Dictionary<string, DataFlowMethodSummary> summaries) =>
-        summaries.ToDictionary(entry => entry.Key, entry => SummaryCellCount(entry.Value), StringComparer.Ordinal);
 
     /// <summary>
     ///     Static ReDoS detection: flags catastrophically-backtracking *literal* regex

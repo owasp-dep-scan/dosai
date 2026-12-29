@@ -76,15 +76,7 @@
           <attvalue for="targetPurl" value="" />
         </attvalues>
       </edge>
-      <edge id="dfe2" source="dfn1" target="dfn3">
-        <attvalues>
-          <attvalue for="kind" value="SinkArgument" />
-          <attvalue for="label" value="fileName" />
-          <attvalue for="sourcePurl" value="" />
-          <attvalue for="targetPurl" value="pkg:nuget/System.Diagnostics.Process" />
-        </attvalues>
-      </edge>
-      <edge id="dfe3" source="dfn2" target="dfn3">
+      <edge id="dfe2" source="dfn2" target="dfn3">
         <attvalues>
           <attvalue for="kind" value="SinkArgument" />
           <attvalue for="label" value="fileName" />

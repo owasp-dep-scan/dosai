@@ -128,12 +128,13 @@ public static partial class DataFlowAnalyzer
     ///     Writes what a call leaves in the slots it takes by reference. A local takes the value; an
     ///     argument keeps what it held beside it, since the callee need not write what it is given.
     /// </summary>
-    private static void WriteCallTargets(AssemblyMethodState state, List<ByRefSlot?> targets, AssemblyTaint? written)
+    private static void WriteCallTargets<TTaint>(IReferenceState<TTaint> state, List<ByRefSlot?> targets,
+        TTaint? written, Func<TTaint?, TTaint?, TTaint?> join)
+        where TTaint : class
     {
         foreach (var target in targets)
         {
-            target?.Write(state,
-                target.Value.IsArgument ? JoinTaint(target.Value.Read(state), written) : written);
+            target?.Write(state, target.Value.IsArgument ? join(target.Value.Read(state), written) : written);
         }
     }
 
@@ -150,27 +151,10 @@ public static partial class DataFlowAnalyzer
         return ByRefSlot.FromOrigin(origin) is { } slot ? (slot.Read(state), null, target) : (taint, origin, target);
     }
 
-    /// <summary>
-    ///     What a reference to an object gives now in the summary interpreter: the value its slot
-    ///     holds, or none for the address of a local, which was pushed without one.
-    /// </summary>
+    /// <summary>What an operand gives in the summary interpreter: a reference gives what its slot holds now.</summary>
     private static AssemblySummaryTaint? ReadHeld(AssemblySummaryState state, AssemblySummaryTaint? taint,
         int? origin) =>
-        taint is not null && ByRefSlot.FromOrigin(origin) is { } slot ? slot.Read(state) : taint;
-
-    /// <summary>
-    ///     Pops a call's operand in the summary interpreter, with the slot it refers to. An address
-    ///     gives the value of its slot only when <paramref name="readsAddress" /> is set, which is
-    ///     for the receiver of a <c>constrained.</c> call: that may be a value of any type.
-    /// </summary>
-    private static (AssemblySummaryTaint? Taint, int? Origin, ByRefSlot? Target) PopReferred(
-        AssemblySummaryState state, bool readsAddress)
-    {
-        var (taint, origin) = state.PopWithOrigin();
-        return ByRefSlot.FromOrigin(origin) is { } slot
-            ? (readsAddress ? slot.Read(state) : ReadHeld(state, taint, origin), null, slot)
-            : (taint, origin, null);
-    }
+        ByRefSlot.FromOrigin(origin) is { } slot ? slot.Read(state) : taint;
 
     /// <summary>The stack of the summary interpreter, with the value of its slot for each reference on it.</summary>
     private static List<AssemblySummaryTaint?> ReferredValues(AssemblySummaryState state) =>
