@@ -125,6 +125,19 @@ public static partial class DataFlowAnalyzer
                 _readMembers.Add(member);
                 return _members.TryGetValue(member, out parameters);
             }
+
+            /// <summary>
+            ///     Leaves the sources in the variables that the next local function may share. The parameters
+            ///     are numbered, and the next function has its own.
+            /// </summary>
+            public void ForgetParameters()
+            {
+                _members.Clear();
+                foreach (var held in _locals.Values)
+                {
+                    held.Parameters.Clear();
+                }
+            }
         }
 
         private void WalkBody(IOperation body, Action walk)

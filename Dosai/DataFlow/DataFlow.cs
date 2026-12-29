@@ -2921,7 +2921,14 @@ public static partial class DataFlowAnalyzer
             private int Count => Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count;
         }
 
-        public override void VisitMethodBodyOperation(IMethodBodyOperation operation)
+        public override void VisitMethodBodyOperation(IMethodBodyOperation operation) =>
+            WalkMethod(operation, () => base.VisitMethodBodyOperation(operation));
+
+        // The operation holds the initializer, such as `: base(text)`, as well as the body.
+        public override void VisitConstructorBodyOperation(IConstructorBodyOperation operation) =>
+            WalkMethod(operation, () => base.VisitConstructorBodyOperation(operation));
+
+        private void WalkMethod(IMethodBodyBaseOperation operation, Action walk)
         {
             var previousValues = _values;
             _values = new BodyValues();
@@ -2936,7 +2943,7 @@ public static partial class DataFlowAnalyzer
             {
                 methodRoots.TryAdd(DescribeSymbol(_currentMethod), (operation, model));
             }
-            WalkBody(operation, () => base.VisitMethodBodyOperation(operation));
+            WalkBody(operation, walk);
             _currentMethod = previousMethod;
             _values = previousValues;
         }
@@ -2962,6 +2969,7 @@ public static partial class DataFlowAnalyzer
             if (previousMethod is null)
             {
                 WalkBody(operation, () => base.VisitBlock(operation));
+                _values.ForgetParameters();
             }
             else
             {
