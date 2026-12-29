@@ -21,10 +21,11 @@ public static partial class DataFlowAnalyzer
         /// <summary>
         ///     The sources in a value written to an <c>out</c> or <c>ref</c> parameter, which a call
         ///     site mints for its variable: those the value is, and those left in what it is computed
-        ///     from (<c>Console.ReadLine()!.Length</c>, a local that holds one). A bool holds a decision
-        ///     about a source and not the source, as in <see cref="VisitReturn" />.
+        ///     from (<c>Console.ReadLine()!.Length</c>, a local that holds one). And the members in it, whose
+        ///     value the call site knows. A bool holds a decision about them and not their value, as in
+        ///     <see cref="VisitReturn" />.
         /// </summary>
-        private void RecordOutSources(DataFlowMethodSummary summary, int index, IOperation value)
+        private void RecordOutOrigins(DataFlowMethodSummary summary, int index, IOperation value)
         {
             if (value.Type?.SpecialType == SpecialType.System_Boolean)
             {
@@ -41,6 +42,8 @@ public static partial class DataFlowAnalyzer
             {
                 AddOutSources(summary, index, [category], confidence);
             }
+
+            AddOutMembers(summary, index, derived.MembersLeft);
         }
 
         private bool IsSanitizerCall(IOperation operation)
@@ -103,20 +106,16 @@ public static partial class DataFlowAnalyzer
                 }
 
                 var derivation = DeriveOtherOperands(arguments, receiver);
-                var parameter = written as IParameterSymbol;
-                var index = parameter is null ? -1 : ParameterIndex(_currentMethod, parameter);
-                if (callee?.OutSourceCategories.TryGetValue(argument.Index, out var categories) == true)
+                var known = callee is null
+                    ? new Derivation()
+                    : WrittenBy(callee, argument.Index, arguments, IsOwnReceiver(receiver));
+                if (written is IParameterSymbol { RefKind: RefKind.Out or RefKind.Ref } parameter)
                 {
-                    var confidence = callee.OutSourceConfidence.GetValueOrDefault(argument.Index, "Medium");
-                    derivation.AddSources(categories, confidence);
-                    if (parameter is not null) RecordPassedOnSources(parameter, index, categories, confidence);
+                    // A method without source may write what any of its other operands carries.
+                    RecordHandedBack(parameter, target.DeclaringSyntaxReferences.IsEmpty ? derivation : known);
                 }
 
-                if (parameter is not null)
-                {
-                    RecordPassedOnInputs(parameter, index, target, callee, argument.Index, arguments, derivation);
-                }
-
+                derivation.UnionWith(known);
                 if (ReceiverMemberOf(argument.Value, _currentMethod) is { } member)
                 {
                     RecordMemberWrite(member, derivation);
@@ -128,34 +127,80 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        /// <summary>
+        ///     What a callee's summary says that it writes to one argument, or puts into the object that the
+        ///     argument refers to, as this method sees it.
+        /// </summary>
+        private Derivation WrittenBy(DataFlowMethodSummary callee, int index, IReadOnlyList<CallArgument> arguments,
+            bool onOwnReceiver)
+        {
+            var written = new Derivation();
+            if (callee.OutParameterInputs.TryGetValue(index, out var inputs))
+            {
+                foreach (var argument in arguments.Where(argument => inputs.Contains(argument.Index)))
+                {
+                    written.UnionWith(Derive(argument.Value));
+                }
+            }
+
+            if (callee.OutMembers.TryGetValue(index, out var members))
+            {
+                written.AddMembers(members.Where(member => IsShared(member.Key, onOwnReceiver)));
+            }
+
+            if (callee.OutSourceCategories.TryGetValue(index, out var categories))
+            {
+                written.AddSources(categories, callee.OutSourceConfidence.GetValueOrDefault(index, "Medium"));
+            }
+
+            return written;
+        }
+
         private static ISymbol? WrittenVariable(IOperation argument) =>
             Strip(argument) is IParameterReferenceOperation { Parameter: var parameter }
                 ? parameter
                 : DeclaredOrReferencedLocals(argument).FirstOrDefault();
 
         /// <summary>
-        ///     The parameters a call writes into a parameter of this method that its own caller sees: those
-        ///     the callee's summary names, and for a method without source every other operand.
+        ///     What this method's caller finds after the call in a by-reference argument, or in the object that
+        ///     another one refers to.
         /// </summary>
-        private void RecordPassedOnInputs(IParameterSymbol written, int index, IMethodSymbol target,
-            DataFlowMethodSummary? callee, int calleeIndex, IReadOnlyList<CallArgument> arguments, Derivation others)
+        private void RecordHandedBack(IParameterSymbol parameter, Derivation value)
         {
-            if (index < 0 || written.RefKind is not (RefKind.Out or RefKind.Ref))
+            var index = ParameterIndex(_currentMethod!, parameter);
+            if (index < 0)
             {
                 return;
             }
 
-            if (target.DeclaringSyntaxReferences.IsEmpty)
+            var summary = GetSummary(_currentMethod!);
+            AddOutInputs(summary, index, value.Parameters);
+            AddOutMembers(summary, index, value.MembersLeft);
+            if (value.SourcesLeft.Count == 0)
             {
-                AddOutInputs(GetSummary(_currentMethod!), index, others.Parameters);
+                return;
             }
-            else if (callee is not null && callee.OutParameterInputs.TryGetValue(calleeIndex, out var inputs))
+
+            AddOutSources(summary, index, value.SourcesLeft, value.SourceConfidence);
+            if (parameter.RefKind is RefKind.Out or RefKind.Ref)
             {
-                foreach (var argument in arguments.Where(argument => inputs.Contains(argument.Index)))
-                {
-                    AddOutInputs(GetSummary(_currentMethod!), index, Derive(argument.Value).Parameters);
-                }
+                AddUnique(summary.OutParameterIndexes, index);
             }
+        }
+
+        private static void AddOutMembers(DataFlowMethodSummary summary, int index, HashSet<ReceiverMember> members)
+        {
+            if (members.Count == 0)
+            {
+                return;
+            }
+
+            if (!summary.OutMembers.TryGetValue(index, out var held))
+            {
+                summary.OutMembers[index] = held = [];
+            }
+
+            AddAll(held, members);
         }
 
         private static void AddOutInputs(DataFlowMethodSummary summary, int index, IEnumerable<int> parameters)
@@ -178,20 +223,6 @@ public static partial class DataFlowAnalyzer
 
             return derivation;
         }
-
-        /// <summary>A source the callee writes into a parameter of this method that its own caller sees.</summary>
-        private void RecordPassedOnSources(IParameterSymbol written, int index, List<string> categories,
-            string confidence)
-        {
-            if (index < 0 || written.RefKind is not (RefKind.Out or RefKind.Ref))
-            {
-                return;
-            }
-
-            var summary = GetSummary(_currentMethod!);
-            AddUnique(summary.OutParameterIndexes, index);
-            AddOutSources(summary, index, categories, confidence);
-        }
     }
 
     private sealed partial class DataFlowOperationWalker
@@ -209,6 +240,18 @@ public static partial class DataFlowAnalyzer
                 code: SafeSyntaxText.Text(argument.Syntax));
             graph.AddEdges(taint.LastSteps, node.Id, "OutArgument", argument.Syntax, sourceFilePath, name);
             return taint.Append(node.Id);
+        }
+
+        /// <summary>What the callee hands out through one argument of its receiver's members or static ones.</summary>
+        private TaintTrace? HandedOutTaint(DataFlowMethodSummary? summary, CallArgument argument, IOperation? receiver)
+        {
+            if (summary is null || !summary.OutMembers.TryGetValue(argument.Index, out var members))
+            {
+                return null;
+            }
+
+            var receiverKey = ReceiverKeyFor(receiver);
+            return Combine(members.Select(member => _flow.TaintOf(MemberKeyAt(member.Key, receiverKey))));
         }
 
         /// <summary>

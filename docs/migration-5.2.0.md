@@ -298,9 +298,11 @@ method that passes the field. Neither pass follows it into an array element.
 
 The assembly pass lost the value of a field that a method writes to such a parameter, as in
 `void Read(out string value) { value = _text; }`. The caller's variable now gets what the field
-holds at the call, whichever method stored it, as in the source pass. The step through the call is a
+holds at the call, whichever method stored it. The step through the call is a
 `CallSummary` node. An application's value can reach a package this way, and the `Confidence` of that
-package in `PackageReachability` is then `High`.
+package in `PackageReachability` is then `High`. The source pass did so only for a source that a
+method stores in the field. It now knows what the caller stored there as well, also in a collection,
+as with `store.Put(name, input)` before `store.TryGet(name, out var value)`.
 
 A source that the written value no longer holds does not reach the caller: one that a sanitizer
 has cleaned, as in `port = int.Parse(Console.ReadLine())`, and one that only decides which value is

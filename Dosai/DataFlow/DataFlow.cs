@@ -201,6 +201,12 @@ public sealed class DataFlowMethodSummary
     ///     as <c>Swap(ref a, ref b)</c> moves one to the other, and for the objects that a callee fills.
     /// </summary>
     internal Dictionary<int, HashSet<int>> OutParameterInputs { get; } = [];
+
+    /// <summary>
+    ///     The members, of the receiver or static, whose value the method writes to a by-reference parameter or puts
+    ///     into the object that another one refers to, keyed like <see cref="OutParameterInputs" />.
+    /// </summary>
+    internal Dictionary<int, List<ReceiverMember>> OutMembers { get; } = [];
     public List<string> SinkCategories { get; set; } = [];
 
     /// <summary>
@@ -2804,6 +2810,9 @@ public static partial class DataFlowAnalyzer
             /// </summary>
             public HashSet<string> SourcesLeft { get; } = new(StringComparer.Ordinal);
 
+            /// <summary>Those of <see cref="Members" /> that the value may still hold, in the same way.</summary>
+            public HashSet<ReceiverMember> MembersLeft { get; } = [];
+
             /// <summary>The members of the tree's own types, on whichever object, that the value may still hold.</summary>
             public HashSet<ReceiverMember> Read { get; } = [];
 
@@ -2826,6 +2835,15 @@ public static partial class DataFlowAnalyzer
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, confidence);
             }
 
+            public void AddMembers(IEnumerable<ReceiverMember> members)
+            {
+                foreach (var member in members)
+                {
+                    Members.Add(member);
+                    MembersLeft.Add(member);
+                }
+            }
+
             /// <summary>Adds what another value derives from; whether that was new.</summary>
             public bool UnionWith(Derivation other)
             {
@@ -2834,6 +2852,7 @@ public static partial class DataFlowAnalyzer
                 Sources.UnionWith(other.Sources);
                 SourcesLeft.UnionWith(other.SourcesLeft);
                 Members.UnionWith(other.Members);
+                MembersLeft.UnionWith(other.MembersLeft);
                 Read.UnionWith(other.Read);
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, other.SourceConfidence);
                 return Count > before;
@@ -2842,7 +2861,7 @@ public static partial class DataFlowAnalyzer
             public bool IsEmpty => Parameters.Count + Sources.Count + Members.Count == 0;
 
             private int Count =>
-                Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count + Read.Count;
+                Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count + MembersLeft.Count + Read.Count;
         }
 
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation) =>
@@ -3220,7 +3239,7 @@ public static partial class DataFlowAnalyzer
                         DeriveMember(member, derivation);
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
                         {
-                            derivation.Members.UnionWith(getterSummary.ReturnMembers);
+                            derivation.AddMembers(getterSummary.ReturnMembers);
                             derivation.AddSources(getterSummary.ReturnSourceCategories,
                                 getterSummary.ReturnSourceConfidence);
                         }
@@ -3236,7 +3255,7 @@ public static partial class DataFlowAnalyzer
                             calleeSummary.ReturnSourceConfidence);
                         if (IsOwnReceiver(invocation.Instance))
                         {
-                            derivation.Members.UnionWith(calleeSummary.ReturnMembers);
+                            derivation.AddMembers(calleeSummary.ReturnMembers);
                         }
 
                         break;
@@ -3258,6 +3277,7 @@ public static partial class DataFlowAnalyzer
             }
 
             notLeft.SourcesLeft.Clear();
+            notLeft.MembersLeft.Clear();
             notLeft.Read.Clear();
             result.UnionWith(notLeft);
             return result;
@@ -3266,7 +3286,7 @@ public static partial class DataFlowAnalyzer
         /// <summary>A member holds what this method stored there and what any method assigns to it.</summary>
         private void DeriveMember(ReceiverMember member, Derivation derivation)
         {
-            derivation.Members.Add(member);
+            derivation.AddMembers([member]);
             if (_values.TryReadMember(member.Key, out var storedParameters))
             {
                 derivation.Parameters.UnionWith(storedParameters);
@@ -3570,7 +3590,7 @@ public static partial class DataFlowAnalyzer
             {
                 var summary = GetSummary(_currentMethod);
                 AddUnique(summary.OutParameterIndexes, parameterIndex);
-                RecordOutSources(summary, parameterIndex, value);
+                RecordOutOrigins(summary, parameterIndex, value);
                 AddOutInputs(summary, parameterIndex, Derive(value).Parameters);
             }
         }
@@ -3681,7 +3701,7 @@ public static partial class DataFlowAnalyzer
             }
 
             RecordSinkMembers(callerSummary, calleeSummary, onOwnReceiver);
-            RecordFilledArguments(calleeSummary, arguments);
+            RecordFilledArguments(calleeSummary, arguments, onOwnReceiver);
             foreach (var argument in arguments)
             {
                 var parameterIndex = argument.Index;
@@ -4420,7 +4440,7 @@ public static partial class DataFlowAnalyzer
             PropagateOutArgumentTaint(operation, target, arguments, receiver);
             var argumentTaints = ProcessSink(operation, target, arguments, receiver);
             HandOverCallTaint(operation, target, arguments, argumentTaints, receiver);
-            PropagateFilledArguments(operation, target, arguments);
+            PropagateFilledArguments(operation, target, arguments, receiver);
             ProcessReceiverMemberSink(operation, operation.TargetMethod, operation.Instance);
             ProcessCodeSink(operation, operation.Arguments);
             if (TryGetSummary(target, out var summary) && summary.MemberWrites.Count > 0)
@@ -4505,7 +4525,10 @@ public static partial class DataFlowAnalyzer
             }
 
             var written = writeBacks.ConvertAll(writeBack =>
-                Combine([inTaint, ReferenceInputTaint(summary, arguments, writeBack.Argument)]));
+                Combine([
+                    inTaint, ReferenceInputTaint(summary, arguments, writeBack.Argument),
+                    HandedOutTaint(summary, writeBack.Argument, receiver)
+                ]));
             foreach (var ((argument, symbol), taint) in writeBacks.Zip(written))
             {
                 var key = WrittenKey(argument, symbol!);
@@ -4556,7 +4579,7 @@ public static partial class DataFlowAnalyzer
             var argumentTaints = ProcessSink(operation, operation.Constructor, arguments, receiver: null);
             HandOverCallTaint(operation, operation.Constructor, arguments, argumentTaints, null);
             ProcessCodeSink(operation, operation.Arguments);
-            PropagateFilledArguments(operation, operation.Constructor, arguments);
+            PropagateFilledArguments(operation, operation.Constructor, arguments, receiver: null);
             base.VisitObjectCreation(operation);
         }
 
@@ -7548,6 +7571,7 @@ public static partial class DataFlowAnalyzer
         2 + summary.ReturnParameterIndexes.Count + summary.SinkParameterIndexes.Count +
         summary.MemoryDestinationParameterIndexes.Count +
         summary.OutParameterIndexes.Count + summary.OutParameterInputs.Sum(entry => entry.Value.Count) +
+        summary.OutMembers.Sum(entry => entry.Value.Count) +
         summary.OutSourceCategories.Sum(entry => 1 + entry.Value.Count) + summary.SinkCategories.Count +
         summary.ParameterSinkCategories.Sum(entry => entry.Value.Count) +
         summary.TaintKinds.Count + summary.FieldPaths.Count +

@@ -69,26 +69,19 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        private void RecordFilledArguments(DataFlowMethodSummary callee, IReadOnlyList<CallArgument> arguments)
+        private void RecordFilledArguments(DataFlowMethodSummary callee, IReadOnlyList<CallArgument> arguments,
+            bool onOwnReceiver)
         {
-            foreach (var filled in arguments.Where(argument => !IsByReference(argument)))
+            foreach (var filled in arguments.Where(argument =>
+                         !IsByReference(argument) && HandsBack(callee, argument.Index)))
             {
-                if (callee.OutParameterInputs.TryGetValue(filled.Index, out var inputs))
-                {
-                    foreach (var argument in arguments.Where(argument => inputs.Contains(argument.Index)))
-                    {
-                        PutInto(filled.Value, Derive(argument.Value));
-                    }
-                }
-
-                if (callee.OutSourceCategories.TryGetValue(filled.Index, out var categories))
-                {
-                    var value = new Derivation();
-                    value.AddSources(categories, callee.OutSourceConfidence.GetValueOrDefault(filled.Index, "Medium"));
-                    PutInto(filled.Value, value);
-                }
+                PutInto(filled.Value, WrittenBy(callee, filled.Index, arguments, onOwnReceiver));
             }
         }
+
+        private static bool HandsBack(DataFlowMethodSummary callee, int index) =>
+            callee.OutParameterInputs.ContainsKey(index) || callee.OutMembers.ContainsKey(index) ||
+            callee.OutSourceCategories.ContainsKey(index);
 
         private void PutInto(IOperation target, Derivation value)
         {
@@ -116,27 +109,8 @@ public static partial class DataFlowAnalyzer
                 // A parameter that the method assigned refers to another object than the caller's.
                 if (!Overwrites.IsOverwritten(parameter))
                 {
-                    RecordFilledParameter(ParameterIndex(_currentMethod, parameter.Parameter), value);
+                    RecordHandedBack(parameter.Parameter, value);
                 }
-            }
-        }
-
-        private void RecordFilledParameter(int index, Derivation value)
-        {
-            if (index < 0)
-            {
-                return;
-            }
-
-            var inputs = value.Parameters.Where(input => input != index).ToList();
-            if (inputs.Count > 0)
-            {
-                AddOutInputs(GetSummary(_currentMethod!), index, inputs);
-            }
-
-            if (value.SourcesLeft.Count > 0)
-            {
-                AddOutSources(GetSummary(_currentMethod!), index, value.SourcesLeft, value.SourceConfidence);
             }
         }
     }
@@ -168,7 +142,7 @@ public static partial class DataFlowAnalyzer
         }
 
         private void PropagateFilledArguments(IOperation call, IMethodSymbol? target,
-            IReadOnlyList<CallArgument> arguments)
+            IReadOnlyList<CallArgument> arguments, IOperation? receiver)
         {
             if (target is null || !TryGetSummary(StaticForm(target), out var summary))
             {
@@ -183,9 +157,11 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                if (summary.OutParameterInputs.TryGetValue(filled.Index, out var inputs) &&
-                    Combine(arguments.Where(argument => inputs.Contains(argument.Index))
-                        .Select(argument => GetTaint(argument.Value))) is { } value)
+                var inputs = summary.OutParameterInputs.GetValueOrDefault(filled.Index) ?? [];
+                if (Combine(arguments
+                        .Where(argument => argument.Index != filled.Index && inputs.Contains(argument.Index))
+                        .Select(argument => GetTaint(argument.Value))
+                        .Append(HandedOutTaint(summary, filled, receiver))) is { } value)
                 {
                     PutInto(filled.Value, PassedOut(value, filled, symbol), call.Syntax);
                 }

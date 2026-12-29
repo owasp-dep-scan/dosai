@@ -642,8 +642,10 @@ public sealed class ByReferenceWriteTests
         Assert.Equal(Methods(FieldSource, "void T_"), MethodsWithFlows(FieldSource, pass));
 
     [Theory]
+    [InlineData(Pass.Source, "_text", "Out,Ref")]
     [InlineData(Pass.Debug, "_text", "Out,Ref")]
     [InlineData(Pass.Release, "_text", "Out,Ref")]
+    [InlineData(Pass.Source, "_other", "")]
     [InlineData(Pass.Debug, "_other", "")]
     [InlineData(Pass.Release, "_other", "")]
     public void DataFlows_FieldWrittenToReference_GivesOnlyThatFieldsValue(Pass pass, string stored, string methods)
@@ -659,10 +661,12 @@ public sealed class ByReferenceWriteTests
     public void DataFlows_VisualBasicByRef_WritesTheReceiverAsTheArgument(Pass pass) =>
         Assert.Equal(Methods(VisualBasicSource, "Sub T_"), VisualBasicMethodsWithFlows(VisualBasicSource, pass));
 
-    [Fact]
-    public void DataFlows_VisualBasicFieldWrittenToByRef_ReachesTheCaller() =>
+    [Theory]
+    [InlineData(Pass.Source)]
+    [InlineData(Pass.Release)]
+    public void DataFlows_VisualBasicFieldWrittenToByRef_ReachesTheCaller(Pass pass) =>
         Assert.Equal(Methods(VisualBasicFieldSource, "Sub T_"),
-            VisualBasicMethodsWithFlows(VisualBasicFieldSource, Pass.Release));
+            VisualBasicMethodsWithFlows(VisualBasicFieldSource, pass));
 
     private static string[] MethodsWithFlows(string source, Pass pass)
     {
