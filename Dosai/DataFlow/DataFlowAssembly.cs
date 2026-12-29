@@ -2607,10 +2607,11 @@ public static partial class DataFlowAnalyzer
         if (sanitizerPatterns.Count == 0)
         {
             WriteCallTargets(state, targets, combined, JoinTaint);
-            // A struct can be constructed in place: `call .ctor` on the address of what takes it.
+            // A struct can be constructed in place: `call .ctor` on the address of what takes it. Nothing
+            // of what the slot held is left then.
             if (member.Name == ".ctor")
             {
-                receiverTarget?.Write(state, combined);
+                receiverTarget?.Write(state, CombineAssemblyTaints(resolvedArguments.OfType<AssemblyTaint>()));
             }
         }
 
@@ -3562,7 +3563,7 @@ public static partial class DataFlowAnalyzer
 
             if (member.Name == ".ctor")
             {
-                receiverTarget?.Write(state, combined);
+                receiverTarget?.Write(state, CombineSummaryTaints(argumentTaints.OfType<AssemblySummaryTaint>()));
             }
         }
 
