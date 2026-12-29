@@ -273,12 +273,27 @@ public sealed class BranchFlowTests
             catch (Exception) { Process.Start(a); }
         }
 
+        // `true` and `false` are all the values of a bool, and not of an object.
+        static void Case55()
+        {
+            var a = Console.ReadLine();
+            object value = Flag() ? "x" : true;
+            switch (value) { case null: a = "ls"; break; case true: a = "ls"; break; case false: a = "ls"; break; }
+            Process.Start(a);
+        }
+        static void Case56()
+        {
+            var a = Console.ReadLine();
+            bool? value = Flag() ? true : null;
+            switch (value) { case null: a = "ls"; break; case true: a = "ls"; break; case false: a = "ls"; break; }
+            Process.Start(a);
+        }
         """;
 
     private static readonly int[] WithFlow =
     [
         1, 3, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 22, 23, 24, 27, 28, 29, 31, 33, 35, 36, 37, 38, 42, 44, 46,
-        47, 49, 50, 51, 52, 54
+        47, 49, 50, 51, 52, 54, 55
     ];
 
     // The parameter is a source by its name, so an assignment must not make it one again.

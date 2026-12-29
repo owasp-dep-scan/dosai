@@ -40,8 +40,15 @@ internal static class SwitchCoverage
             }
         }
 
-        return coversNull && (coversRest || constants.Contains(true) && constants.Contains(false));
+        return coversNull && (coversRest || IsBoolean(type) && constants.Contains(true) && constants.Contains(false));
     }
+
+    private static bool IsBoolean(ITypeSymbol? type) => type is { SpecialType: SpecialType.System_Boolean } or
+        INamedTypeSymbol
+        {
+            OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+            TypeArguments: [{ SpecialType: SpecialType.System_Boolean }]
+        };
 
     private static bool IsAlways(ITypeSymbol? type, ITypeSymbol matched, Compilation compilation) =>
         type is not null && (SymbolEqualityComparer.Default.Equals(type, matched) ||
