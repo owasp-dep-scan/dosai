@@ -1,0 +1,41 @@
+Dosai/DataFlow/DataFlowAssembly.cs
+  s_60ba6a14e23a8e::t_2f8f3840724450 3459-3460,6065
+  s_60ba6a14e23a8e::t_88652f9e9985eb 6066
+  s_60ba6a14e23a8e::t_aff87c8db66c49 6067
+docs/compiler-engineering.md
+  s_60ba6a14e23a8e::t_b1e11723378a44 593
+.github/workflows/reported-defects.yml
+  s_60ba6a14e23a8e::t_ab57f6d519d4d9 60
+  s_60ba6a14e23a8e::t_493e31c1854602 28,52,56,63,75,80-85
+  s_60ba6a14e23a8e::t_7a79417f462b0d 1-27,29-51,53-55,57-59,61-62,64-74,76-79
+Dosai.Tests/Corpus/cases.json
+  s_60ba6a14e23a8e::t_14a068f9436eb1 1,836
+  s_60ba6a14e23a8e::t_ddf3a961259397 2-835
+Dosai.Tests/Corpus/cases.py
+  s_60ba6a14e23a8e::t_ab57f6d519d4d9 149
+  s_60ba6a14e23a8e::t_10958514000536 1-148,150-329
+.github/workflows/test.yml
+  s_60ba6a14e23a8e::t_4748e7bc7139c0 51-75
+AGENTS.md
+  s_60ba6a14e23a8e::t_6941991bb4faf2 109-111
+Dosai.Tests/Corpus/README.md
+  s_60ba6a14e23a8e::t_146f32c16dec95 7-44
+Dosai.Tests/CorpusTests.cs
+  s_60ba6a14e23a8e::t_40e4f655097380 856-873
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a198b2664f3319b6f2d2777caf25d17d9542efc",
+  "prompts": {},
+  "sessions": {
+    "s_60ba6a14e23a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6384f819-3824-4fa1-8327-f4355a75a432",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
