@@ -3550,7 +3550,12 @@ public static partial class DataFlowAnalyzer
         // reference holds what entered the call, and a struct can be constructed in place.
         if (sanitizerPatterns.Count == 0)
         {
-            WriteCallTargets(state, targets, combined, JoinTaint);
+            // With nothing tainted in the call a slot keeps what it holds, which may be an array made here.
+            if (combined is { IsEmpty: false })
+            {
+                WriteCallTargets(state, targets, combined, JoinTaint);
+            }
+
             if (member.Name == ".ctor")
             {
                 receiverTarget?.Write(state, combined);
