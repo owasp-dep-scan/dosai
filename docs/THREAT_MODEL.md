@@ -96,8 +96,10 @@ False positives can occur when:
 
 False negatives can occur when:
 
-- in source mode, a method that reads the input assigns the variable a clean value in one branch only, as in `if (text == "") text = "ls";`: the walk takes the last assignment whatever branch it is in. The same method loses a value that moves through its locals from one round of a loop to the next. A parameter and the assembly pass are not affected
-- in source mode, a value goes through a property accessor that only calls another accessor
+- a lambda is written before the variable that it reads is given the input, in source mode: its body is followed with the values at the place where it is written
+- in assembly mode, a method writes the value of a field to an `out` or `ref` parameter
+- in source mode, a method stores the input in a static field and a sink is reached with it two or more calls further on: the flow then starts at the method that reads the field, and no slice names the one that stored the input
+- more than 8 sources reach one sink through one value in source mode: each of the first 8 gives a flow, and `Diagnostics` counts such sinks
 - a value is written into a field or an array element that is passed by `ref` or `out`
 - flow crosses method boundaries that summaries do not model; summaries iterate to a fixpoint whatever the length of a call chain, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than wrappers. The repeated visits to one method end when they have cost a fixed amount of work, and `Diagnostics` then has a line that ends in `flows through them may be missing`
 - taint is stored in object graphs not tracked field-sensitively; `foreach` variables and element/indexer stores are tracked, but arbitrary aliasing is not

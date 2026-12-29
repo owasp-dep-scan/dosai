@@ -593,6 +593,9 @@ review and change it without an agent.
 - Draw an edge to a new step from the value's `LastSteps` only, in both passes, and keep every step
   in its `NodeIds`. `DataFlowEdgeGrowthTests` fails when edges grow with the square of the code. What
   reads the graph follows edges to see what a value passed (`PassedCodeByNode`).
+- In the graph walk of the source pass, change what a variable holds only through `FlowState`, and walk
+  anything that may be skipped, repeated or left early with the methods of `SourceFlowPaths.cs`. A
+  value set beside them leaks from one branch into the next.
 - After a change to how either pass follows values, run `GeneratedFlowTests`, which compares both
   passes with programs that are run, also with other seeds (`DOSAI_FLOW_SEEDS=5-60`).
 - When changing slice construction, keep it near-linear in trace size by using indexed edges; avoid scanning every graph edge for every slice.

@@ -117,7 +117,8 @@ internal sealed class FlowProgram(string members)
 
         var result = DataFlowAnalyzer.Analyze(path);
         var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        return Sorted(result.Slices.Select(slice => nodes[slice.SourceId].MethodName!).Distinct());
+        return Sorted(result.Slices.Select(slice => nodes[slice.SourceId].MethodName!)
+            .Where(name => name.StartsWith("Case", StringComparison.Ordinal)).Distinct());
     }
 
     private static string[] Sorted(IEnumerable<string> names) => [.. names.Order(StringComparer.Ordinal)];

@@ -576,7 +576,7 @@ Keys are normalized Roslyn symbol display strings. Values are ordered node trace
 - parameter sources, including `args` of the synthesized `<Main>$` for top-level statements
 - local variable initializers
 - simple assignments
-- compound assignments
+- compound assignments, which keep what the variable held
 - invocation return propagation for passthrough/system/source methods, except boolean-returning validators, which carry decisions rather than payloads
 - object creation argument propagation
 - binary/interpolated/coalesce/array expression propagation
@@ -587,9 +587,13 @@ Keys are normalized Roslyn symbol display strings. Values are ordered node trace
 - sink argument flows
 - sink receiver flows, e.g. `model.File.CopyTo(stream)`
 - sink matching for calls that did not bind cleanly: when Roslyn names candidates (an argument the compilation cannot type, or a `dynamic` call), the sink patterns are matched against the candidates' qualified names and an argument is a sink argument when it passes to a sink parameter of any admitted candidate; the text match on the call's code remains the fallback for calls with no candidates (projects with unresolved legacy frameworks)
+- paths: each branch starts from what held before it, and where paths meet a variable holds what it had on any of them. See below
+- property accessors, which are treated as calls: a getter or setter that only uses another accessor passes on what that one does
 - branch-aware sanitizer guards for validators such as `Regex.IsMatch`, recorded as sanitized flows (negative evidence)
 
 Summaries iterate to a fixpoint, so wrapper-to-wrapper-to-sink chains of any length attribute to the outermost method, and `TaintKinds` survive across summary hops. After the first walk of every body, only the callers of a summary that grew and the readers of a member that took a new source are walked again (`SourceSummaryRounds.cs`). A body with a loop, a jump, a lambda or a local function is also walked again while a value grew after it was read (`SummaryBodyValues.cs`). A method may need one visit for each fact it reads, so `RevisitLimit` counts the work of the visits and not their number, for each method apart, and `Diagnostics` says when a method was stopped.
+
+The graph walk of a method follows its paths (`SourceFlowPaths.cs`). An assignment replaces what the variable held on that path only, so `if (text == "") text = "ls";` keeps the flow and an unconditional `text = "ls";` ends it. `FlowState` keeps a log of its changes and goes back to a fork by undoing them, so a branch costs what it changes. Jumps carry their values to the label, loop end or `finally` block they go to, a handler starts with every value the `try` block passed, and a `finally` block is walked for each way out of its `try` block. Jumps to one place join only what was written since the last of them. The right side of `&&`, `||`, `??` and `?.` may be skipped. A loop, a lambda and code behind a label that is jumped back to are walked again while their end brings a source to their start that was not there before, within `RevisitLimit`; a repeated walk reuses the nodes of the first one. A value that has different sources on different paths gives one slice for each, up to 8 for a sink. When more than 8 steps can be the last one of a joined value, a node of kind `Join` takes their place, so the edges do not grow with the square of the branches.
 
 ### Performance-sensitive implementation details
 

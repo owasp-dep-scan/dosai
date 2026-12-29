@@ -1,10 +1,9 @@
 namespace Dosai.Tests;
 
 /// <summary>
-///     Writes the members of a <see cref="FlowProgram" />: entry methods that pass a line on to one or two
-///     helpers with random bodies. An entry method has no branches of its own, and no variable is passed by
-///     reference twice in one call: the source pass takes the last assignment of an entry method whatever branch
-///     it is in, and neither pass follows two names for one variable.
+///     Writes the members of a <see cref="FlowProgram" />: entry methods that read a line, move it through random
+///     statements of their own and pass it on to one or two helpers with random bodies. No variable is passed by
+///     reference twice in one call, since neither pass follows two names for one variable.
 /// </summary>
 internal sealed class FlowProgramGenerator(int seed)
 {
@@ -28,6 +27,7 @@ internal sealed class FlowProgramGenerator(int seed)
             members.Insert(_random.Next(members.Count + 1), HelperMethod($"Help{number}{(char)('A' + index)}"));
         }
 
+        var own = Block(["typed", "other"], depth: 0, statements: _random.Next(0, 4));
         var call = Call(_helpers[^1], ["typed", "other"]);
         members.Insert(0, $"static string {_fields[0]} = \"\", {_fields[1]} = \"\";");
         members.Insert(1, $$"""
@@ -35,7 +35,7 @@ internal sealed class FlowProgramGenerator(int seed)
             {
             var typed = Console.ReadLine();
             var other = "";
-            {{call}};
+            {{own}}{{call}};
             {{(Chance(40) ? "Process.Start(other);" : "")}}
             }
             """);

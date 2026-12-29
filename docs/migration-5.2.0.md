@@ -314,6 +314,15 @@ one `ref` argument to another. The assembly pass follows a local or parameter th
 `ref`, and a value that it stores in a field and reads back. A field or an array element that is
 itself passed by `ref` is still not followed.
 
+In the method that reads the input, the source pass took the last assignment to a variable, whatever
+branch it was in. It now follows each path, so `if (text == "") text = "ls";` keeps the flow, and so
+does a value that moves through locals from one round of a loop to the next. A flow is gone when the
+source and the sink are in branches that exclude each other. `text += "x"` no longer ends a flow, an
+`out` argument ends it unless the callee writes a source or a tainted argument to it, and a property
+accessor that uses another accessor passes the value on. A variable that has different sources on
+different paths gives a slice for each. Where many paths meet, the graph has a `DataFlowNode` of the
+new kind `Join`, with edges of the same kind.
+
 An application with deep call chains reports more flows than before. Most of the new ones in packages
 stay inside dependency code, with `Scope: dependency` and severity `low`.
 
