@@ -340,7 +340,8 @@ over the method bodies. A flow through four methods or four static fields could 
 on the order they were declared in. A method is now visited again whenever a summary or field it read
 has changed. The visits to one method end when they have cost a fixed amount of work, and
 `Diagnostics` then has a line that ends in `flows through them may be missing`. The source pass now
-also follows a value that one constructor hands to another.
+also follows a parameter that one constructor hands to another, but not always where one of the two
+is a primary constructor.
 
 Flows through a parameter that its own method assigns are found in more shapes. The source pass
 follows a swap by tuple assignment, `??=`, a value that goes through a field and back, a value
