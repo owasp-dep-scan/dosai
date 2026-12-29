@@ -503,6 +503,17 @@ plus the diagnostics additions.
 
 ### Dependency flows
 
+- `PackageReachability` in `dataflows` and `agent-context` has `Medium` confidence for a package whose
+  flows all lie in dependency code when calls from application code lead to a method with such a flow,
+  directly or through another package. It was `Low`, as for a package that nothing uses. The slices
+  keep `Scope: dependency` and severity `low`.
+- A controller of a package is an entry point when the application serves it: the application's
+  assembly carries the SDK's `ApplicationPartAttribute` for the package and calls `MapControllers`,
+  `MapControllerRoute`, `UseMvc` or a similar method. Flows from its parameters then have no
+  `Scope`, keep their severity and get exploit chains. Razor pages and minimal APIs of a package, and
+  parts that code adds with `AddApplicationPart`, are not covered.
+- An assembly that a project references by path (`HintPath`) and that the tree does not build is a
+  dependency, and so is the copy in `bin/`. `methods` no longer lists its members and calls.
 - `--dependency-flows reachable` starts its walk from what the source pass saw in
   addition to application assemblies: the members the C# and Visual Basic sources call
   or read, with the implementations those calls dispatch to, the base constructors of

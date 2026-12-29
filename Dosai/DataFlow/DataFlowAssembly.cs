@@ -80,9 +80,16 @@ public static partial class DataFlowAnalyzer
             // parameters are request input, attributed to the route. The handler list needs the
             // whole set at once: an action may be declared by a base of another file (issue
             // #142's M2).
+            context.ReadServedPackages(assemblies);
+            var servedActions = new List<AssemblyEndpointAnalyzer.Handler>();
             foreach (var handler in AssemblyEndpointAnalyzer.Handlers(path, opened))
             {
                 context.RegisterHandler(handler.AssemblyPath, handler);
+                if (context.IsServedPackageAction(handler))
+                {
+                    servedActions.Add(handler);
+                    result.EntryPoints.Add(handler.EntryPoint);
+                }
             }
 
             // The forwarders of every analyzed assembly, before any summary or body: a call
@@ -93,7 +100,9 @@ public static partial class DataFlowAnalyzer
                 summaryLookup.RegisterTypeForwarders(assembly.Reader);
             }
 
-            PruneUnreachableDependencyMethods(assemblies, context, result, DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts));
+            var dependencyFlows = DependencyFlowScope.For(assemblyOnlyInput: includeBuildArtifacts);
+            MarkReachedDependencyMethods(assemblies, context, result, servedActions, dependencyFlows);
+            context.RecordCalledMethods(assemblies);
             CollectMethodSummaries(assemblies, context, summaries, summaryLookup);
             AnalyzeBodies(assemblies, context, summaryLookup);
         }
@@ -205,6 +214,12 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         public HashSet<int>? ReachableMethods { get; set; }
 
+        /// <summary>
+        ///     Metadata tokens of a dependency assembly's methods that a call chain from
+        ///     application code leads to, whether or not the pass is limited to them.
+        /// </summary>
+        public HashSet<int> CalledMethods { get; set; } = [];
+
         public bool Analyzes(MethodDefinitionHandle handle) => ReachableMethods is null || ReachableMethods.Contains(MetadataTokens.GetToken(handle));
 
         public void Dispose()
@@ -274,14 +289,20 @@ public static partial class DataFlowAnalyzer
     ///         differ from <see cref="DependencyFlowMode.All" />. Reachability is a property
     ///         of the metadata alone, so it does not depend on the order of the files.
     ///     </para>
+    ///     <para>
+    ///         Every mode walks the calls, which tells a package that application code reaches
+    ///         through another package from one it only ships
+    ///         (<see cref="AnalyzedAssembly.CalledMethods" />). The types that a source node only
+    ///         names are left out of that answer: naming a type calls none of its methods.
+    ///     </para>
     /// </summary>
-    private static void PruneUnreachableDependencyMethods(List<AnalyzedAssembly> assemblies, AssemblyDataFlowContext context, DataFlowResult result, DependencyFlowMode mode)
+    private static void MarkReachedDependencyMethods(
+        List<AnalyzedAssembly> assemblies,
+        AssemblyDataFlowContext context,
+        DataFlowResult result,
+        List<AssemblyEndpointAnalyzer.Handler> servedActions,
+        DependencyFlowMode mode)
     {
-        if (mode != DependencyFlowMode.Reachable)
-        {
-            return;
-        }
-
         var isDependency = assemblies.Select(assembly => context.IsDependency(assembly.Path)).ToList();
         if (!isDependency.Contains(true))
         {
@@ -369,24 +390,11 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        var seedTypes = SourceDependencyTypeNames(result);
-        if (seedTypes.Count > 0)
+        for (var index = 0; index < assemblies.Count; index++)
         {
-            for (var index = 0; index < assemblies.Count; index++)
+            if (isDependency[index])
             {
-                if (!isDependency[index])
-                {
-                    continue;
-                }
-
-                var reader = assemblies[index].Reader;
-                foreach (var handle in reader.MethodDefinitions)
-                {
-                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(CanonicalSeedName(typeName)))
-                    {
-                        Reach([(index, handle)]);
-                    }
-                }
+                Reach(ServedActionMethods(assemblies[index], servedActions).Select(method => (index, method)));
             }
         }
 
@@ -409,122 +417,52 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        if (!hasApplicationAssembly && queue.Count == 0)
+        var startedFromCalls = queue.Count > 0;
+        var scanned = new HashSet<(int, int)>();
+        var targets = new Dictionary<(int Assembly, int Token), AssemblyMemberInfo?>();
+        var qualifiedTypes = new Dictionary<(int Assembly, int Token), string?>();
+        FollowCalls();
+        for (var index = 0; index < assemblies.Count; index++)
+        {
+            if (isDependency[index])
+            {
+                assemblies[index].CalledMethods = [.. reachable[index]];
+            }
+        }
+
+        if (mode != DependencyFlowMode.Reachable)
+        {
+            return;
+        }
+
+        var seedTypes = SourceDependencyTypeNames(result);
+        if (seedTypes.Count > 0)
+        {
+            for (var index = 0; index < assemblies.Count; index++)
+            {
+                if (!isDependency[index])
+                {
+                    continue;
+                }
+
+                var reader = assemblies[index].Reader;
+                foreach (var handle in reader.MethodDefinitions)
+                {
+                    if (DeclaringTypeFullName(reader, handle) is { } typeName && seedTypes.Contains(CanonicalSeedName(typeName)))
+                    {
+                        Reach([(index, handle)]);
+                    }
+                }
+            }
+        }
+
+        if (!hasApplicationAssembly && !startedFromCalls && queue.Count == 0)
         {
             result.Diagnostics.Add("--dependency-flows reachable found no application code to start from (no application assembly among the analyzed files, and nothing in the source reaches a dependency method), so every method body in dependency assemblies was analyzed; for dependency code this report matches --dependency-flows all.");
             return;
         }
 
-        var scanned = new HashSet<(int, int)>();
-        var targets = new Dictionary<(int Assembly, int Token), AssemblyMemberInfo?>();
-        var qualifiedTypes = new Dictionary<(int Assembly, int Token), string?>();
-        while (queue.Count > 0)
-        {
-            var (assemblyIndex, handle) = queue.Dequeue();
-            var assembly = assemblies[assemblyIndex];
-            var method = assembly.Reader.GetMethodDefinition(handle);
-            var methodToken = MetadataTokens.GetToken(handle);
-            if (method.RelativeVirtualAddress == 0 || !scanned.Add((assemblyIndex, methodToken)))
-            {
-                continue;
-            }
-
-            var machineMembers = StateMachineMembersOf(assemblyIndex, assembly.Reader, methodToken);
-            if (machineMembers.Count > 0)
-            {
-                Reach(machineMembers.Select(member => (assemblyIndex, member)));
-            }
-
-            try
-            {
-                var constrainedPending = false;
-
-                if (IlMethodBody.Read(assembly.PeReader, method) is not { } body)
-                {
-                    continue;
-                }
-
-                foreach (var instruction in DecodeInstructions(body.GetILReader()))
-                {
-                    // A prefix that applies to the next instruction only.
-                    var constrained = constrainedPending;
-                    constrainedPending = instruction.OpCode == OpCodes.Constrained;
-                    try
-                    {
-                        if (instruction.Operand is not int token)
-                        {
-                            continue;
-                        }
-
-                        var kind = DependencyReachIndex.KindOf(instruction.OpCode);
-                        AssemblyMemberInfo? member = null;
-                        string? qualifiedType = null;
-                        if (kind is not null)
-                        {
-                            if (!targets.TryGetValue((assemblyIndex, token), out member))
-                            {
-                                member = ResolveReachTarget(assembly.Reader, token);
-                                targets[(assemblyIndex, token)] = member;
-                                // Memoized beside the member: the qualified chain is walked once per
-                                // referenced token, not once per call site (issue #128).
-                                qualifiedTypes[(assemblyIndex, token)] = member is null ? null : DependencyReachIndex.QualifiedContainingType(assembly.Reader, token);
-                            }
-
-                            qualifiedType = qualifiedTypes[(assemblyIndex, token)];
-                        }
-
-                        if (member is not null && kind is { } reachKind)
-                        {
-                            Reach(reach.Targets(member, reachKind, qualifiedType));
-                            if (reachKind == DependencyReachIndex.ReachKind.Call)
-                            {
-                                // The signature types of a called member are instantiation evidence
-                                // too: a call through a parameter of the interface's type reaches
-                                // what implements it, when reached code instantiates that (issue #120).
-                                foreach (var parameterType in member.RenderedParameterTypes)
-                                {
-                                    Reach(reach.AdmitRendered(DependencyReachIndex.OpenTypeName(parameterType)));
-                                }
-                            }
-
-                            if (instruction.OpCode == OpCodes.Callvirt || instruction.OpCode == OpCodes.Ldvirtftn)
-                            {
-                                Reach(reach.RecordDispatchKey(qualifiedType, member.ContainingType, member.Name, member.ParameterCount, true));
-                            }
-                            else if (instruction.OpCode == OpCodes.Call || instruction.OpCode == OpCodes.Ldftn)
-                            {
-                                // A call to an interface member (a static abstract one, through a
-                                // constrained type parameter) dispatches to the implementing type.
-                                Reach(reach.RecordDispatchKey(qualifiedType, member.ContainingType, member.Name, member.ParameterCount, constrained));
-                            }
-
-                            foreach (var typeName in reach.MethodSpecTypeNames(assembly.Reader, token))
-                            {
-                                Reach(reach.Admit(typeName));
-                            }
-                        }
-
-                        if (instruction.OpCode == OpCodes.Newobj || instruction.OpCode == OpCodes.Box || instruction.OpCode == OpCodes.Ldtoken || instruction.OpCode == OpCodes.Constrained || instruction.OpCode == OpCodes.Initobj)
-                        {
-                            foreach (var typeName in reach.InstantiatedTypeNames(assembly.Reader, token))
-                            {
-                                Reach(reach.Admit(typeName));
-                            }
-                        }
-                    }
-                    catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
-                    {
-                        // One malformed operand (a type specification that does not decode)
-                        // names nothing; the rest of the body is still read.
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
-            {
-                // A body that cannot be decoded names no callee; the analysis pass reports it.
-            }
-        }
-
+        FollowCalls();
         var kept = 0;
         for (var index = 0; index < assemblies.Count; index++)
         {
@@ -538,6 +476,138 @@ public static partial class DataFlowAnalyzer
         if (kept < total)
         {
             result.Diagnostics.Add(string.Create(CultureInfo.InvariantCulture, $"{total - kept} of {total} method bodies in dependency assemblies were not analyzed because no application code reaches them ({(DependencyFlowScope.Requested is null ? "the default for an assembly-only input; --dependency-flows all analyzes them" : "--dependency-flows reachable")}); flows that start or pass inside them are not reported."));
+        }
+
+        void FollowCalls()
+        {
+            while (queue.Count > 0)
+            {
+                var (assemblyIndex, handle) = queue.Dequeue();
+                var assembly = assemblies[assemblyIndex];
+                var method = assembly.Reader.GetMethodDefinition(handle);
+                var methodToken = MetadataTokens.GetToken(handle);
+                if (method.RelativeVirtualAddress == 0 || !scanned.Add((assemblyIndex, methodToken)))
+                {
+                    continue;
+                }
+
+                var machineMembers = StateMachineMembersOf(assemblyIndex, assembly.Reader, methodToken);
+                if (machineMembers.Count > 0)
+                {
+                    Reach(machineMembers.Select(member => (assemblyIndex, member)));
+                }
+
+                try
+                {
+                    var constrainedPending = false;
+
+                    if (IlMethodBody.Read(assembly.PeReader, method) is not { } body)
+                    {
+                        continue;
+                    }
+
+                    foreach (var instruction in DecodeInstructions(body.GetILReader()))
+                    {
+                        // A prefix that applies to the next instruction only.
+                        var constrained = constrainedPending;
+                        constrainedPending = instruction.OpCode == OpCodes.Constrained;
+                        try
+                        {
+                            if (instruction.Operand is not int token)
+                            {
+                                continue;
+                            }
+
+                            var kind = DependencyReachIndex.KindOf(instruction.OpCode);
+                            AssemblyMemberInfo? member = null;
+                            string? qualifiedType = null;
+                            if (kind is not null)
+                            {
+                                if (!targets.TryGetValue((assemblyIndex, token), out member))
+                                {
+                                    member = ResolveReachTarget(assembly.Reader, token);
+                                    targets[(assemblyIndex, token)] = member;
+                                    // Memoized beside the member: the qualified chain is walked once per
+                                    // referenced token, not once per call site (issue #128).
+                                    qualifiedTypes[(assemblyIndex, token)] = member is null ? null : DependencyReachIndex.QualifiedContainingType(assembly.Reader, token);
+                                }
+
+                                qualifiedType = qualifiedTypes[(assemblyIndex, token)];
+                            }
+
+                            if (member is not null && kind is { } reachKind)
+                            {
+                                Reach(reach.Targets(member, reachKind, qualifiedType));
+                                if (reachKind == DependencyReachIndex.ReachKind.Call)
+                                {
+                                    // The signature types of a called member are instantiation evidence
+                                    // too: a call through a parameter of the interface's type reaches
+                                    // what implements it, when reached code instantiates that (issue #120).
+                                    foreach (var parameterType in member.RenderedParameterTypes)
+                                    {
+                                        Reach(reach.AdmitRendered(DependencyReachIndex.OpenTypeName(parameterType)));
+                                    }
+                                }
+
+                                if (instruction.OpCode == OpCodes.Callvirt || instruction.OpCode == OpCodes.Ldvirtftn)
+                                {
+                                    Reach(reach.RecordDispatchKey(qualifiedType, member.ContainingType, member.Name, member.ParameterCount, true));
+                                }
+                                else if (instruction.OpCode == OpCodes.Call || instruction.OpCode == OpCodes.Ldftn)
+                                {
+                                    // A call to an interface member (a static abstract one, through a
+                                    // constrained type parameter) dispatches to the implementing type.
+                                    Reach(reach.RecordDispatchKey(qualifiedType, member.ContainingType, member.Name, member.ParameterCount, constrained));
+                                }
+
+                                foreach (var typeName in reach.MethodSpecTypeNames(assembly.Reader, token))
+                                {
+                                    Reach(reach.Admit(typeName));
+                                }
+                            }
+
+                            if (instruction.OpCode == OpCodes.Newobj || instruction.OpCode == OpCodes.Box || instruction.OpCode == OpCodes.Ldtoken || instruction.OpCode == OpCodes.Constrained || instruction.OpCode == OpCodes.Initobj)
+                            {
+                                foreach (var typeName in reach.InstantiatedTypeNames(assembly.Reader, token))
+                                {
+                                    Reach(reach.Admit(typeName));
+                                }
+                            }
+                        }
+                        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException or KeyNotFoundException)
+                        {
+                            // One malformed operand (a type specification that does not decode)
+                            // names nothing; the rest of the body is still read.
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentOutOfRangeException)
+                {
+                    // A body that cannot be decoded names no callee; the analysis pass reports it.
+                }
+            }
+        }
+    }
+
+    /// <summary>The package's controller actions the application serves, and the constructors that make their controllers.</summary>
+    private static IEnumerable<MethodDefinitionHandle> ServedActionMethods(
+        AnalyzedAssembly assembly,
+        List<AssemblyEndpointAnalyzer.Handler> servedActions)
+    {
+        var path = Path.GetFullPath(assembly.Path);
+        foreach (var action in servedActions.Where(action =>
+            string.Equals(Path.GetFullPath(action.AssemblyPath), path, SafeFileRead.PathComparison)))
+        {
+            var handle = MetadataTokens.MethodDefinitionHandle(action.MetadataToken & 0xFFFFFF);
+            yield return handle;
+            var controller = assembly.Reader.GetTypeDefinition(assembly.Reader.GetMethodDefinition(handle).GetDeclaringType());
+            foreach (var method in controller.GetMethods())
+            {
+                if (assembly.Reader.StringComparer.Equals(assembly.Reader.GetMethodDefinition(method).Name, ".ctor"))
+                {
+                    yield return method;
+                }
+            }
         }
     }
 
@@ -2949,7 +3019,7 @@ public static partial class DataFlowAnalyzer
             if (handler is not null)
             {
                 node.Properties["route"] = handler.Route;
-                if (!context.IsDependency(handler.ExposingAssemblyPath))
+                if (!context.IsDependency(handler.ExposingAssemblyPath) || context.IsServedPackageAction(handler))
                 {
                     context.ApplicationRouteSources.Add(node.Id);
                 }
@@ -5138,9 +5208,32 @@ public static partial class DataFlowAnalyzer
         ///     Source nodes seeded from a route an application assembly exposes. A flow from one
         ///     keeps application scope even when the handler's IL lives in a package (issue
         ///     #142's M18: a base action of a package under the application's controller); a
-        ///     route a package exposes itself stays the package's own behaviour.
+        ///     route a package exposes itself stays the package's own behaviour, unless the
+        ///     application serves the package's controllers (<see cref="ServedPackages" />).
         /// </summary>
         public HashSet<string> ApplicationRouteSources { get; } = new(StringComparer.Ordinal);
+
+        private IReadOnlySet<string> _servedPackages = new HashSet<string>();
+        private readonly Dictionary<string, HashSet<int>> _calledMethods = new(SafeFileRead.PathComparer);
+
+        public void ReadServedPackages(List<AnalyzedAssembly> assemblies) =>
+            _servedPackages = ServedPackages.Names(
+                [.. assemblies.Where(assembly => !IsDependency(assembly.Path)).Select(assembly => assembly.Reader)]);
+
+        /// <summary>Whether the route is a controller action of a package whose controllers the application serves.</summary>
+        public bool IsServedPackageAction(AssemblyEndpointAnalyzer.Handler handler) =>
+            handler.EntryPoint.Kind == "HttpController" &&
+            _servedPackages.Contains(Path.GetFileNameWithoutExtension(handler.ExposingAssemblyPath)) &&
+            IsDependency(handler.ExposingAssemblyPath);
+
+        /// <summary>Remembers which methods of the dependency assemblies application code leads to.</summary>
+        public void RecordCalledMethods(List<AnalyzedAssembly> assemblies)
+        {
+            foreach (var assembly in assemblies.Where(assembly => assembly.CalledMethods.Count > 0))
+            {
+                _calledMethods[Path.GetFullPath(assembly.Path)] = assembly.CalledMethods;
+            }
+        }
 
         private DependencyAssemblies Dependencies => _dependencies ??= new DependencyAssemblies(basePath, _purlResolver);
 
@@ -5870,6 +5963,12 @@ public static partial class DataFlowAnalyzer
             if (Dependencies.IsDependency(assemblyKey))
             {
                 node.Properties[TransparencyBuilder.ScopeProperty] = TransparencyBuilder.DependencyScope;
+                if (purl is not null &&
+                    _calledMethods.TryGetValue(assemblyKey, out var called) &&
+                    called.Contains(method.MetadataToken))
+                {
+                    result.PackagesReachedThroughPackages.Add(purl);
+                }
             }
             _sourceConfidence.Record(node, isSource, matchedPatterns);
             result.Nodes.Add(node);

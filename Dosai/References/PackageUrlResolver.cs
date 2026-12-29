@@ -1700,10 +1700,10 @@ public sealed partial class PackageUrlResolver
         }
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)>> MissingHintPathCache = new(SafeFileRead.PathComparer);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HintPathReferences> HintPathCache = new(SafeFileRead.PathComparer);
 
     /// <summary>Forgets every per-root missing-hint-path decision (see <see cref="TargetFrameworkDetection.ResetCaches" />).</summary>
-    internal static void ResetMissingHintPathCache() => MissingHintPathCache.Clear();
+    internal static void ResetMissingHintPathCache() => HintPathCache.Clear();
 
     /// <summary>
     ///     The file references whose hint-path file is absent from the tree: a legacy project
@@ -1715,11 +1715,17 @@ public sealed partial class PackageUrlResolver
     ///     sibling project's restore output of the same simple name is that assembly
     ///     (issue #181), which is what the partition's cross-family offers lend it.
     /// </summary>
-    internal static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> MissingHintPathReferences(string? root)
+    internal static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> MissingHintPathReferences(string? root) =>
+        HintPathReferencesOf(root).Missing;
+
+    /// <summary>The assembly files below <paramref name="root" /> that a project of the tree references by path, as full paths.</summary>
+    internal static IReadOnlySet<string> ReferencedAssemblyFiles(string? root) => HintPathReferencesOf(root).Files;
+
+    private static HintPathReferences HintPathReferencesOf(string? root)
     {
         if (string.IsNullOrWhiteSpace(root))
         {
-            return [];
+            return HintPathReferences.None;
         }
 
         string cacheKey;
@@ -1729,16 +1735,16 @@ public sealed partial class PackageUrlResolver
         }
         catch (ArgumentException)
         {
-            return [];
+            return HintPathReferences.None;
         }
 
-        return MissingHintPathCache.GetOrAdd(cacheKey, static key => ComputeMissingHintPathReferences(key));
+        return HintPathCache.GetOrAdd(cacheKey, static key => ComputeHintPathReferences(key));
     }
 
-    private static IReadOnlyList<(string SimpleName, string HintPath, string ProjectDirectory)> ComputeMissingHintPathReferences(string root)
+    private static HintPathReferences ComputeHintPathReferences(string root)
     {
-
         var missing = new List<(string SimpleName, string HintPath, string ProjectDirectory)>();
+        var files = new HashSet<string>(SafeFileRead.PathComparer);
         var seen = new HashSet<(string, string)>();
         string rootFull;
         try
@@ -1747,7 +1753,7 @@ public sealed partial class PackageUrlResolver
         }
         catch (ArgumentException)
         {
-            return missing;
+            return new HintPathReferences(missing, files);
         }
 
         // The project files themselves, not the TFM detection over them: an old-style
@@ -1774,14 +1780,18 @@ public sealed partial class PackageUrlResolver
                     continue;
                 }
 
-                if (!File.Exists(resolved) && seen.Add((name, file)))
+                if (File.Exists(resolved))
+                {
+                    files.Add(resolved);
+                }
+                else if (seen.Add((name, file)))
                 {
                     missing.Add((name, file, projectDirectory));
                 }
             }
         }
 
-        return missing;
+        return new HintPathReferences(missing, files);
     }
 
     /// <summary>A hint path into the .NET Framework reference assemblies (<c>Reference Assemblies/Microsoft/Framework</c>).</summary>

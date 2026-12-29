@@ -518,7 +518,8 @@ public static class TransparencyBuilder
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         // Evidence from dependency code alone (a package's own IL, issue #78) shows what the
         // package does internally, not that the application reaches it: a package with no node,
-        // edge or slice outside dependency code is reported at Low confidence.
+        // edge or slice outside dependency code is reported at Low confidence, or at Medium when
+        // the application's calls lead to the package method that holds the evidence.
         foreach (var node in result.Nodes) Add(node.Purl, "DataFlowNode", !IsDependencyNode(node), node.Id, category: node.Category, evidenceKinds: node.Evidence.Select(evidence => evidence.Kind), sourceLocation: SourceLocationFromDataFlowNode(node, "DataFlowNode"));
         var passedByNode = PassedCodeByNode(result);
         foreach (var edge in result.Edges)
@@ -542,7 +543,7 @@ public static class TransparencyBuilder
             }
         }
         var confinedToDependencies = byPurl.Values.Where(accumulator => !accumulator.HasApplicationEvidence).Select(accumulator => accumulator.Facts.Purl).ToHashSet(StringComparer.Ordinal);
-        FinalizeConfidence(byPurl.Values.Select(accumulator => accumulator.Facts), confinedToDependencies);
+        FinalizeConfidence(byPurl.Values.Select(accumulator => accumulator.Facts), confinedToDependencies, result.PackagesReachedThroughPackages);
         return byPurl.Values.Select(accumulator => accumulator.Facts).OrderBy(p => p.Purl, StringComparer.Ordinal).ToList();
 
         bool IsDependencyEndpoint(string nodeId) => nodesById.TryGetValue(nodeId, out var node) && IsDependencyNode(node);
@@ -826,11 +827,16 @@ public static class TransparencyBuilder
         foreach (var evidenceKind in edge.Evidence.Select(evidence => evidence.Kind)) yield return evidenceKind;
     }
 
-    private static void FinalizeConfidence(IEnumerable<PackageReachability> reachabilityFacts, IReadOnlySet<string>? confinedToDependencies = null)
+    private static void FinalizeConfidence(IEnumerable<PackageReachability> reachabilityFacts, IReadOnlySet<string>? confinedToDependencies = null, IReadOnlySet<string>? reachedThroughPackages = null)
     {
         foreach (var reachability in reachabilityFacts)
         {
-            if (confinedToDependencies?.Contains(reachability.Purl) == true)
+            if (confinedToDependencies?.Contains(reachability.Purl) == true && reachedThroughPackages?.Contains(reachability.Purl) == true)
+            {
+                reachability.Confidence = "Medium";
+                AddConfidenceReason(reachability, "Application code reaches a method with this evidence through calls into a package, although no data flow of the application does.");
+            }
+            else if (confinedToDependencies?.Contains(reachability.Purl) == true)
             {
                 reachability.Confidence = "Low";
                 AddConfidenceReason(reachability, "All evidence lies inside dependency code: no application node, edge or slice reaches this package in the data-flow graph.");

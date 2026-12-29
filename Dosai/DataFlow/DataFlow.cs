@@ -474,8 +474,11 @@ public sealed class DataFlowResult
     /// </summary>
     internal HashSet<(string AssemblyPath, string Fingerprint, int Claim)> ConsumedSinkClaims { get; } = [];
 
-    /// <summary>What the source pass saw the program call, filled for <c>--dependency-flows reachable</c> alone. Not serialized.</summary>
+    /// <summary>What the source pass saw the program call, where the walk into the packages starts. Not serialized.</summary>
     internal SourceReachSeeds? ReachSeeds { get; set; }
+
+    /// <summary>The packages on a flow in a package method that application code leads to. Not serialized.</summary>
+    internal HashSet<string> PackagesReachedThroughPackages { get; } = new(StringComparer.Ordinal);
 }
 
 public static partial class DataFlowAnalyzer
@@ -806,13 +809,10 @@ public static partial class DataFlowAnalyzer
         // the assembly pass drops the duplicates (issue #131).
         result.SliceFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
         result.SliceNameFingerprints = new Dictionary<string, List<SinkStatementSpan>>(StringComparer.Ordinal);
-        if (DependencyFlowScope.For(assemblyOnlyInput: sourcesToInspect.Count == 0) == DependencyFlowMode.Reachable)
+        result.ReachSeeds = new SourceReachSeeds();
+        foreach (var compilation in csharpCompilations.Concat<Compilation>(vbCompilations))
         {
-            result.ReachSeeds = new SourceReachSeeds();
-            foreach (var compilation in csharpCompilations.Concat<Compilation>(vbCompilations))
-            {
-                result.ReachSeeds.AddBaseConstructors(compilation);
-            }
+            result.ReachSeeds.AddBaseConstructors(compilation);
         }
 
         var graph = new DataFlowGraphBuilder(result, purlResolver, path);

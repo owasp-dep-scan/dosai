@@ -217,12 +217,12 @@ public class CorpusTests
         // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), so its
         // reachability is the application's. MailKit's SmtpClient calls were never a pattern sink,
         // and the copy sinks that carried its old High confidence were in-memory copies (issue
-        // #163), so it ships as Low, as does BouncyCastle, which only appears in flows confined to
-        // the packages.
+        // #163). Its flows, like BouncyCastle's, stay inside the packages, and the repro's calls lead
+        // to them, so both are Medium.
         foreach (var name in new[] { "BouncyCastle.Cryptography", "MailKit", "MimeKit" })
         {
             var package = Assert.Single(result.PackageReachability, package => package.Purl.StartsWith($"pkg:nuget/{name}@", StringComparison.Ordinal));
-            Assert.Equal(name == "MimeKit" ? "High" : "Low", package.Confidence);
+            Assert.Equal(name == "MimeKit" ? "High" : "Medium", package.Confidence);
         }
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
