@@ -305,6 +305,9 @@ public sealed class BranchFlowTests
     [InlineData("if (!Regex.IsMatch(input, \"^[a-z]+$\")) return; " +
                 "input = Console.ReadLine(); Process.Start(input);", true)]
     [InlineData("if (!Regex.IsMatch(input, \"^[a-z]+$\")) goto bad; Flag(); return; bad: Process.Start(input);", true)]
+    [InlineData("{ if (!Regex.IsMatch(input, \"^[a-z]+$\")) return; } Process.Start(input);", false)]
+    [InlineData("if (Flag()) { if (!Regex.IsMatch(input, \"^[a-z]+$\")) return; } " +
+                "Process.Start(input);", true)]
     public void DataFlows_ValidatedParameter_StaysValidatedUntilItIsTainted(string body, bool hasFlow)
     {
         using var tree = new TempTree("validated-parameter");
