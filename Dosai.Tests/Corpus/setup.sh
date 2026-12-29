@@ -1887,4 +1887,83 @@ dotnet restore "${ISSUE186}/cipher/app.csproj" -v quiet
 
 echo "==> issue186-review fixture ready at ${ISSUE186}"
 
+echo "==> pr198-closedxml (the program of the review of pull request #198)"
+CLOSEDXML="${CORPUS_ROOT}/pr198-closedxml/Teapot"
+mkdir -p "${CLOSEDXML}"
+cat > "${CLOSEDXML}/Teapot.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ClosedXML" Version="0.105.0" />
+  </ItemGroup>
+</Project>
+CSPROJ
+cat > "${CLOSEDXML}/Program.cs" <<'PROGRAM'
+using ClosedXML.Excel;
+
+class Program
+{
+    static void Main(string[] args)
+    {
+        using var workbook = new XLWorkbook(args[0]);
+        workbook.Worksheet(1).Cell("A1").FormulaA1 = args[1];
+        workbook.SaveAs(args[2]);
+    }
+}
+PROGRAM
+dotnet build "${CLOSEDXML}/Teapot.csproj" -c Release -v quiet
+
+echo "==> issue200-chains (values that pass 60 methods and 60 static fields, in both orders)"
+CHAINS="${CORPUS_ROOT}/issue200-chains"
+mkdir -p "${CHAINS}"
+cat > "${CHAINS}/app.csproj" <<'CSPROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+CSPROJ
+# chain <class> <numbers in declaration order>: Call passes its parameter on, Copy moves a field to the next one.
+chain() {
+    local name="$1" number
+    shift
+    echo "static class ${name}Calls"
+    echo "{"
+    echo "    public static void Start() => Call1(Console.ReadLine()!);"
+    for number in "$@"; do
+        if [ "${number}" -eq 60 ]; then
+            echo "    static void Call60(string text) => System.Diagnostics.Process.Start(text);"
+        else
+            echo "    static void Call${number}(string text) => Call$((number + 1))(text);"
+        fi
+    done
+    echo "}"
+    echo
+    echo "static class ${name}Fields"
+    echo "{"
+    echo "    static string $(seq -f 'field%g = ""' -s ', ' 1 60 | sed 's/, *$//');"
+    echo "    public static void Start() => field1 = Console.ReadLine()!;"
+    for number in "$@"; do
+        if [ "${number}" -eq 60 ]; then
+            echo "    public static void Copy60() => System.Diagnostics.Process.Start(field60);"
+        else
+            echo "    public static void Copy${number}() => field$((number + 1)) = field${number};"
+        fi
+    done
+    echo "}"
+    echo
+}
+{
+    echo "UpCalls.Start(); DownCalls.Start(); UpFields.Start(); DownFields.Start();"
+    echo
+    chain Up $(seq 1 60)
+    chain Down $(seq 60 -1 1)
+} > "${CHAINS}/Program.cs"
+dotnet build "${CHAINS}/app.csproj" -c Release -v quiet
+
 echo "==> Corpus ready at ${CORPUS_ROOT}"

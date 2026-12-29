@@ -1029,4 +1029,30 @@ public class CorpusTests
             }
         }
     }
+
+    // The review of pull request #198: main wrote 1.3 GB for this program and the pull request 5.9 GB.
+    [SkippableFact]
+    public void Corpus_ClosedXml_ReportStaysSmall()
+    {
+        var result = DataFlowAnalyzer.Analyze(
+            CorpusLocation.PathOrSkip("pr198-closedxml/Teapot/bin/Release/net10.0"));
+
+        Assert.NotEmpty(result.Slices);
+        Assert.InRange(result.Edges.Count, result.Nodes.Count / 2, 8 * result.Nodes.Count);
+        Assert.All(result.Slices, slice => Assert.True(slice.EdgeIds.Count <= 10 * slice.NodeIds.Count,
+            $"{slice.Id} has {slice.EdgeIds.Count} edges between {slice.NodeIds.Count} nodes."));
+    }
+
+    // Issue #200.
+    [SkippableTheory]
+    [InlineData("issue200-chains")]
+    [InlineData("issue200-chains/bin/Release/net10.0")]
+    public void Corpus_LongChains_AreFollowedInBothOrders(string path)
+    {
+        var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(path));
+
+        var sinks = result.Slices.Select(slice => slice.SinkId).ToHashSet(StringComparer.Ordinal);
+        var lines = result.Nodes.Where(node => sinks.Contains(node.Id)).Select(node => node.LineNumber).Distinct();
+        Assert.Equal(4, lines.Count());
+    }
 }
