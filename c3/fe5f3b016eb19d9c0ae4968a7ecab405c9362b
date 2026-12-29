@@ -1,0 +1,45 @@
+Dosai/Projects/TreeFrameworks.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 4,352-353,355
+Dosai.Tests/RestoreOutputOptionTests.cs
+  s_82382dcedd2a4e::t_319abac83e54d1 1-8,10-24,26-64,66-136,138-170,173,177,180-215,217-368,374-379,381-382,384-406
+  s_82382dcedd2a4e::t_26696424706ede 9,25,65,137,171-172,174-176,178-179,216,369-373,380,383
+Dosai/References/NuGetRestoreCache.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 116-117,128,138-139,152,189-190,199,207,223,230-233,244,247,254,263,290,325,386-395,499-500,505,524-525,533,582
+Dosai/Projects/ExternAliases.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 107
+Dosai/CommandLine.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 134-140,263,283,302,318,410,462,514,564
+Dosai/References/PackageUrlResolver.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 273-276,587-598,1219,1221,1233
+Dosai/References/RestoreOutputFiles.cs
+  s_82382dcedd2a4e::t_9c96cb786d8722 1-81,83-207,209-231
+  s_82382dcedd2a4e::t_77c80afdc4c824 82,208
+Dosai/References/FrameworkReferences.cs
+  s_82382dcedd2a4e::t_923b4eb99c699c 158-159,165,201
+Dosai.Tests/RestoreOutputGuardTests.cs
+  s_82382dcedd2a4e::t_0cda8c77ecd7af 1-49
+docs/THREAT_MODEL.md
+  s_82382dcedd2a4e::t_32107057caea03 139-146
+docs/commands.md
+  s_82382dcedd2a4e::t_f51cdeaa2737d7 86-101,441
+docs/migration-5.2.0.md
+  s_82382dcedd2a4e::t_74ba3deaa9b83b 313-316
+docs/supply-chain-purl.md
+  s_82382dcedd2a4e::t_28c0b998b3ca47 56-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c3fe5f3b016eb19d9c0ae4968a7ecab405c9362b",
+  "prompts": {},
+  "sessions": {
+    "s_82382dcedd2a4e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ae8644f2-24a4-458f-a9ca-e78f7be7f8e4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Team AppThreat <cloud@appthreat.com>"
+    }
+  }
+}
