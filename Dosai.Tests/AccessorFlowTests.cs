@@ -1,3 +1,4 @@
+using Depscan.DataFlow;
 using Xunit;
 
 namespace Dosai.Tests;
@@ -68,4 +69,40 @@ public sealed class AccessorFlowTests
     public void DataFlows_AccessorsInSource_FollowsEachAccessor() =>
         Assert.Equal(Names([.. WithFlow, .. OverReportedInSource]),
             new FlowProgram(Members).Scan(FlowProgram.Pass.Source));
+
+    private static string[] SinksReached(string accessors, string calls)
+    {
+        using var tree = new TempTree("setter-sinks");
+        File.WriteAllText(Path.Combine(tree.Root, "Cases.cs"), $$"""
+            using System;
+            using System.Diagnostics;
+            sealed class Runner
+            {
+                private string kept = "";
+                public Action Later = () => { };
+                public string Text { {{accessors}} }
+            }
+            static class Cases
+            {
+                static void Run() { var runner = new Runner(); {{calls}} }
+            }
+            """);
+
+        return [.. DataFlowAnalyzer.Analyze(tree.Root).Slices.Select(slice => slice.SinkCategory!).Order()];
+    }
+
+    [Theory]
+    [InlineData("get => kept; set { kept = value; Process.Start(kept); }", "command")]
+    [InlineData("get => kept; set { kept = value; Later = () => Process.Start(Text); }", "command")]
+    [InlineData("get => kept; set { Console.WriteLine(value); kept = value; Process.Start(Text); }", "command", "log")]
+    public void DataFlows_ValueThatASetterKeeps_ReachesEachOfItsSinksOnce(string accessors, params string[] sinks) =>
+        Assert.Equal(sinks, SinksReached(accessors, "runner.Text = Console.ReadLine();"));
+
+    // The property keeps the value in a field of its own, which the constant cleans. In source, a field declared
+    // beside the property would still hold the input, and the function that the setter stores would report it.
+    [Fact]
+    public void DataFlows_ConstantAssignedAfterTheValue_AddsNoFlowOfItsOwn() =>
+        Assert.Equal(["command"], SinksReached(
+            "get; set { field = value; Process.Start(value); Later = () => Process.Start(Text); }",
+            """runner.Text = Console.ReadLine(); runner.Text = "ls";"""));
 }

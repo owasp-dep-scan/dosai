@@ -50,6 +50,25 @@ public static partial class DataFlowAnalyzer
             base.VisitPropertyReference(operation);
         }
 
+        /// <summary>
+        ///     Whether the setter hands the value to every sink that it hands the property to. Any other setter may
+        ///     read the value back where its summary does not follow it, and finds it only after the store.
+        /// </summary>
+        private bool StoreRepeatsSetterFlow(ISimpleAssignmentOperation assignment)
+        {
+            if (Strip(assignment.Target) is not IPropertyReferenceOperation { Property: var property } ||
+                property.SetMethod is not { } setter || !TryGetSummary(setter, out var summary) ||
+                !summary.ParameterSinkCategories.TryGetValue(setter.Parameters.Length - 1, out var ofValue) ||
+                GetTaint(assignment.Value) is null)
+            {
+                return false;
+            }
+
+            var member = property.IsStatic ? GlobalMemberPrefix + MemberName(property) : MemberName(property);
+            return !summary.MemberSinkCategories.TryGetValue(member, out var ofProperty) ||
+                   ofProperty.All(ofValue.Contains);
+        }
+
         private void ProcessSetterSummarySink(IOperation operation, IMethodSymbol setter, IOperation value,
             IOperation? instance)
         {

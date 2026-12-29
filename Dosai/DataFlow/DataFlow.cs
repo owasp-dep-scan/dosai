@@ -4332,8 +4332,17 @@ public static partial class DataFlowAnalyzer
             // receiver by PropagateConstruction; its implicit receiver names no variable.
             if (!IsInitializerStore(operation))
             {
+                var storeRepeatsFlow = StoreRepeatsSetterFlow(operation);
+                if (storeRepeatsFlow)
+                {
+                    ProcessSetterSink(operation);
+                }
+
                 AssignTarget(operation.Target, operation.Value, operation.Syntax, "Assignment");
-                ProcessSetterSink(operation);
+                if (!storeRepeatsFlow)
+                {
+                    ProcessSetterSink(operation);
+                }
             }
 
             base.VisitSimpleAssignment(operation);
