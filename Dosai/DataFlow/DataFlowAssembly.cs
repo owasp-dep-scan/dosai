@@ -5369,6 +5369,8 @@ public static partial class DataFlowAnalyzer
             }
         }
 
+        // Kept for each type a property is read on, since both interpreters ask on every visit and a referenced
+        // type is searched for among all types of its assembly.
         private List<string> PropertyAttributes(MetadataReader reader, EntityHandle type, string property, int depth)
         {
             if (depth > 16 || type.IsNil)
@@ -5376,6 +5378,19 @@ public static partial class DataFlowAnalyzer
                 return [];
             }
 
+            var key = (reader, MetadataTokens.GetToken(type), property);
+            if (_propertyAttributes.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            _propertyAttributes[key] = [];
+            return _propertyAttributes[key] = ReadPropertyAttributes(reader, type, property, depth);
+        }
+
+        private List<string> ReadPropertyAttributes(MetadataReader reader, EntityHandle type, string property,
+            int depth)
+        {
             switch (type.Kind)
             {
                 case HandleKind.TypeSpecification:
@@ -5406,13 +5421,6 @@ public static partial class DataFlowAnalyzer
                 }
                 case HandleKind.TypeDefinition:
                 {
-                    var key = (reader, MetadataTokens.GetToken(type), property);
-                    if (_propertyAttributes.TryGetValue(key, out var cached))
-                    {
-                        return cached;
-                    }
-
-                    _propertyAttributes[key] = [];
                     var definition = reader.GetTypeDefinition((TypeDefinitionHandle)type);
                     var attributes = new List<string>();
                     foreach (var propertyHandle in definition.GetProperties())
@@ -5436,7 +5444,6 @@ public static partial class DataFlowAnalyzer
                         attributes = PropertyAttributes(reader, definition.BaseType, property, depth + 1);
                     }
 
-                    _propertyAttributes[key] = attributes;
                     return attributes;
                 }
                 default:
