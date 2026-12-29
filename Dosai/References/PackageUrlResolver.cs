@@ -270,7 +270,10 @@ public sealed partial class PackageUrlResolver
             resolver.ReadPackagesConfig(packagesConfig);
         }
 
-        foreach (var assetsFile in SafeEnumerateFiles(root, "project.assets.json"))
+        // Named files before the tree's, and each group in path order.
+        foreach (var assetsFile in RestoreOutputFilesOf(root)
+                     .OrderByDescending(file => file.IsNamed)
+                     .ThenBy(file => file.Path, StringComparer.Ordinal))
         {
             resolver.ReadProjectAssets(assetsFile);
         }
@@ -579,6 +582,18 @@ public sealed partial class PackageUrlResolver
                 return null;
             }
         }, this);
+    }
+
+    private static IReadOnlyList<RestoreOutputFile> RestoreOutputFilesOf(string root)
+    {
+        try
+        {
+            return RestoreOutputFiles.ForRoot(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
     }
 
     private static IEnumerable<string> SafeEnumerateFiles(string root, string searchPattern)
@@ -1201,8 +1216,9 @@ public sealed partial class PackageUrlResolver
         return best != int.MaxValue;
     }
 
-    private void ReadProjectAssets(string filePath)
+    private void ReadProjectAssets(RestoreOutputFile assetsFile)
     {
+        var filePath = assetsFile.Path;
         try
         {
             using var document = JsonDocument.Parse(SafeFileRead.TryReadAllText(filePath, out var filePathText) ? filePathText : throw new IOException($"could not read {filePath}"));
@@ -1214,11 +1230,7 @@ public sealed partial class PackageUrlResolver
 
             // Restore output names the project it was restored for; it usually sits in that
             // project's obj/, but an artifacts layout moves it out of the project directory.
-            var projectPath = document.RootElement.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
-                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
-                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
-                ? projectPathElement.GetString()
-                : null;
+            var projectPath = assetsFile.NamedProjectFile ?? RestoreOutputFiles.RecordedProjectPath(document.RootElement);
             var tables = TablesForSource(filePath, projectPath);
             if (tables != _outsideProjects && Path.GetDirectoryName(filePath) is { } assetsDirectory)
             {

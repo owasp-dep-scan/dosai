@@ -104,7 +104,7 @@ internal static partial class ExternAliases
             return TreeAliases.Empty;
         }
 
-        return ByRoot.GetOrAdd(contextRoot, Read);
+        return ByRoot.GetOrAdd(RestoreOutputFiles.CacheKey(contextRoot), static (_, root) => Read(root), contextRoot);
     }
 
     /// <summary>

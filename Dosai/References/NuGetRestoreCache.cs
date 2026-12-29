@@ -113,7 +113,8 @@ public static class NuGetRestoreCache
 
         lock (ResultsLock)
         {
-            if (ProjectOffersByRoot.TryGetValue(canonicalRoot, out var cached))
+            var key = RestoreOutputFiles.CacheKey(canonicalRoot);
+            if (ProjectOffersByRoot.TryGetValue(key, out var cached))
             {
                 return cached;
             }
@@ -124,22 +125,18 @@ public static class NuGetRestoreCache
             var assetsFiles = 0;
             try
             {
-                foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(canonicalRoot, "project.assets.json"))
+                foreach (var assetsFile in RestoreOutputFiles.ForRoot(canonicalRoot))
                 {
                     if (assetsFiles >= MaxAssetsFiles)
                     {
                         break;
                     }
 
-                    if (PathSegments.IsUnderNodeModules(canonicalRoot, assetsFile))
-                    {
-                        continue;
-                    }
-
                     assetsFiles++;
                     var paths = new List<string>();
                     string? restoredProjectPath = null;
-                    ReadAssetsFile(assetsFile, canonicalRoot, trust, reportedRefusals, [], paths, new HashSet<string>(StringComparer.OrdinalIgnoreCase), projectPath => restoredProjectPath = projectPath);
+                    ReadAssetsFile(assetsFile.Path, canonicalRoot, trust, reportedRefusals, [], paths,
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase), projectPath => restoredProjectPath = projectPath);
                     var projectDirectory = OwningProjectDirectory(assetsFile, restoredProjectPath, canonicalRoot);
                     if (projectDirectory is not null)
                     {
@@ -152,7 +149,7 @@ public static class NuGetRestoreCache
                 // Best-effort, like the merged list: what was read before the failure counts.
             }
 
-            ProjectOffersByRoot[canonicalRoot] = offers;
+            ProjectOffersByRoot[key] = offers;
             return offers;
         }
     }
@@ -189,7 +186,8 @@ public static class NuGetRestoreCache
 
         lock (ResultsLock)
         {
-            if (AliasesByRoot.TryGetValue(canonicalRoot, out var cached))
+            var key = RestoreOutputFiles.CacheKey(canonicalRoot);
+            if (AliasesByRoot.TryGetValue(key, out var cached))
             {
                 return cached;
             }
@@ -198,20 +196,15 @@ public static class NuGetRestoreCache
             var assetsFiles = 0;
             try
             {
-                foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(canonicalRoot, "project.assets.json"))
+                foreach (var assetsFile in RestoreOutputFiles.ForRoot(canonicalRoot))
                 {
                     if (assetsFiles >= MaxAssetsFiles)
                     {
                         break;
                     }
 
-                    if (PathSegments.IsUnderNodeModules(canonicalRoot, assetsFile))
-                    {
-                        continue;
-                    }
-
                     assetsFiles++;
-                    if (!SafeFileRead.TryReadAllText(assetsFile, out var text) || !text.Contains("\"aliases\"", StringComparison.Ordinal))
+                    if (!SafeFileRead.TryReadAllText(assetsFile.Path, out var text) || !text.Contains("\"aliases\"", StringComparison.Ordinal))
                     {
                         continue;
                     }
@@ -227,16 +220,17 @@ public static class NuGetRestoreCache
                 // Best effort: what was read before the failure counts.
             }
 
-            AliasesByRoot[canonicalRoot] = result;
+            AliasesByRoot[key] = result;
             return result;
         }
     }
 
     /// <summary>
     ///     Whether every C#, Visual Basic and F# project under <paramref name="root" /> has its
-    ///     restore output in the default place (<c>obj/project.assets.json</c> beside it): then a
-    ///     restore would change nothing, and advising one is wrong. A tree without projects, or with
-    ///     any project that has none (a legacy project, another output layout), answers false.
+    ///     restore output in the default place (<c>obj/project.assets.json</c> beside it) or in a
+    ///     file the caller names: then a restore would change nothing, and advising one is wrong. A
+    ///     tree without projects, or with any project that has none (a legacy project, another
+    ///     output layout), answers false.
     ///     The answer is cached per root (see <see cref="ResetCache" />): the methods walker asks
     ///     from every file that holds a call it must classify.
     /// </summary>
@@ -247,16 +241,17 @@ public static class NuGetRestoreCache
             return false;
         }
 
-        string key;
+        string fullRoot;
         try
         {
-            key = Path.GetFullPath(root);
+            fullRoot = Path.GetFullPath(root);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return false;
         }
 
+        var key = RestoreOutputFiles.CacheKey(fullRoot);
         lock (ResultsLock)
         {
             if (RestoredByRoot.TryGetValue(key, out var cached))
@@ -265,7 +260,7 @@ public static class NuGetRestoreCache
             }
         }
 
-        var restored = ScanEveryProjectRestored(key);
+        var restored = ScanEveryProjectRestored(fullRoot);
         lock (ResultsLock)
         {
             RestoredByRoot[key] = restored;
@@ -292,7 +287,7 @@ public static class NuGetRestoreCache
                     }
 
                     any = true;
-                    if (!File.Exists(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project))!, "obj", "project.assets.json")))
+                    if (!RestoreOutputFiles.ExistsFor(canonicalRoot, project))
                     {
                         return false;
                     }
@@ -327,11 +322,7 @@ public static class NuGetRestoreCache
                 return null;
             }
 
-            var projectPath = root.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
-                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
-                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
-                ? projectPathElement.GetString()
-                : null;
+            var projectPath = RestoreOutputFiles.RecordedProjectPath(root);
             var aliases = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
             if (!root.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
             {
@@ -391,6 +382,16 @@ public static class NuGetRestoreCache
             RestoredByRoot.Clear();
         }
     }
+
+    /// <summary>
+    ///     The project directory of one restore output file: that of the project a named file was
+    ///     accepted for, else the answer of
+    ///     <see cref="OwningProjectDirectory(string, string?, string)" />.
+    /// </summary>
+    private static string? OwningProjectDirectory(RestoreOutputFile assetsFile, string? restoredProjectPath, string scanRoot) =>
+        assetsFile.NamedProjectFile is { } projectFile
+            ? Path.GetDirectoryName(projectFile)
+            : OwningProjectDirectory(assetsFile.Path, restoredProjectPath, scanRoot);
 
     /// <summary>
     ///     The directory of the project an assets file was restored for. The file names its project
@@ -495,12 +496,13 @@ public static class NuGetRestoreCache
 
         lock (ResultsLock)
         {
-            if (ResultsByRoot.TryGetValue(canonicalRoot, out var cached))
+            var key = RestoreOutputFiles.CacheKey(canonicalRoot);
+            if (ResultsByRoot.TryGetValue(key, out var cached))
             {
                 return cached;
             }
             var resolved = ResolveUncached(canonicalRoot);
-            ResultsByRoot[canonicalRoot] = resolved;
+            ResultsByRoot[key] = resolved;
             return resolved;
         }
     }
@@ -519,20 +521,16 @@ public static class NuGetRestoreCache
         var trust = new PackageFolderTrust();
         try
         {
-            foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
+            diagnostics.AddRange(RestoreOutputFiles.SkippedDiagnostics(root));
+            foreach (var assetsFile in RestoreOutputFiles.ForRoot(root))
             {
                 if (assetsFiles >= MaxAssetsFiles)
                 {
                     break;
                 }
 
-                if (PathSegments.IsUnderNodeModules(root, assetsFile))
-                {
-                    // An npm package's restore output is not the tree's (issue #153).
-                    continue;
-                }
                 assetsFiles++;
-                declaredPackages += ReadAssetsFile(assetsFile, root, trust, reportedRefusals, diagnostics, referencePaths, referenceFileNames, libraryDirectories: libraryDirectories);
+                declaredPackages += ReadAssetsFile(assetsFile.Path, root, trust, reportedRefusals, diagnostics, referencePaths, referenceFileNames, libraryDirectories: libraryDirectories);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -581,11 +579,7 @@ public static class NuGetRestoreCache
         {
             if (onProjectPath is not null)
             {
-                onProjectPath(document.RootElement.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object &&
-                              project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object &&
-                              restore.TryGetProperty("projectPath", out var projectPathElement) && projectPathElement.ValueKind == JsonValueKind.String
-                    ? projectPathElement.GetString()
-                    : null);
+                onProjectPath(RestoreOutputFiles.RecordedProjectPath(document.RootElement));
             }
 
             var relativeAssetsFile = Path.GetRelativePath(scanRoot, assetsFile);

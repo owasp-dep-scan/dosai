@@ -155,13 +155,14 @@ internal static class FrameworkReferences
 
         lock (TreeResolveLock)
         {
-            if (TreeResolvedByRoot.TryGetValue(root, out var cached))
+            var key = RestoreOutputFiles.CacheKey(root);
+            if (TreeResolvedByRoot.TryGetValue(key, out var cached))
             {
                 return cached;
             }
 
             var resolved = ResolveForTree(root);
-            TreeResolvedByRoot[root] = resolved;
+            TreeResolvedByRoot[key] = resolved;
             return resolved;
         }
     }
@@ -197,7 +198,7 @@ internal static class FrameworkReferences
 
         lock (TreeResolveLock)
         {
-            var key = root + "\u0000" + moniker;
+            var key = RestoreOutputFiles.CacheKey(root) + "\u0000" + moniker;
             if (FamilyResolvedByRoot.TryGetValue(key, out var cached))
             {
                 return cached;

@@ -131,6 +131,13 @@ public class CommandLine
             AllowMultipleArgumentsPerToken = true
         };
 
+        var restoreOutputOption = new Option<string[]>("--restore-output")
+        {
+            Description = "A project.assets.json of a project under --path that the build writes outside it (artifacts output layout, redirected obj folder; repeatable). The file must be named project.assets.json and record a project file of the scanned tree (project.restore.projectPath), else it is skipped with a line in Diagnostics. Nothing else beside it is read.",
+            Arity = ArgumentArity.OneOrMore,
+            AllowMultipleArgumentsPerToken = true
+        };
+
         var cryptoGraphOutputFileOption = new Option<string?>("--graph-out")
         {
             Description = "Crypto data-flow graph sidecar output file. Only valid with a single --graph-format value; otherwise sidecars default to --o plus -dataflows and the format extension.",
@@ -253,6 +260,7 @@ public class CommandLine
             restoreOption,
             buildOption,
             trustPackageFolderOption,
+            restoreOutputOption,
             debugOption
         };
 
@@ -272,6 +280,7 @@ public class CommandLine
             restoreOption,
             buildOption,
             trustPackageFolderOption,
+            restoreOutputOption,
             debugOption
         };
 
@@ -290,6 +299,7 @@ public class CommandLine
             restoreOption,
             buildOption,
             trustPackageFolderOption,
+            restoreOutputOption,
             debugOption
         };
 
@@ -305,6 +315,7 @@ public class CommandLine
             restoreOption,
             buildOption,
             trustPackageFolderOption,
+            restoreOutputOption,
             debugOption
         };
 
@@ -396,6 +407,7 @@ public class CommandLine
                 var includePromptText = parseResult.GetValue(includePromptTextOption);
                 var mcpAllowlist = parseResult.GetValue(mcpAllowlistOption);
                 using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
+                using var restoreOutput = RestoreOutputFiles.Apply(parseResult.GetValue(restoreOutputOption));
                 var sections = MethodsSections.Parse(parseResult.GetValue(sectionsOption));
                 var buildPreparation = ParseBuildPreparation(parseResult.GetValue(restoreOption), parseResult.GetValue(buildOption));
                 LogScanInput(path!, excludePatterns, outputFile!);
@@ -447,6 +459,7 @@ public class CommandLine
             using var exclusions = PathExclusions.Apply(path!, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
             using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
+            using var restoreOutput = RestoreOutputFiles.Apply(parseResult.GetValue(restoreOutputOption));
             var outputFile = parseResult.GetValue(outputFileOption);
             var patternsFile = parseResult.GetValue(patternsFileOption);
             var patternPacks = parseResult.GetValue(patternPacksOption);
@@ -498,6 +511,7 @@ public class CommandLine
             using var exclusions = PathExclusions.Apply(path, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
             using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
+            using var restoreOutput = RestoreOutputFiles.Apply(parseResult.GetValue(restoreOutputOption));
             var outputFile = parseResult.GetValue(outputFileOption)!;
             var format = parseResult.GetValue(cryptoFormatOption);
             var dataFlowDetailOption = parseResult.GetValue(cryptoDataFlowsOption);
@@ -547,6 +561,7 @@ public class CommandLine
             using var exclusions = PathExclusions.Apply(path, excludePatterns);
             using var dependencyFlows = ApplyDependencyFlows(parseResult.GetValue(dependencyFlowsOption));
             using var trustedPackageFolders = ApplyTrustedPackageFolders(parseResult.GetValue(trustPackageFolderOption));
+            using var restoreOutput = RestoreOutputFiles.Apply(parseResult.GetValue(restoreOutputOption));
             var outputFile = parseResult.GetValue(outputFileOption)!;
             var patternsFile = parseResult.GetValue(patternsFileOption);
             var patternPacks = parseResult.GetValue(patternPacksOption);

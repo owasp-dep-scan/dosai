@@ -83,6 +83,22 @@ Build-preparation options (also accepted by `dataflows`, `crypto`, and `agent-co
 
 Both flags are opt-in because they execute MSBuild from the target repository (props/targets imports, source generators); see `docs/THREAT_MODEL.md`. Analysis continues as-is when the invocation fails or times out. Trees that carry `obj/project.assets.json` but no build output do not need either flag: the analysis resolves package assemblies from the NuGet packages cache named by the assets file.
 
+Restore-output option (also accepted by `dataflows`, `crypto`, and `agent-context`):
+
+| Flag                      | Effect                                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--restore-output <file>` | A `project.assets.json` that belongs to a project under `--path` and lies wherever the build put it (repeatable) |
+
+With the artifacts output layout (`UseArtifactsOutput`, `ArtifactsPath`) or a redirected `BaseIntermediateOutputPath`, restore writes a project's `project.assets.json` outside the project folder. A scan of that folder then finds no package assemblies and no package versions. Dosai does not read outside `--path` on its own, so the caller names the file:
+
+```shell
+dosai methods --path <repo>/App --restore-output <repo>/artifacts/obj/App/project.assets.json --o methods.json
+```
+
+The file must be a regular file named `project.assets.json`, and its `project.restore.projectPath` must be a project file of the scanned tree: under `--path`, not excluded and not under `node_modules`. The two paths are compared with links resolved. Any other file is skipped with a `--restore-output` line in `Diagnostics` that says why (`agent-context` output carries no `Diagnostics`). Nothing else beside the file is read, and its `packageFolders` entries follow the same trust rule as those of a file in the tree. `--exclude` does not hide a named file. A named file that the scan finds anyway is read once. Where a named file and a file of the tree describe the same project, such as a leftover `obj/` folder, the named one answers first.
+
+The recorded project path is the location of the restore, so a file restored in another checkout or on another machine is skipped. The `mcp` command does not take the option, because a restore output belongs to the project of one scan and the server scans whatever path each request names.
+
 Trust option (also accepted by `dataflows`, `crypto`, and `agent-context`):
 
 | Flag                        | Effect                                                                                                                                                                             |
@@ -422,7 +438,7 @@ dosai crypto    --path ./tree --o crypto.json --crypto-dataflows none \
 
 A report that fails a check is not used: `Diagnostics` carries a line starting `Methods report ... was not reused` or `Data-flow report ... was not reused` with the reason, and crypto builds the slice or walks the flows itself, so the output is the one a run without the option gives. A used report adds one line, `The methods slice was taken from the report ...` or `The crypto data flows were taken from the data-flow report ...`. Apart from those lines and the per-run timestamp, a run with a methods report is byte-identical to one without. A run with a data-flow report gives the same crypto evidence on the trees checked (assets, operations, materials, protocols, findings), but its embedded graph is a view of the report rather than a crypto-only walk: ids follow the report, and a sanitizer of another pack can stop a flow that a crypto-only walk keeps.
 
-The reports do not record `--exclude`, `--dependency-flows` or `--restore`/`--build`, so the checks cannot compare them: pass `crypto` the same options the reports were written with, and do not reuse a report after the tree has changed.
+The reports do not record `--exclude`, `--dependency-flows`, `--restore-output` or `--restore`/`--build`, so the checks cannot compare them: pass `crypto` the same options the reports were written with, and do not reuse a report after the tree has changed.
 
 On this repository's `Dosai` source tree `crypto` took 14.3 s from scratch and 5.2 s with both reports (a debug build; the report of a small tree is quick to build, so on trees where `methods` takes a few seconds alone the methods report saves less than the data-flow report does).
 
