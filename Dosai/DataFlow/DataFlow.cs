@@ -200,6 +200,12 @@ public sealed class DataFlowMethodSummary
     /// </summary>
     internal Dictionary<int, HashSet<int>> OutParameterInputs { get; } = [];
     public List<string> SinkCategories { get; set; } = [];
+
+    /// <summary>
+    ///     The sink categories each parameter reaches, by index: a helper that logs one parameter and runs
+    ///     another is a log sink for the first alone. <see cref="SinkCategories" /> holds those of them all.
+    /// </summary>
+    internal Dictionary<int, List<string>> ParameterSinkCategories { get; } = [];
     public List<string> TaintKinds { get; set; } = [];
     public List<string> FieldPaths { get; set; } = [];
     public string SummaryKind { get; set; } = "InferredLocal";
@@ -221,8 +227,11 @@ public sealed class DataFlowMethodSummary
     /// <summary>Receiver members (<c>this</c> fields, properties and captured primary-constructor parameters) the method returns.</summary>
     internal List<string> ReturnMembers { get; } = [];
 
-    /// <summary>Receiver members whose value reaches a sink inside the method, so a call on a receiver holding taint in one of them reaches the sink.</summary>
-    internal List<string> ReceiverSinkMembers { get; } = [];
+    /// <summary>
+    ///     Receiver members whose value reaches a sink inside the method, each with the categories of its sinks, so a
+    ///     call on a receiver holding taint in one of them reaches the sink.
+    /// </summary>
+    internal Dictionary<string, List<string>> MemberSinkCategories { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Receiver members each parameter is stored into (a constructor, a setter, a <c>Set(value)</c> method), keyed by parameter index.</summary>
     internal Dictionary<int, List<string>> MemberWrites { get; } = [];
@@ -3696,7 +3705,10 @@ public static partial class DataFlowAnalyzer
             if (onOwnReceiver)
             {
                 // `this.Go()` from another method: the callee's receiver facts are the caller's.
-                AddAll(callerSummary.ReceiverSinkMembers, calleeSummary.ReceiverSinkMembers);
+                foreach (var (member, categories) in calleeSummary.MemberSinkCategories.ToList())
+                {
+                    AddReached(callerSummary.MemberSinkCategories, member, categories);
+                }
             }
 
             RecordSinkMembers(callerSummary, calleeSummary, onOwnReceiver);
@@ -3705,9 +3717,9 @@ public static partial class DataFlowAnalyzer
                 var parameterIndex = argument.Index;
                 var derivation = Derive(argument.Value);
                 RecordCalleeMemberWrites(calleeSummary, parameterIndex, derivation, onOwnReceiver);
-                if (calleeSummary.SinkParameterIndexes.Contains(parameterIndex))
+                if (calleeSummary.ParameterSinkCategories.TryGetValue(parameterIndex, out var reached))
                 {
-                    AddAll(callerSummary.ReceiverSinkMembers, derivation.Members);
+                    AddSinkMembers(callerSummary, derivation.Members, reached);
                 }
 
                 if (onOwnReceiver && calleeSummary.MemberWrites.TryGetValue(parameterIndex, out var calleeMembers))
@@ -3725,19 +3737,11 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                if (calleeSummary.SinkParameterIndexes.Contains(parameterIndex))
+                if (reached is not null)
                 {
                     foreach (var callerIndex in indexes)
                     {
-                        AddUnique(callerSummary.SinkParameterIndexes, callerIndex);
-                    }
-
-                    foreach (var category in calleeSummary.SinkCategories.Where(category => !string.IsNullOrWhiteSpace(category)))
-                    {
-                        if (!callerSummary.SinkCategories.Contains(category!, StringComparer.Ordinal))
-                        {
-                            callerSummary.SinkCategories.Add(category!);
-                        }
+                        RecordSinkParameter(callerSummary, callerIndex, reached);
                     }
                 }
 
@@ -3818,7 +3822,7 @@ public static partial class DataFlowAnalyzer
             // (`_command.ExecuteReader()`), makes calls on a receiver holding taint there a flow.
             if (IsSinkArgument(sinkPatterns, null))
             {
-                AddAll(summary.ReceiverSinkMembers, Derive(instance).Members);
+                AddSinkMembers(summary, Derive(instance).Members, CategoriesOf(sinkPatterns));
             }
 
             foreach (var argument in arguments.Where(argument => IsSinkArgument(sinkPatterns, argument.Parameter)))
@@ -3830,17 +3834,11 @@ public static partial class DataFlowAnalyzer
         /// <summary>Records that what <paramref name="derivation" /> came from reaches a sink of <paramref name="sinkPatterns" />.</summary>
         private static void RecordSinkValue(DataFlowMethodSummary summary, List<DataFlowPattern> sinkPatterns, Derivation derivation)
         {
-            AddAll(summary.ReceiverSinkMembers, derivation.Members);
+            var categories = CategoriesOf(sinkPatterns);
+            AddSinkMembers(summary, derivation.Members, categories);
             foreach (var parameterIndex in derivation.Parameters)
             {
-                AddUnique(summary.SinkParameterIndexes, parameterIndex);
-                foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category)).Distinct(StringComparer.Ordinal))
-                {
-                    if (!summary.SinkCategories.Contains(category!, StringComparer.Ordinal))
-                    {
-                        summary.SinkCategories.Add(category!);
-                    }
-                }
+                RecordSinkParameter(summary, parameterIndex, categories);
 
                 // Surface the taint kinds the sink patterns stamp so multi-hop flows keep
                 // their category payload (e.g. secret/crypto-key surviving wrapper chains);
@@ -3855,6 +3853,39 @@ public static partial class DataFlowAnalyzer
                     }
                 }
             }
+        }
+
+        private static List<string> CategoriesOf(List<DataFlowPattern> sinkPatterns) =>
+        [
+            .. sinkPatterns.Select(pattern => pattern.Category).OfType<string>()
+                .Where(category => !string.IsNullOrWhiteSpace(category))
+        ];
+
+        private static void RecordSinkParameter(DataFlowMethodSummary summary, int parameter, List<string> categories)
+        {
+            AddUnique(summary.SinkParameterIndexes, parameter);
+            AddReached(summary.ParameterSinkCategories, parameter, categories);
+            AddAll(summary.SinkCategories, categories);
+        }
+
+        private static void AddSinkMembers(DataFlowMethodSummary summary, IEnumerable<string> members,
+            List<string> categories)
+        {
+            foreach (var member in members)
+            {
+                AddReached(summary.MemberSinkCategories, member, categories);
+            }
+        }
+
+        private static void AddReached<T>(Dictionary<T, List<string>> reached, T value, List<string> categories)
+            where T : notnull
+        {
+            if (!reached.TryGetValue(value, out var held))
+            {
+                reached[value] = held = [];
+            }
+
+            AddAll(held, categories);
         }
 
         private DataFlowMethodSummary GetSummary(IMethodSymbol method)
@@ -5255,17 +5286,23 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private void ProcessReceiverMemberSink(IOperation operation, IMethodSymbol method, IOperation? instance)
         {
-            if (!TryGetSummary(method, out var summary) || summary.ReceiverSinkMembers.Count == 0)
+            if (!TryGetSummary(method, out var summary) || summary.MemberSinkCategories.Count == 0)
             {
                 return;
             }
 
             var receiverKey = ReceiverKeyFor(instance);
-            var taint = Combine(summary.ReceiverSinkMembers
-                .Select(member => MemberKeyAt(member, receiverKey))
-                .Select(_flow.TaintOf));
-            var category = summary.SinkCategories.FirstOrDefault() ?? "interprocedural";
-            if (taint is null || SuppressedAtSink(taint, category, operation.Syntax))
+            var reached = summary.MemberSinkCategories
+                .Select(entry => (Taint: _flow.TaintOf(MemberKeyAt(entry.Key, receiverKey)), Categories: entry.Value))
+                .Where(member => member.Taint is not null)
+                .ToList();
+            if (Combine(reached.Select(member => member.Taint)) is not { } taint)
+            {
+                return;
+            }
+
+            var category = ReportedCategory([.. reached.SelectMany(member => member.Categories)], taint);
+            if (SuppressedAtSink(taint, category, operation.Syntax))
             {
                 return;
             }
@@ -5700,8 +5737,13 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                var category = summary.SinkCategories.FirstOrDefault() ?? "interprocedural";
-                if (argumentTaints[position] is not { } taint || SuppressedAtSink(taint, category, operation.Syntax))
+                if (argumentTaints[position] is not { } taint)
+                {
+                    continue;
+                }
+
+                var category = ReportedCategory(summary.ParameterSinkCategories[argument.Index], taint);
+                if (SuppressedAtSink(taint, category, operation.Syntax))
                 {
                     continue;
                 }
@@ -5730,6 +5772,15 @@ public static partial class DataFlowAnalyzer
                 graph.AddSlice(taint, sinkNode, summaryPattern, SyntaxText(argument.Syntax), argument.Index);
             }
         }
+
+        /// <summary>
+        ///     The most severe category the value is not sanitized for, as the assembly pass reports it, or the
+        ///     first of all when it is sanitized for each.
+        /// </summary>
+        private static string ReportedCategory(List<string> categories, TaintTrace taint) =>
+            categories.Where(category => !taint.IsSanitizedFor(category))
+                .OrderByDescending(CategorySeverityRank).FirstOrDefault()
+            ?? categories.FirstOrDefault() ?? "interprocedural";
 
         /// <summary>
         ///     A flow a category-scoped sanitizer already neutralized for this sink's category
@@ -7561,8 +7612,12 @@ public static partial class DataFlowAnalyzer
         summary.MemoryDestinationParameterIndexes.Count +
         summary.OutParameterIndexes.Count + summary.OutParameterInputs.Sum(entry => entry.Value.Count) +
         summary.OutSourceCategories.Sum(entry => 1 + entry.Value.Count) + summary.SinkCategories.Count +
+        summary.ParameterSinkCategories.Sum(entry => entry.Value.Count) +
         summary.TaintKinds.Count + summary.FieldPaths.Count +
-        summary.ReturnSourceCategories.Count + summary.ReturnMembers.Count + summary.ReceiverSinkMembers.Count + summary.MemberWrites.Sum(entry => 1 + entry.Value.Count) + summary.MemberSources.Sum(entry => 1 + entry.Value.Count);
+        summary.ReturnSourceCategories.Count + summary.ReturnMembers.Count +
+        summary.MemberSinkCategories.Sum(entry => 1 + entry.Value.Count) +
+        summary.MemberWrites.Sum(entry => 1 + entry.Value.Count) +
+        summary.MemberSources.Sum(entry => 1 + entry.Value.Count);
 
     /// <summary>
     ///     Static ReDoS detection: flags catastrophically-backtracking *literal* regex

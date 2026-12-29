@@ -235,7 +235,8 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private void RecordSinkMembers(DataFlowMethodSummary caller, DataFlowMethodSummary callee, bool onOwnReceiver)
         {
-            foreach (var member in callee.ReceiverSinkMembers.Where(member => IsShared(member, onOwnReceiver)).ToList())
+            foreach (var (member, reached) in callee.MemberSinkCategories
+                         .Where(entry => IsShared(entry.Key, onOwnReceiver)).ToList())
             {
                 if (!_values.TryReadMember(member, out var parameters))
                 {
@@ -244,10 +245,8 @@ public static partial class DataFlowAnalyzer
 
                 foreach (var parameter in parameters)
                 {
-                    AddUnique(caller.SinkParameterIndexes, parameter);
+                    RecordSinkParameter(caller, parameter, reached);
                 }
-
-                AddAll(caller.SinkCategories, callee.SinkCategories);
             }
         }
 

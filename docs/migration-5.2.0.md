@@ -148,6 +148,19 @@ An argument passed by name is now matched to the parameter it names. `Run(progra
 label: "x")` was judged by the order the arguments were written in, which reported the wrong
 argument or none.
 
+## A flow through a helper has the category of its own argument's sink (behavioral)
+
+An argument that a helper passes on to several sinks is reported under one category. The source pass
+took the category of the sink it had found first in the helper, and both passes counted the sinks of
+every parameter. A value that was run could be listed as `log`, `low`, and one that was only logged
+as `command`, `high`. Both passes now keep the sink categories of each parameter, and the flow has
+the most severe category that its own argument reaches and that the value is not sanitized for. The
+same holds in the source pass for a value that reaches the sink through a member of an object, as in
+`runner.Tool = tool; runner.Go();`, which was `interprocedural`, `medium`, or had the first category
+of the helper. The assembly pass still gives such a value one flow for each category that it
+reaches. A suppression that names the old category of a flow no longer matches it.
+`MethodSummaries[].SinkCategories` still holds the categories of all parameters.
+
 ## Visual Basic methods hand their flows to their callers (behavioral)
 
 The source pass did not know which method a Visual Basic body belongs to. No Visual Basic method

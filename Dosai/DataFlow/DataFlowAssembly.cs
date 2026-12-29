@@ -2668,7 +2668,9 @@ public static partial class DataFlowAnalyzer
                     continue;
                 }
 
-                if (TaintAt(sinkParameterIndex) is not { IsAddress: false } taint || summary.SinkCategories.Count > 0 && summary.SinkCategories.All(taint.IsSanitizedFor))
+                var categories = summary.ParameterSinkCategories[sinkParameterIndex];
+                if (TaintAt(sinkParameterIndex) is not { IsAddress: false } taint ||
+                    categories.Count > 0 && categories.All(taint.IsSanitizedFor))
                 {
                     continue;
                 }
@@ -2678,7 +2680,8 @@ public static partial class DataFlowAnalyzer
                     Target = DataFlowPatternTarget.Sink,
                     Kind = DataFlowPatternKind.Method,
                     Pattern = member.Symbol,
-                    Category = summary.SinkCategories.FirstOrDefault(category => !taint.IsSanitizedFor(category)) ?? "interprocedural",
+                    Category = categories.FirstOrDefault(category => !taint.IsSanitizedFor(category))
+                               ?? "interprocedural",
                     Description = "Assembly IL sink reached through a summarized callee"
                 };
                 var sinkNode = context.AddNode("Sink", member.Name, currentMethod, assemblyPath, isSource: false, isSink: true, [summaryPattern], summaryPattern.Category, member.Symbol, member.ContainingType, member.Symbol, instruction.Offset, member.ReferencedAssembly);
@@ -3537,8 +3540,9 @@ public static partial class DataFlowAnalyzer
             var sinkTaint = dangerous is null ? entering : CombineSummaryTaints(dangerous.Select(TaintAt).OfType<AssemblySummaryTaint>());
             if (sinkTaint is not null && sinkPatterns.Count > 0)
             {
-                foreach (var index in sinkTaint.ParameterIndexes) currentSummary.AddSinkParameter(index);
-                foreach (var category in sinkPatterns.Select(pattern => pattern.Category).Where(category => !string.IsNullOrWhiteSpace(category))) currentSummary.AddSinkCategory(category!);
+                currentSummary.AddSinks(sinkTaint.ParameterIndexes, sinkPatterns
+                    .Select(pattern => pattern.Category).OfType<string>()
+                    .Where(category => !string.IsNullOrWhiteSpace(category)));
                 foreach (var field in (sinkTaint.Fields ?? []).Where(field => field.OnReceiver))
                 {
                     currentSummary.AddSinkField(field, RankedCategory(sinkPatterns) ?? "interprocedural");
@@ -3588,8 +3592,8 @@ public static partial class DataFlowAnalyzer
                 }
 
                 if (TaintAt(sinkParameterIndex) is not { } taint) continue;
-                foreach (var index in taint.ParameterIndexes) currentSummary.AddSinkParameter(index);
-                foreach (var category in calleeSummary.SinkCategories) currentSummary.AddSinkCategory(category);
+                currentSummary.AddSinks(taint.ParameterIndexes,
+                    calleeSummary.ParameterSinkCategories[sinkParameterIndex]);
             }
 
             // A callee on this same receiver sinks its members: so does this method.
@@ -6255,6 +6259,9 @@ public static partial class DataFlowAnalyzer
         public List<int> MemoryDestinationParameterIndexes { get; } = [];
         public List<string> SinkCategories { get; } = [];
 
+        /// <summary>The sink categories each parameter reaches (the IL twin of the source summary's field).</summary>
+        public Dictionary<int, List<string>> ParameterSinkCategories { get; } = [];
+
         /// <summary>Fields whose value the method returns (a getter, a helper reading object state).</summary>
         public List<AssemblyFieldRef> ReturnFields { get; } = [];
         /// <summary>Source patterns of the values the method returns (a helper that returns a source).</summary>
@@ -6293,7 +6300,6 @@ public static partial class DataFlowAnalyzer
         public List<(int Parameter, AssemblyFieldRef Field)> FieldStores { get; } = [];
 
         public void AddReturnParameter(int index) => AddUnique(ReturnParameterIndexes, index);
-        public void AddSinkParameter(int index) => AddUnique(SinkParameterIndexes, index);
         public void AddMemoryDestinationParameter(int index) => AddUnique(MemoryDestinationParameterIndexes, index);
         public bool AddReturnField(AssemblyFieldRef field)
         {
@@ -6315,17 +6321,39 @@ public static partial class DataFlowAnalyzer
             FieldStores.Add((parameter, field));
             return true;
         }
+
+        public void AddSinks(List<int> parameters, IEnumerable<string> categories)
+        {
+            foreach (var parameter in parameters)
+            {
+                AddUnique(SinkParameterIndexes, parameter);
+                ParameterSinkCategories.TryAdd(parameter, []);
+            }
+
+            foreach (var category in categories)
+            {
+                AddSinkCategory(SinkCategories, category);
+                foreach (var parameter in parameters)
+                {
+                    AddSinkCategory(ParameterSinkCategories[parameter], category);
+                }
+            }
+        }
+
         /// <summary>
         ///     Adds a category in rank order (<see cref="CompareSinkCategories" />), so the first
         ///     entry a sink takes is the most severe one the method reaches, never the one the
         ///     earliest summary round happened to see.
         /// </summary>
-        public void AddSinkCategory(string category)
+        private static void AddSinkCategory(List<string> categories, string category)
         {
-            if (SinkCategories.Contains(category, StringComparer.OrdinalIgnoreCase)) return;
-            var at = 0;
-            while (at < SinkCategories.Count && CompareSinkCategories(SinkCategories[at], category) <= 0) at++;
-            SinkCategories.Insert(at, category);
+            if (categories.Contains(category, StringComparer.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var at = categories.FindIndex(held => CompareSinkCategories(held, category) > 0);
+            categories.Insert(at < 0 ? categories.Count : at, category);
         }
 
         /// <summary>
@@ -6350,6 +6378,13 @@ public static partial class DataFlowAnalyzer
             {
                 SinkCategories.Clear();
                 SinkCategories.AddRange(other.SinkCategories);
+                changed = true;
+            }
+            foreach (var (parameter, categories) in other.ParameterSinkCategories)
+            {
+                if (ParameterSinkCategories.TryGetValue(parameter, out var held) &&
+                    held.SequenceEqual(categories, StringComparer.OrdinalIgnoreCase)) continue;
+                ParameterSinkCategories[parameter] = [.. categories];
                 changed = true;
             }
             return changed;

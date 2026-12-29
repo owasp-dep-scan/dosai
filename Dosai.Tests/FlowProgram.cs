@@ -6,9 +6,11 @@ namespace Dosai.Tests;
 
 /// <summary>
 ///     A program whose flows are known because it is run. Each entry method, <c>Case1</c> and so on in the class
-///     <c>Cases</c>, may read a line from <c>Console</c> and may start a <c>Process</c>, and asks <c>Flag()</c>
-///     which way to go. <see cref="Run" /> gives the cases where the line reaches the process on some path, and
-///     <see cref="Scan" /> the ones where Dosai says that it does.
+///     <c>Cases</c>, may read a line from <c>Console</c>, write to it and start a <c>Process</c>, and asks
+///     <c>Flag()</c> which way to go. <see cref="Run" /> gives the cases where the line reaches the process on some
+///     path. <see cref="Scan(Pass)" /> gives the cases where Dosai reports a flow of the line to any sink, the
+///     console included, which the run does not see. A flow goes by the method that reads the line, so a case that
+///     reads it in a method of another class gives that method its own name.
 /// </summary>
 internal sealed class FlowProgram(string members)
 {
@@ -20,7 +22,11 @@ internal sealed class FlowProgram(string members)
         using System;
         using System.IO;
 
-        static class Console { public static string ReadLine() => "TYPED"; }
+        static class Console
+        {
+            public static string ReadLine() => "TYPED";
+            public static void WriteLine(string text) { }
+        }
 
         static class Process
         {
@@ -95,7 +101,12 @@ internal sealed class FlowProgram(string members)
         return false;
     }
 
-    public string[] Scan(Pass pass)
+    public string[] Scan(Pass pass) => Scan(pass, (name, _) => name);
+
+    /// <summary>The cases a flow starts in, each with the category of its sink.</summary>
+    public string[] ScanCategories(Pass pass) => Scan(pass, (name, slice) => $"{name} {slice.SinkCategory}");
+
+    private string[] Scan(Pass pass, Func<string, DataFlowSlice, string> row)
     {
         using var tree = new TempTree("flow-program-scan");
         var cases = Cases("using System;\nusing System.Diagnostics;");
@@ -117,8 +128,9 @@ internal sealed class FlowProgram(string members)
 
         var result = DataFlowAnalyzer.Analyze(path);
         var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        return Sorted(result.Slices.Select(slice => nodes[slice.SourceId].MethodName!)
-            .Where(name => name.StartsWith("Case", StringComparison.Ordinal)).Distinct());
+        return Sorted(result.Slices.Select(slice => (Method: nodes[slice.SourceId].MethodName!, Slice: slice))
+            .Where(flow => flow.Method.StartsWith("Case", StringComparison.Ordinal))
+            .Select(flow => row(flow.Method, flow.Slice)).Distinct());
     }
 
     private static string[] Sorted(IEnumerable<string> names) => [.. names.Order(StringComparer.Ordinal)];
