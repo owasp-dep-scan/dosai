@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Depscan.Infrastructure;
+using Depscan.References;
 
 namespace Depscan.Projects;
 
@@ -348,10 +349,10 @@ internal static partial class TreeFrameworks
     /// <summary>project.assets.json records the frameworks restore resolved per target, including framework references NuGet downloaded.</summary>
     private static void CollectFromAssetsFiles(string root, Dictionary<string, string> frameworks)
     {
-        // obj/ is excluded from discovery by design, so these files are enumerated explicitly.
-        foreach (var assetsFile in SafeFileRead.EnumerateTreeFiles(root, "project.assets.json"))
+        // obj/ is excluded from discovery by design, so these files are listed explicitly.
+        foreach (var assetsFile in RestoreOutputFiles.ForRoot(root).Select(file => file.Path))
         {
-            if (PathSegments.IsUnderNodeModules(root, assetsFile) || !SafeFileRead.TryReadAllText(assetsFile, out var content))
+            if (!SafeFileRead.TryReadAllText(assetsFile, out var content))
             {
                 continue;
             }

@@ -136,6 +136,14 @@ Mitigations when the flags are used:
   no target code: it only locates already-restored assemblies in the NuGet packages cache and
   opens them read-only, unpinned, with delete-sharing.
 
+## Caller-named restore output (--restore-output)
+
+Dosai does not read outside the scanned tree on its own initiative. A build with the artifacts output layout or a redirected obj folder keeps `project.assets.json` outside the project folder, and the repeatable `--restore-output <file>` option (accepted by `methods`, `dataflows`, `crypto` and `agent-context`) is how the caller names such a file. Nothing in the tree can add one.
+
+The named file is content that may be as hostile as the tree. It is opened through the confined open, only when it is a regular file named `project.assets.json`, and it is used only when `project.restore.projectPath` names a project file of the scanned tree, compared with links resolved. The recorded path is probed only when it is a local absolute path with the file name of one of those projects. No other file beside it is read. Its `packageFolders` entries, library paths and asset names pass the same checks as those of a file in the tree, so naming a file gives it no more trust than an in-tree one. A refused file is named in `Diagnostics`. A caller that takes the file's location from the tree, such as from an MSBuild property, chooses what is named and is bound by these checks.
+
+`RestoreOutputFiles` is the one place that lists the restore output of a scan root, and a test fails when another line of `Dosai/` spells the file name as a whole string.
+
 ## Analyst-named trusted package folders (--trust-package-folder / DOSAI_TRUSTED_PACKAGE_FOLDERS)
 
 By default a `packageFolders` entry from the tree is followed only when it sits under the scan

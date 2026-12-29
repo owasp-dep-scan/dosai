@@ -310,6 +310,10 @@ named, with what it lost, in a line of `Diagnostics` that starts with `Assembly 
 MCP tools `dosai.services`, `dosai.ai_components` and `dosai.reachability` return `diagnostics` as
 well.
 
+## Restore output outside the scanned folder (`--restore-output`)
+
+`methods`, `dataflows`, `crypto` and `agent-context` take `--restore-output <file>`, repeatable, naming a `project.assets.json` of a project under `--path` that the build writes outside it, as the artifacts output layout does. A consumer that scans one project folder of such a build and passes the file gets bound package calls, package versions and purls for transitive packages. Without the option the reports are unchanged. See `docs/commands.md`.
+
 ## Narrower rows in the named shapes
 
 The changes below narrow the rows of the sections above, or fix shapes found in their review.
