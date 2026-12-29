@@ -6892,7 +6892,7 @@ public static partial class DataFlowAnalyzer
 
         private AssemblyTaint? _covered;
 
-        private HashSet<string> Nodes => _nodes ??= NodeIds.ToHashSet(StringComparer.Ordinal);
+        public HashSet<string> Nodes => _nodes ??= NodeIds.ToHashSet(StringComparer.Ordinal);
 
         private HashSet<string> Ends => _ends ??= LastSteps.ToHashSet(StringComparer.Ordinal);
 
@@ -6982,51 +6982,48 @@ public static partial class DataFlowAnalyzer
             ? string.Create(CultureInfo.InvariantCulture, $"@{origin}")
             : string.Empty;
 
-    private static string TaintSignature(AssemblyTaint? taint) => taint switch
-    {
-        null => "_",
-        // Address markers must stay distinguishable in the visit signature or two states
-        // pointing at different slots collapse into one and a local loses its write.
-        { IsAddress: true } address => $"addr:{address.LocalSlot ?? -1}:{address.ArgumentSlot ?? -1}",
-        _ => string.Join('+', taint.NodeIds.Order(StringComparer.Ordinal)) + (taint.SanitizedFor is { Count: > 0 } sanitized ? "~" + string.Join('+', sanitized.Order(StringComparer.OrdinalIgnoreCase)) : string.Empty)
-    };
-
     /// <summary>
-    ///     A short key for each taint of one method body: two taints get the same key exactly when
-    ///     their <see cref="TaintSignature" /> is the same. The signature names every node the value
-    ///     has passed, so it is rendered once per taint object.
+    ///     A short key for each taint of one method body: two taints get the same key exactly when they
+    ///     passed the same steps and are sanitized for the same categories. A value can have passed
+    ///     thousands of steps, so they are compared as sets and not written out.
     /// </summary>
     private sealed class TaintKeys
     {
         // By object: no code changes a taint after it is made.
         private readonly Dictionary<AssemblyTaint, string> _byTaint = new(ReferenceEqualityComparer.Instance);
-        private readonly Dictionary<string, string> _bySignature = new(StringComparer.Ordinal);
+        private readonly Dictionary<HashSet<string>, int> _bySteps = new(HashSet<string>.CreateSetComparer());
 
         public string KeyOf(AssemblyTaint? taint)
         {
             if (taint is null)
             {
-                return TaintSignature(taint);
+                return "_";
             }
 
             if (!_byTaint.TryGetValue(taint, out var key))
             {
-                key = KeyOfSignature(TaintSignature(taint));
-                _byTaint[taint] = key;
+                _byTaint[taint] = key = MakeKey(taint);
             }
 
             return key;
         }
 
-        private string KeyOfSignature(string signature)
+        private string MakeKey(AssemblyTaint taint)
         {
-            if (!_bySignature.TryGetValue(signature, out var key))
+            // Address markers must stay distinguishable in the visit signature or two states
+            // pointing at different slots collapse into one and a local loses its write.
+            if (taint.IsAddress)
             {
-                key = _bySignature.Count.ToString(CultureInfo.InvariantCulture);
-                _bySignature[signature] = key;
+                return $"addr:{taint.LocalSlot ?? -1}:{taint.ArgumentSlot ?? -1}";
             }
 
-            return key;
+            if (!_bySteps.TryGetValue(taint.Nodes, out var steps))
+            {
+                _bySteps[taint.Nodes] = steps = _bySteps.Count;
+            }
+
+            var sanitized = (taint.SanitizedFor ?? []).Order(StringComparer.OrdinalIgnoreCase);
+            return string.Create(CultureInfo.InvariantCulture, $"{steps}~{string.Join('+', sanitized)}");
         }
     }
 
