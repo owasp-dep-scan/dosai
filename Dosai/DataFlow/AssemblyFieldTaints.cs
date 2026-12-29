@@ -44,6 +44,17 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
+            // Most stores run again and bring nothing new: they only need their edge to the field.
+            if (existing.HoldsAllOf(taint))
+            {
+                if (_fieldNodeIds.TryGetValue(fieldKey, out var nodeId))
+                {
+                    AddStoreEdges(nodeId, taint.LastSteps);
+                }
+
+                return;
+            }
+
             if (CombineAssemblyTaints([existing, taint]) is not { } combined || !Grows(existing, combined))
             {
                 return;
@@ -75,7 +86,13 @@ public static partial class DataFlowAnalyzer
                 _fieldNodeIds[fieldKey] = nodeId;
             }
 
-            foreach (var step in steps.Where(step => step != nodeId))
+            AddStoreEdges(nodeId, steps);
+            return taint.Append(nodeId);
+        }
+
+        private void AddStoreEdges(string nodeId, List<string> steps)
+        {
+            foreach (var step in steps.Where(step => step != nodeId && _nodesById.ContainsKey(step)))
             {
                 var from = _nodesById[step];
                 AddEdge(new DataFlowEdge
@@ -91,8 +108,6 @@ public static partial class DataFlowAnalyzer
                     ColumnNumber = from.ColumnNumber
                 });
             }
-
-            return taint.Append(nodeId);
         }
 
         /// <summary>

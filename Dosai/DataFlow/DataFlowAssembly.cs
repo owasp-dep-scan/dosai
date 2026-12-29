@@ -6906,16 +6906,14 @@ public static partial class DataFlowAnalyzer
             return true;
         }
 
-        private bool CoversStepsOf(AssemblyTaint other)
+        private bool CoversStepsOf(AssemblyTaint other) =>
+            HoldsStepsOf(other) && other.LastSteps.TrueForAll(Ends.Contains);
+
+        private bool HoldsStepsOf(AssemblyTaint other)
         {
             foreach (var nodeId in ReferenceEquals(NodeIds, other.NodeIds) ? [] : other.NodeIds)
             {
                 if (!Nodes.Contains(nodeId)) return false;
-            }
-
-            foreach (var nodeId in other.LastSteps)
-            {
-                if (!Ends.Contains(nodeId)) return false;
             }
 
             foreach (var category in SanitizedFor ?? [])
@@ -6927,8 +6925,13 @@ public static partial class DataFlowAnalyzer
         }
 
         /// <summary>Whether <paramref name="other" /> adds nothing, its kinds and field paths included.</summary>
-        public bool CoversAllOf(AssemblyTaint other) =>
-            Covers(other) && other.TaintKinds.TrueForAll(HoldsKind) && other.FieldPaths.TrueForAll(HoldsPath);
+        public bool CoversAllOf(AssemblyTaint other) => Covers(other) && HoldsKindsAndPathsOf(other);
+
+        /// <summary>Whether <paramref name="other" /> adds nothing but where it was last.</summary>
+        public bool HoldsAllOf(AssemblyTaint other) => HoldsStepsOf(other) && HoldsKindsAndPathsOf(other);
+
+        private bool HoldsKindsAndPathsOf(AssemblyTaint other) =>
+            other.TaintKinds.TrueForAll(HoldsKind) && other.FieldPaths.TrueForAll(HoldsPath);
 
         private bool HoldsKind(string kind) => TaintKinds.Contains(kind, StringComparer.OrdinalIgnoreCase);
 

@@ -117,6 +117,73 @@ public sealed class DataFlowEdgeGrowthTests
         Assert.Contains(json.SourceLocations, location => location.LineNumber == 7);
     }
 
+    [Fact]
+    public void DataFlows_FieldThatTakesTheCleanedLineAndThenTheLine_ReachesTheSink()
+    {
+        var result = Analyze(Usings + "using System.Text.RegularExpressions;\n" + """
+            static class Program
+            {
+                static string shared;
+                static void Store() { var line = Console.ReadLine(); shared = Regex.Escape(line); shared = line; }
+                static void Use() { _ = new Regex(shared); }
+                static void Main() { }
+            }
+            """, isBuilt: true);
+
+        Assert.Equal("redos", Assert.Single(result.Slices).SinkCategory);
+    }
+
+    // The line has two kinds of taint here, and RandomNumberGenerator takes one of them away.
+    [Fact]
+    public void DataFlows_FieldThatTakesAValueWithoutAKindAndThenWithIt_ReportsTheKind()
+    {
+        using var tree = new TempTree("edge-growth-kinds");
+        var patterns = Path.Combine(tree.Root, "patterns.json");
+        File.WriteAllText(patterns, """
+            { "sources": [{ "target": "source", "kind": "method", "pattern": "System.Console.ReadLine",
+                            "category": "cli", "taintKinds": ["cli", "insecure-random"] }] }
+            """);
+        var path = EmitFixture.Emit(tree.Root, "App", Usings + "using System.Security.Cryptography;\n" + """
+            static class Program
+            {
+                static string shared;
+                static void Store()
+                {
+                    var line = Console.ReadLine();
+                    shared = RandomNumberGenerator.GetString(line, 8);
+                    shared = line;
+                }
+                static void Use() { Process.Start(shared); }
+                static void Main() { }
+            }
+            """, "Program.cs");
+
+        var slice = Assert.Single(DataFlowAnalyzer.Analyze(path, patterns, null).Slices,
+            slice => slice.SinkCategory == "command");
+
+        Assert.Equal(["cli", "insecure-random"], slice.TaintKinds.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void DataFlows_FieldThatTakesAValueInTwoWays_HasAnEdgeFromEach()
+    {
+        var result = Analyze(Usings + """
+            static class Program
+            {
+                static string shared;
+                static void Store() { var line = Console.ReadLine(); shared = line.Trim(); shared = line; }
+                static void Use() { Process.Start(shared); }
+                static void Main() { }
+            }
+            """, isBuilt: true);
+
+        var field = Assert.Single(result.Nodes, node => node.Kind == "Field");
+        Assert.Equal(["Trim", "line"], result.Edges
+            .Where(edge => edge.TargetId == field.Id && edge.Kind == "AssemblyFieldStore")
+            .Select(edge => result.Nodes.Single(node => node.Id == edge.SourceId).Name)
+            .Order(StringComparer.Ordinal));
+    }
+
     private static int SinkMethods(DataFlowResult result)
     {
         var sinks = result.Slices.Select(slice => slice.SinkId).ToHashSet(StringComparer.Ordinal);
