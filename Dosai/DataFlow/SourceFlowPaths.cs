@@ -1,6 +1,7 @@
 using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Depscan.DataFlow;
 
@@ -40,9 +41,13 @@ public static partial class DataFlowAnalyzer
             public FlowPath? Seen { get; set; }
         }
 
-        private sealed class FinallyBlock(FlowFork from)
+        private sealed class FinallyBlock(FlowFork from, TextSpan statement)
         {
             public FlowFork From { get; } = from;
+
+            /// <summary>Whether a jump to the label stays inside the try statement.</summary>
+            public bool Holds(ILabelSymbol label) =>
+                label.Locations.Any(location => statement.Contains(location.SourceSpan));
 
             /// <summary>The jumps that leave the try statement, which run the block on their way.</summary>
             public Dictionary<JumpTarget, Arrivals> Leaving { get; } = [];
@@ -512,11 +517,12 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        private static JumpTarget LabelOf(FunctionBody function, ILabelSymbol label)
+        private JumpTarget LabelOf(FunctionBody function, ILabelSymbol label)
         {
             if (!function.Labels.TryGetValue(label, out var target))
             {
-                function.Labels[label] = target = new JumpTarget(function.Return.From, function.Return.FinallyDepth);
+                var depth = _finallyBlocks.FindLastIndex(block => block.Holds(label)) + 1;
+                function.Labels[label] = target = new JumpTarget(function.Return.From, depth);
             }
 
             return target;
@@ -669,7 +675,7 @@ public static partial class DataFlowAnalyzer
 
         private void WalkWithFinally(ITryOperation operation, IBlockOperation last, FlowFork fork)
         {
-            var block = new FinallyBlock(fork);
+            var block = new FinallyBlock(fork, operation.Syntax.Span);
             _finallyBlocks.Add(block);
             _flow.Watch();
             FlowPath end;

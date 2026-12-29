@@ -168,6 +168,20 @@ public sealed class VisualBasicBranchFlowTests
                 x = Console.ReadLine()
             Next
         End Sub
+        Sub GoToInTry()
+            Dim a = ""
+            Try
+                If Flag() Then
+                    a = Console.ReadLine()
+                    GoTo Run
+                End If
+                Return
+        Run:
+                Process.Start(a)
+            Finally
+                a = ""
+            End Try
+        End Sub
 
         Property Inner As String
             Get

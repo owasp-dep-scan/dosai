@@ -202,10 +202,52 @@ public sealed class BranchFlowTests
             var item = new Item();
             foreach (var i in new[] { 1, 2, 3 }) { Process.Start(item.Name); item.Name = Console.ReadLine(); }
         }
+
+        // A jump to a label in the same try block does not run the finally block on its way.
+        static void Case47()
+        {
+            var a = "";
+            try
+            {
+                switch (Flag())
+                {
+                    case true: a = Console.ReadLine(); goto case false;
+                    case false: Process.Start(a); break;
+                }
+            }
+            finally { a = ""; }
+        }
+        static void Case48()
+        {
+            var a = "";
+            try { switch (Flag()) { case true: goto case false; case false: Process.Start(a); break; } }
+            finally { a = Console.ReadLine(); }
+        }
+        static void Case49()
+        {
+            var a = "";
+            try
+            {
+                try { a = Console.ReadLine(); if (Flag()) goto run; a = ""; } finally { Flag(); }
+                return;
+                run: Process.Start(a);
+            }
+            finally { a = ""; }
+        }
+        static void Case50()
+        {
+            var a = "";
+            try { if (Flag()) goto run; return; } finally { a = Console.ReadLine(); }
+            run: Process.Start(a);
+        }
+
         """;
 
     private static readonly int[] WithFlow =
-        [1, 3, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 22, 23, 24, 27, 28, 29, 31, 33, 35, 36, 37, 38, 42, 44, 46];
+    [
+        1, 3, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 22, 23, 24, 27, 28, 29, 31, 33, 35, 36, 37, 38, 42, 44, 46,
+        47, 49, 50
+    ];
 
     // The parameter is a source by its name, so an assignment must not make it one again.
     [Theory]
