@@ -347,6 +347,12 @@ one `ref` argument to another. The assembly pass follows a local or parameter th
 `ref`, and a value that it stores in a field and reads back. A field or an array element that is
 itself passed by `ref` is still not followed.
 
+The method summaries of the source pass follow a value into a `StringBuilder`, a collection or an
+array and out of it again, as in `made.Append(text); text = made.ToString();`, also when the
+container is a field of the method's own object or one that the caller passed. In the method that
+reads the input, a container that takes several values through calls such as `Append` or `Add` keeps
+them all, where at most the last one counted.
+
 In the method that reads the input, the source pass took the last assignment to a variable, whatever
 branch it was in. It now follows each path, so `if (text == "") text = "ls";` keeps the flow, and so
 does a value that moves through locals from one round of a loop to the next. A flow is gone when the

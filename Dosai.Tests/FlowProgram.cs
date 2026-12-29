@@ -18,6 +18,8 @@ internal sealed class FlowProgram(string members)
 
     private const int RunsPerCase = 300;
 
+    private const string Usings = "using System;\nusing System.Collections.Generic;\nusing System.Text;";
+
     private const string Host = """
         using System;
         using System.IO;
@@ -69,7 +71,7 @@ internal sealed class FlowProgram(string members)
     {
         using var tree = new TempTree("flow-program-run");
         var path = EmitFixture.EmitApplication(Path.Combine(tree.Root, "Run.dll"), "Run",
-            ("Cases.cs", Cases("using System;")), ("Host.cs", Host));
+            ("Cases.cs", Cases(Usings)), ("Host.cs", Host));
         var loaded = new AssemblyLoadContext("flow-program", isCollectible: true);
         try
         {
@@ -109,7 +111,7 @@ internal sealed class FlowProgram(string members)
     private string[] Scan(Pass pass, Func<string, DataFlowSlice, string> row)
     {
         using var tree = new TempTree("flow-program-scan");
-        var cases = Cases("using System;\nusing System.Diagnostics;");
+        var cases = Cases($"{Usings}\nusing System.Diagnostics;");
         var path = tree.Root;
         if (pass == Pass.Source)
         {

@@ -1,4 +1,5 @@
 using Depscan.Reports;
+using Depscan.Source;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -183,6 +184,50 @@ public static partial class DataFlowAnalyzer
             var summary = GetSummary(_currentMethod!);
             AddUnique(summary.OutParameterIndexes, index);
             AddOutSources(summary, index, categories, confidence);
+        }
+    }
+
+    private sealed partial class DataFlowOperationWalker
+    {
+        /// <summary>A value that a callee passes back through an argument, with a step for that argument.</summary>
+        private TaintTrace PassedOut(TaintTrace taint, CallArgument argument, ISymbol written)
+        {
+            var name = argument.Parameter?.Name ?? "out";
+            var node = graph.AddNode("OutArgument", name, argument.Syntax, model, basePath, sourceFilePath,
+                _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null,
+                symbol: written.ToDisplayString(), typeName: GetSymbolType(written),
+                code: SafeSyntaxText.Text(argument.Syntax));
+            graph.AddEdges(taint.LastSteps, node.Id, "OutArgument", argument.Syntax, sourceFilePath, name);
+            return taint.Append(node.Id);
+        }
+
+        /// <summary>
+        ///     The source that a callee writes through this argument. A sibling argument fed from a source says
+        ///     nothing about one that only receives a literal.
+        /// </summary>
+        private TaintTrace? PassedOutSource(DataFlowMethodSummary? summary, CallArgument argument, ISymbol written)
+        {
+            if (summary is null || !summary.OutSourceCategories.TryGetValue(argument.Index, out var categories) ||
+                categories.Count == 0)
+            {
+                return null;
+            }
+
+            var pattern = new DataFlowPattern
+            {
+                Target = DataFlowPatternTarget.Source,
+                Kind = DataFlowPatternKind.Method,
+                Pattern = summary.Method,
+                Category = categories[0],
+                // The confidence of the write itself, so that one of Low keeps demoting its slices (issue #167).
+                Confidence = summary.OutSourceConfidence.GetValueOrDefault(argument.Index, "Medium"),
+                Description = "Out parameter seeded from a source-matched write in the callee summary"
+            };
+            var node = graph.AddNode("Source", written.Name, argument.Syntax, model, basePath, sourceFilePath,
+                _currentMethod, isSource: true, isSink: false, matchedPatterns: [pattern], category: categories[0],
+                symbol: written.ToDisplayString(), typeName: GetSymbolType(written),
+                code: SafeSyntaxText.Text(argument.Syntax));
+            return new TaintTrace([node.Id], [categories[0]], []);
         }
     }
 }
