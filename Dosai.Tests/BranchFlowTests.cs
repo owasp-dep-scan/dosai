@@ -322,6 +322,36 @@ public sealed class BranchFlowTests
         Assert.Equal(hasFlow, DataFlowAnalyzer.Analyze(tree.Root).Slices.Any(slice => slice.SinkCategory == "command"));
     }
 
+    [Fact]
+    public void DataFlows_ThreeJumpsToOnePlace_ReportsTheSourceOfEach()
+    {
+        using var tree = new TempTree("three-jumps");
+        File.WriteAllText(Path.Combine(tree.Root, "Cases.cs"), """
+            using System;
+            using System.Diagnostics;
+            static class Cases
+            {
+                static void Run()
+                {
+                    var text = Console.ReadLine();
+                    switch (Environment.TickCount % 3)
+                    {
+                        case 0: break;
+                        case 1: text = "ls"; break;
+                        default: text = Console.In.ReadToEnd(); break;
+                    }
+                    Process.Start(text);
+                }
+            }
+            """);
+
+        var result = DataFlowAnalyzer.Analyze(tree.Root);
+
+        var nodes = result.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Assert.Equal(["In", "ReadLine"],
+            result.Slices.Select(slice => nodes[slice.SourceId].Name).Order(StringComparer.Ordinal));
+    }
+
     private static string[] Names(IEnumerable<int> cases) =>
         [.. cases.Select(number => $"Case{number}").Order(StringComparer.Ordinal)];
 

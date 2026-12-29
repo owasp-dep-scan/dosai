@@ -42,7 +42,9 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>
         ///     Joins the present values into the path. Only a key that was written since the last jump can hold
-        ///     something that the path does not include, so many jumps to one place do not each copy the log.
+        ///     something that the path does not include, so many jumps to one place do not each copy the log. A key
+        ///     that the join leaves as it was is kept as well, since the log gives the next jump the value that the
+        ///     walk had here and not the one that the path has.
         /// </summary>
         public void Add(FlowState state, Func<HeldValue, HeldValue, HeldValue> join)
         {
@@ -54,8 +56,7 @@ public static partial class DataFlowAnalyzer
                     var known = Path.Changes.TryGetValue(key, out var change)
                         ? change
                         : (Before: before, After: before);
-                    var after = join(known.After, state[key]);
-                    if (!after.IsSameAs(known.After)) Path.Changes[key] = (known.Before, after);
+                    Path.Changes[key] = (known.Before, join(known.After, state[key]));
                 }
             }
             else
