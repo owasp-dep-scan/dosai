@@ -367,49 +367,337 @@ public sealed class ByReferenceWriteTests
         End Module
         """;
 
+    // A method that hands out a field through a by-reference parameter gives its caller what any
+    // method stored there. Each case has fields of its own.
+    private const string FieldSource = """
+        using System;
+        using System.Diagnostics;
+
+        class Box
+        {
+            private string _text = "";
+            public void Store(string text) { _text = text; }
+            public void Out(out string text) { text = _text; }
+            public void Ref(ref string text) { text = _text; }
+            public void OutOn(out string text) { Out(out text); }
+            public bool TryOut(out string text) { text = _text; return text.Length > 0; }
+        }
+
+        class Runner
+        {
+            private string _program = "";
+            public void Store(string text) { _program = text; }
+            private void Out(out string text) { text = _program; }
+            public void Run() { Out(out var text); Process.Start(text); }
+            public void RunOther(Runner other) { other.Out(out var text); Process.Start(text); }
+        }
+
+        struct Holder
+        {
+            public string Text;
+            public void Out(out string text) { text = Text; }
+        }
+
+        class OutLater
+        {
+            private string _text = "";
+            public void Show() { Out(out var text); Process.Start(text); }
+            private void Out(out string text) { text = _text; }
+            public void T_StoredByAnotherMethod() { _text = Console.ReadLine(); }
+        }
+
+        class RefLater
+        {
+            private string _text = "";
+            public void Show() { var text = ""; Ref(ref text); Process.Start(text); }
+            private void Ref(ref string text) { text = _text; }
+            public void T_StoredByAnotherMethodForRef() { _text = Console.ReadLine(); }
+        }
+
+        class Program
+        {
+            static string OutField = "", RefField = "", OnField = "", SwapField = "", ChoiceField = "";
+            static string LaterField = "", Tainted = "", Clean = "", ReplacedField = "", OverwrittenField = "";
+
+            static void Out(out string s) { s = OutField; }
+            static void T_StaticOut() { OutField = Console.ReadLine(); Out(out var t); Process.Start(t); }
+
+            static void Ref(ref string s) { s = RefField; }
+            static void T_StaticRef() { RefField = Console.ReadLine(); var t = ""; Ref(ref t); Process.Start(t); }
+
+            static void OnInner(out string s) { s = OnField; }
+            static void On(out string s) { OnInner(out s); }
+            static void T_StaticOutOn() { OnField = Console.ReadLine(); On(out var t); Process.Start(t); }
+
+            static void Swap(ref string s) { (s, SwapField) = (SwapField, s); }
+            static void T_Swap() { SwapField = Console.ReadLine(); var t = ""; Swap(ref t); Process.Start(t); }
+
+            static void Choose(ref string s) { if (Environment.ProcessorCount > 1) s = ChoiceField + "x"; }
+            static void T_OnePath() { ChoiceField = Console.ReadLine(); var t = ""; Choose(ref t); Process.Start(t); }
+
+            static void ShowLater() { Later(out var t); Process.Start(t); }
+            static void Later(out string s) { s = LaterField; }
+            static void T_StaticStoredByAnotherMethod() { LaterField = Console.ReadLine(); }
+
+            static void T_InstanceOut()
+            {
+                var box = new Box();
+                box.Store(Console.ReadLine());
+                box.Out(out var t);
+                Process.Start(t);
+            }
+            static void T_InstanceRef()
+            {
+                var box = new Box();
+                box.Store(Console.ReadLine());
+                var t = "";
+                box.Ref(ref t);
+                Process.Start(t);
+            }
+            static void T_InstanceOutOn()
+            {
+                var box = new Box();
+                box.Store(Console.ReadLine());
+                box.OutOn(out var t);
+                Process.Start(t);
+            }
+            static void T_InstanceTry()
+            {
+                var box = new Box();
+                box.Store(Console.ReadLine());
+                if (box.TryOut(out var t)) Process.Start(t);
+            }
+            static void T_Struct()
+            {
+                var holder = new Holder { Text = Console.ReadLine() };
+                holder.Out(out var t);
+                Process.Start(t);
+            }
+
+            static void T_SinkInOwnMethod()
+            {
+                var runner = new Runner();
+                runner.Store(Console.ReadLine());
+                runner.Run();
+            }
+            static void F_SinkOfAnotherObject()
+            {
+                var runner = new Runner();
+                runner.Store(Console.ReadLine());
+                runner.RunOther(new Runner());
+            }
+
+            static void OutClean(out string s) { s = Clean; }
+            static void F_UnrelatedStatic() { Tainted = Console.ReadLine(); OutClean(out var t); Process.Start(t); }
+
+            static void OutReplaced(out string s) { s = ReplacedField; }
+            static void F_ReplacedBefore()
+            {
+                ReplacedField = Console.ReadLine();
+                ReplacedField = "ls";
+                OutReplaced(out var t);
+                Process.Start(t);
+            }
+
+            static void OutOverwritten(out string s) { s = OverwrittenField; s = "ls"; }
+            static void F_OverwrittenInCallee()
+            {
+                OverwrittenField = Console.ReadLine();
+                OutOverwritten(out var t);
+                Process.Start(t);
+            }
+
+            static void Main() { }
+        }
+        """;
+
+    // The unrelated field is in a program of its own, where nothing stores the input in the field read.
+    private const string UnrelatedFieldSource = """
+        using System;
+        using System.Diagnostics;
+
+        class Box
+        {
+            private string _text = "";
+            private string _other = "";
+            public void Store(string text) { _FIELD_ = text; }
+            public void Out(out string text) { text = _text; }
+            public void Ref(ref string text) { text = _text; }
+        }
+
+        class Program
+        {
+            static void Out()
+            {
+                var box = new Box();
+                box.Store(Console.ReadLine());
+                box.Out(out var t);
+                Process.Start(t);
+            }
+            static void Ref(Box box)
+            {
+                box.Store(Console.ReadLine());
+                var t = "";
+                box.Ref(ref t);
+                Process.Start(t);
+            }
+            static void Main() { }
+        }
+        """;
+
+    private const string VisualBasicFieldSource = """
+        Imports System
+        Imports System.Diagnostics
+        Imports System.Runtime.InteropServices
+
+        Class Box
+            Private _text As String = ""
+            Private _other As String = ""
+            Public Sub Store(text As String)
+                _text = text
+            End Sub
+            Public Sub ReadOut(<Out> ByRef text As String)
+                text = _text
+            End Sub
+            Public Sub ReadRef(ByRef text As String)
+                text = _text
+            End Sub
+            Public Sub ReadOther(ByRef text As String)
+                text = _other
+            End Sub
+        End Class
+
+        Module Program
+            Private OutField As String = ""
+            Private RefField As String = ""
+            Private Tainted As String = ""
+            Private Clean As String = ""
+
+            Sub ReadOut(<Out> ByRef s As String)
+                s = OutField
+            End Sub
+            Sub T_SharedOut()
+                OutField = Console.ReadLine()
+                Dim t = ""
+                ReadOut(t)
+                Process.Start(t)
+            End Sub
+            Sub ReadRef(ByRef s As String)
+                s = RefField
+            End Sub
+            Sub T_SharedRef()
+                RefField = Console.ReadLine()
+                Dim t = ""
+                ReadRef(t)
+                Process.Start(t)
+            End Sub
+            Sub T_InstanceOut()
+                Dim box As New Box
+                box.Store(Console.ReadLine())
+                Dim t = ""
+                box.ReadOut(t)
+                Process.Start(t)
+            End Sub
+            Sub T_InstanceRef()
+                Dim box As New Box
+                box.Store(Console.ReadLine())
+                Dim t = ""
+                box.ReadRef(t)
+                Process.Start(t)
+            End Sub
+            Sub ReadClean(ByRef s As String)
+                s = Clean
+            End Sub
+            Sub F_UnrelatedShared()
+                Tainted = Console.ReadLine()
+                Dim t = ""
+                ReadClean(t)
+                Process.Start(t)
+            End Sub
+            Sub F_UnrelatedInstance()
+                Dim box As New Box
+                box.Store(Console.ReadLine())
+                Dim t = ""
+                box.ReadOther(t)
+                Process.Start(t)
+            End Sub
+            Sub Main()
+            End Sub
+        End Module
+        """;
+
     public enum Pass { Source, Debug, Release }
 
     [Theory]
     [InlineData(Pass.Source)]
     [InlineData(Pass.Debug)]
     [InlineData(Pass.Release)]
-    public void DataFlows_WriteThroughReference_ReplacesTheTaint(Pass pass)
-    {
-        using var tree = new TempTree("by-reference-writes");
-        var path = tree.Root;
-        if (pass == Pass.Source)
-        {
-            File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), Source);
-        }
-        else
-        {
-            path = Path.Combine(tree.Root, "App.dll");
-            _ = pass == Pass.Release
-                ? EmitFixture.EmitApplication(path, "App", ("Program.cs", Source))
-                : EmitFixture.Emit(tree.Root, "App", Source, "Program.cs");
-        }
+    public void DataFlows_WriteThroughReference_ReplacesTheTaint(Pass pass) =>
+        Assert.Equal(Methods(Source, "static void T_"), MethodsWithFlows(Source, pass));
 
-        Assert.Equal(Methods(Source, "static void T_"), MethodsWithFlows(path));
+    [Theory]
+    [InlineData(Pass.Debug)]
+    [InlineData(Pass.Release)]
+    public void DataFlows_FieldWrittenToReference_ReachesTheCaller(Pass pass) =>
+        Assert.Equal(Methods(FieldSource, "void T_"), MethodsWithFlows(FieldSource, pass));
+
+    [Theory]
+    [InlineData(Pass.Debug, "_text", "Out,Ref")]
+    [InlineData(Pass.Release, "_text", "Out,Ref")]
+    [InlineData(Pass.Debug, "_other", "")]
+    [InlineData(Pass.Release, "_other", "")]
+    public void DataFlows_FieldWrittenToReference_GivesOnlyThatFieldsValue(Pass pass, string stored, string methods)
+    {
+        var source = UnrelatedFieldSource.Replace("_FIELD_", stored, StringComparison.Ordinal);
+
+        Assert.Equal(methods.Split(',', StringSplitOptions.RemoveEmptyEntries), MethodsWithFlows(source, pass));
     }
 
     [Theory]
     [InlineData(Pass.Source)]
     [InlineData(Pass.Release)]
-    public void DataFlows_VisualBasicByRef_WritesTheReceiverAsTheArgument(Pass pass)
+    public void DataFlows_VisualBasicByRef_WritesTheReceiverAsTheArgument(Pass pass) =>
+        Assert.Equal(Methods(VisualBasicSource, "Sub T_"), VisualBasicMethodsWithFlows(VisualBasicSource, pass));
+
+    [Fact]
+    public void DataFlows_VisualBasicFieldWrittenToByRef_ReachesTheCaller() =>
+        Assert.Equal(Methods(VisualBasicFieldSource, "Sub T_"),
+            VisualBasicMethodsWithFlows(VisualBasicFieldSource, Pass.Release));
+
+    private static string[] MethodsWithFlows(string source, Pass pass)
+    {
+        using var tree = new TempTree("by-reference-writes");
+        var path = tree.Root;
+        if (pass == Pass.Source)
+        {
+            File.WriteAllText(Path.Combine(tree.Root, "Program.cs"), source);
+        }
+        else
+        {
+            path = Path.Combine(tree.Root, "App.dll");
+            _ = pass == Pass.Release
+                ? EmitFixture.EmitApplication(path, "App", ("Program.cs", source))
+                : EmitFixture.Emit(tree.Root, "App", source, "Program.cs");
+        }
+
+        return MethodsWithFlows(path);
+    }
+
+    private static string[] VisualBasicMethodsWithFlows(string source, Pass pass)
     {
         using var tree = new TempTree("by-reference-writes-vb");
         var path = tree.Root;
         if (pass == Pass.Source)
         {
-            File.WriteAllText(Path.Combine(tree.Root, "Program.vb"), VisualBasicSource);
+            File.WriteAllText(Path.Combine(tree.Root, "Program.vb"), source);
         }
         else
         {
             path = Path.Combine(tree.Root, "App.dll");
-            EmitFixture.EmitApplicationVisualBasic(path, "App", ("Program.vb", VisualBasicSource));
+            EmitFixture.EmitApplicationVisualBasic(path, "App", ("Program.vb", source));
         }
 
-        Assert.Equal(Methods(VisualBasicSource, "Sub T_"), MethodsWithFlows(path));
+        return MethodsWithFlows(path);
     }
 
     private static string[] Methods(string source, string declaration) => source.Split(declaration)[1..]

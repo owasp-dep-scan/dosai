@@ -170,17 +170,60 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    /// <summary>The sources a return leaves in the by-reference parameters, for the summary.</summary>
-    private static void RecordRefSources(AssemblySummaryState state, AssemblyMethodSummary summary,
+    /// <summary>The sources and fields a return leaves in the by-reference parameters, for the summary.</summary>
+    private static void RecordRefWrites(AssemblySummaryState state, AssemblyMethodSummary summary,
         HashSet<int> byRefArguments, bool hasThis)
     {
         foreach (var argument in byRefArguments)
         {
-            foreach (var source in state.Arguments.GetValueOrDefault(argument)?.Sources ?? [])
+            var parameter = hasThis ? argument - 1 : argument;
+            var written = state.Arguments.GetValueOrDefault(argument);
+            foreach (var source in written?.Sources ?? [])
             {
-                summary.AddRefSource(hasThis ? argument - 1 : argument, source);
+                summary.AddRefSource(parameter, source);
+            }
+
+            foreach (var field in written?.Fields ?? [])
+            {
+                summary.AddRefField(parameter, field);
             }
         }
+    }
+
+    /// <summary>
+    ///     Leaves the fields a callee writes through its by-reference parameters in the slots the call
+    ///     passed. A field of the callee's receiver is one of the caller's own receiver only when the two
+    ///     are the same object.
+    /// </summary>
+    private static void WriteRefFields(AssemblyMethodSummary callee, List<ByRefSlot?> targets,
+        AssemblySummaryState state, bool isOwnReceiver)
+    {
+        foreach (var (parameter, field) in callee.RefFields)
+        {
+            if (targets.ElementAtOrDefault(parameter) is { } slot)
+            {
+                var read = field with { OnReceiver = field.OnReceiver && isOwnReceiver };
+                slot.Write(state, JoinTaint(slot.Read(state), new AssemblySummaryTaint([], [read])));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     What a field that a callee read holds at the call: the value in the object this method created,
+    ///     else the last one this method stored, else, with <paramref name="readsStoredTaint" />, what any
+    ///     method stored.
+    /// </summary>
+    private static AssemblyTaint? CalleeFieldTaint(AssemblyFieldRef field, int? receiverOrigin,
+        AssemblyMethodState state, AssemblyDataFlowContext context, bool readsStoredTaint)
+    {
+        if (field.OnReceiver && receiverOrigin is { } owner &&
+            state.InstanceFields.TryGetValue((owner, field.Symbol), out var instance))
+        {
+            return instance.Taint;
+        }
+
+        if (state.Fields.TryGetValue(field.Symbol, out var local)) return local;
+        return readsStoredTaint && context.TryGetFieldTaint(field.Key, out var stored) ? stored : null;
     }
 
     /// <summary>

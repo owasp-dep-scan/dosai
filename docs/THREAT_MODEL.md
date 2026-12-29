@@ -97,7 +97,7 @@ False positives can occur when:
 False negatives can occur when:
 
 - a lambda is written before the variable that it reads is given the input, in source mode: its body is followed with the values at the place where it is written
-- in assembly mode, a method writes the value of a field to an `out` or `ref` parameter
+- in assembly mode, a method returns a field that is not the backing field of an auto-property, and the input was stored in it by a method other than the caller
 - in source mode, a method stores the input in a static field and a sink is reached with it two or more calls further on: the flow then starts at the method that reads the field, and no slice names the one that stored the input
 - more than 8 sources reach one sink through one value in source mode: each of the first 8 gives a flow, and `Diagnostics` counts such sinks
 - a value is written into a field or an array element that is passed by `ref` or `out`

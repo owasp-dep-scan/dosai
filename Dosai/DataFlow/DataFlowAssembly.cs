@@ -2636,6 +2636,20 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
+            foreach (var (parameter, field) in summary.RefFields)
+            {
+                if (targets.ElementAtOrDefault(parameter) is { } written &&
+                    CalleeFieldTaint(field, receiverOrigin, state, context, readsStoredTaint: true) is { } held)
+                {
+                    var callNode = context.AddNode("CallSummary", member.Name, currentMethod, assemblyPath,
+                        isSource: false, isSink: false, [], null, member.Symbol, member.ContainingType,
+                        member.Symbol, instruction.Offset, member.ReferencedAssembly);
+                    context.AddEdges(held.LastSteps, callNode.Id, "AssemblyInterproceduralReturn", currentMethod,
+                        assemblyPath, instruction.Offset, member.Name);
+                    written.Write(state, JoinTaint(written.Read(state), held.Append(callNode.Id)));
+                }
+            }
+
             var destinationIsMemoryStream = summary.MemoryDestinationParameterIndexes.Any(destinationIndex =>
                 origins.MemoryStreamLoads(instructionIndex, member, destinationIndex) is not null);
             foreach (var sinkParameterIndex in summary.SinkParameterIndexes)
@@ -2741,17 +2755,10 @@ public static partial class DataFlowAnalyzer
             // and run large package bodies into the state budget.
             foreach (var field in summary.ReturnFields)
             {
-                if (field.OnReceiver && receiverOrigin is { } owner && state.InstanceFields.TryGetValue((owner, field.Symbol), out var instance))
+                var readsStoredTaint = field.Symbol.Contains(">k__BackingField", StringComparison.Ordinal);
+                if (CalleeFieldTaint(field, receiverOrigin, state, context, readsStoredTaint) is { } held)
                 {
-                    if (instance.Taint is not null) returnTaints.Add(instance.Taint);
-                }
-                else if (state.Fields.TryGetValue(field.Symbol, out var local))
-                {
-                    if (local is not null) returnTaints.Add(local);
-                }
-                else if (field.Symbol.Contains(">k__BackingField", StringComparison.Ordinal) && context.TryGetFieldTaint(field.Key, out var stored))
-                {
-                    returnTaints.Add(stored);
+                    returnTaints.Add(held);
                 }
             }
 
@@ -3343,7 +3350,7 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Ret)
             {
-                RecordRefSources(state, summary, byRefArguments, hasThis: !isStatic);
+                RecordRefWrites(state, summary, byRefArguments, hasThis: !isStatic);
                 if (state.Stack.Count > 0 && state.Pop() is { } returnTaint)
                 {
                     foreach (var index in returnTaint.ParameterIndexes)
@@ -3563,6 +3570,9 @@ public static partial class DataFlowAnalyzer
                             .OfType<AssemblySummaryTaint>()));
                 }
             }
+
+            WriteRefFields(calleeSummary, targets, state,
+                isOwnReceiver: TaintAt(ReceiverIndex)?.ParameterIndexes.Contains(ReceiverIndex) == true);
 
             foreach (var sinkParameterIndex in calleeSummary.SinkParameterIndexes)
             {
@@ -6257,6 +6267,16 @@ public static partial class DataFlowAnalyzer
             return true;
         }
 
+        /// <summary>Fields whose value the method writes through a by-reference parameter (<c>value = _field</c>).</summary>
+        public List<(int Parameter, AssemblyFieldRef Field)> RefFields { get; } = [];
+
+        public bool AddRefField(int parameter, AssemblyFieldRef field)
+        {
+            if (RefFields.Contains((parameter, field))) return false;
+            RefFields.Add((parameter, field));
+            return true;
+        }
+
         public bool AddSinkField(AssemblyFieldRef field, string category)
         {
             if (SinkFields.Any(existing => existing.Field.Key == field.Key && existing.Category == category)) return false;
@@ -6320,6 +6340,7 @@ public static partial class DataFlowAnalyzer
             foreach (var (parameter, field) in other.FieldStores) changed |= AddFieldStore(parameter, field);
             foreach (var (field, category) in other.SinkFields) changed |= AddSinkField(field, category);
             foreach (var (parameter, source) in other.RefSources) changed |= AddRefSource(parameter, source);
+            foreach (var (parameter, field) in other.RefFields) changed |= AddRefField(parameter, field);
             if (!SinkCategories.SequenceEqual(other.SinkCategories, StringComparer.OrdinalIgnoreCase))
             {
                 SinkCategories.Clear();

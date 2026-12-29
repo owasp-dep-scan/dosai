@@ -214,15 +214,14 @@ public class CorpusTests
         var packageSliceIds = packageSlices.Select(slice => slice.Id).ToHashSet(StringComparer.Ordinal);
         Assert.All(result.WeaknessCandidates.Where(weakness => weakness.SliceId is { } id && packageSliceIds.Contains(id)), weakness => Assert.Equal(TransparencyBuilder.DependencyScope, weakness.Scope));
         Assert.All(result.DangerousApiReachability.Where(api => api.NodeIds.All(id => TransparencyBuilder.IsDependencyNode(nodes[id]))), api => Assert.Equal("Low", api.Confidence));
-        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), so its
-        // reachability is the application's. MailKit's SmtpClient calls were never a pattern sink,
-        // and the copy sinks that carried its old High confidence were in-memory copies (issue
-        // #163). Its flows, like BouncyCastle's, stay inside the packages, and the repro's calls lead
-        // to them, so both are Medium.
+        // The repro's `args` is the address a message is sent to: it passes through MimeKit
+        // (MailboxAddress.Parse) and MailKit's SmtpClient puts it into its RCPT TO command, so the
+        // application's value reaches both. BouncyCastle's flows stay inside the packages, and the
+        // repro's calls lead to them, so it is Medium.
         foreach (var name in new[] { "BouncyCastle.Cryptography", "MailKit", "MimeKit" })
         {
             var package = Assert.Single(result.PackageReachability, package => package.Purl.StartsWith($"pkg:nuget/{name}@", StringComparison.Ordinal));
-            Assert.Equal(name == "MimeKit" ? "High" : "Medium", package.Confidence);
+            Assert.Equal(name == "BouncyCastle.Cryptography" ? "Medium" : "High", package.Confidence);
         }
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
