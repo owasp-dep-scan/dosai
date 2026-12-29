@@ -17,14 +17,14 @@ internal sealed class RevisitLimit(long maxWork)
     /// <summary>For the assembly pass, in instructions and in slots of the states they start from.</summary>
     public const long MaxAssemblyWork = 3_000_000;
 
-    private int _visits;
+    private double _visits;
     private long _work;
 
     /// <summary>Whether the method was left before what it reads stopped changing.</summary>
     public bool IsStopped { get; private set; }
 
-    /// <summary>Counts a visit; false when the method has used up its allowance.</summary>
-    public bool TryVisit()
+    /// <summary>Counts a visit, or the share of one that walks a part; false when the allowance is used up.</summary>
+    public bool TryVisit(double share = 1)
     {
         if (_visits >= MinVisits && _work >= maxWork)
         {
@@ -32,7 +32,7 @@ internal sealed class RevisitLimit(long maxWork)
             return false;
         }
 
-        _visits++;
+        _visits += share;
         return true;
     }
 

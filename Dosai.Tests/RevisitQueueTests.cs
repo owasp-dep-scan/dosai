@@ -44,6 +44,19 @@ public sealed class RevisitQueueTests
         Assert.False(queue.TryBeginNext(out _));
     }
 
+    [Fact]
+    public void TryVisit_HalfOfABody_CountsAsHalfAVisit()
+    {
+        var limit = new RevisitLimit(maxWork: 0);
+        var halves = 0;
+        while (limit.TryVisit(share: 0.5))
+        {
+            halves++;
+        }
+
+        Assert.Equal(2 * RevisitLimit.MinVisits, halves);
+    }
+
     [Theory]
     [InlineData(20, 50)]
     [InlineData(5_000, RevisitLimit.MinVisits)]

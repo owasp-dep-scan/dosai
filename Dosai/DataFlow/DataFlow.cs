@@ -2909,7 +2909,7 @@ public static partial class DataFlowAnalyzer
             {
                 methodRoots.TryAdd(DescribeSymbol(_currentMethod), (operation, model));
             }
-            WalkUntilSettled(operation, () => base.VisitMethodBodyOperation(operation));
+            WalkBody(operation, () => base.VisitMethodBodyOperation(operation));
             _currentMethod = previousMethod;
             _values = previousValues;
         }
@@ -2934,7 +2934,7 @@ public static partial class DataFlowAnalyzer
 
             if (previousMethod is null)
             {
-                WalkUntilSettled(operation, () => base.VisitBlock(operation));
+                WalkBody(operation, () => base.VisitBlock(operation));
             }
             else
             {
@@ -3041,6 +3041,7 @@ public static partial class DataFlowAnalyzer
 
             var previousMethod = _currentMethod;
             _currentMethod = topLevelMain;
+            _values.Length = statementList.Sum(statement => statement.Span.Length);
             try
             {
                 foreach (var statement in statementList)
@@ -3096,7 +3097,7 @@ public static partial class DataFlowAnalyzer
         {
             if (operation.GetVariableInitializer()?.Value is { } initializer)
             {
-                DeriveLocal(operation.Symbol, Derive(initializer));
+                RecordWrite(operation, initializer);
             }
 
             base.VisitVariableDeclarator(operation);
@@ -3128,7 +3129,7 @@ public static partial class DataFlowAnalyzer
             base.VisitDeconstructionAssignment(operation);
         }
 
-        public override void VisitForEachLoop(IForEachLoopOperation operation)
+        public override void VisitForEachLoop(IForEachLoopOperation operation) => WalkUntilSettled(operation, () =>
         {
             var derivation = Derive(operation.Collection);
             foreach (var local in DeclaredOrReferencedLocals(operation.LoopControlVariable))
@@ -3137,7 +3138,7 @@ public static partial class DataFlowAnalyzer
             }
 
             base.VisitForEachLoop(operation);
-        }
+        });
 
         public override void VisitIsPattern(IIsPatternOperation operation)
         {
@@ -3312,12 +3313,19 @@ public static partial class DataFlowAnalyzer
             summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) ||
             summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
 
+        private void RecordWrite(IOperation target, IOperation value)
+        {
+            _values.CurrentAssignment = new Assignment(target, value);
+            Store(target, value);
+            _values.CurrentAssignment = null;
+        }
+
         /// <summary>
         ///     Records what an assignment writes: a local takes the value's derivation, and a
         ///     receiver member (<c>this.field</c>, a static, an auto property) records which
         ///     parameters are stored into it and which sources it is assigned from.
         /// </summary>
-        private void RecordWrite(IOperation target, IOperation value)
+        private void Store(IOperation target, IOperation value)
         {
             if (_currentMethod is null)
             {
@@ -3337,12 +3345,12 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            if (stripped is IDeclarationExpressionOperation or ITupleOperation)
+            if (stripped is IVariableDeclaratorOperation or IDeclarationExpressionOperation or ITupleOperation)
             {
                 var derivation = Derive(value);
-                foreach (var tupleLocal in DeclaredOrReferencedLocals(stripped))
+                foreach (var declared in DeclaredOrReferencedLocals(stripped))
                 {
-                    DeriveLocal(tupleLocal, derivation);
+                    DeriveLocal(declared, derivation);
                 }
 
                 return;
