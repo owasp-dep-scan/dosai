@@ -64,6 +64,13 @@ public sealed class SameNamedMemberFlowTests
         interface ITask { string Order { get; set; } void Load() { Order = Console.ReadLine(); } }
         class Task : ITask { public string Order { get; set; } = ""; }
 
+        class Loader(string tool)
+        {
+            public string Tool => tool;
+            public void Load() { tool = Console.ReadLine(); }
+        }
+        class Starter(string tool) { public string Used => tool; }
+
         class Login
         {
             public string User = "", Place = "", Mode = "", Host = "";
@@ -141,6 +148,10 @@ public sealed class SameNamedMemberFlowTests
         static void Case8() { var upload = new Upload(); upload.Load(); Process.Start(upload.Heading); }
         static void Case9() { var task = new Task(); ((ITask)task).Load(); Process.Start(task.Order); }
 
+        // A parameter of a primary constructor is a member of its type alone.
+        static void Case10() { var loader = new Loader("ls"); loader.Load(); Process.Start(loader.Tool); }
+        static void Case11() { new Loader("ls").Load(); Process.Start(new Starter("ls").Used); }
+
         // A member that a method assigns on another object. Login, Booking and Feed assign a source to one of that
         // name.
         static void Case12() { var session = new Session(); Ask(session); Process.Start(session.User); }
@@ -180,7 +191,7 @@ public sealed class SameNamedMemberFlowTests
         }
         """;
 
-    private static readonly int[] WithFlow = [2, 3, 4, 5, 8, 9, 12, 13, 14, 15, 17, 21, 23, 24];
+    private static readonly int[] WithFlow = [2, 3, 4, 5, 8, 9, 10, 12, 13, 14, 15, 17, 21, 23, 24];
 
     // No type assigns a source to an Alias of its own.
     private static readonly int[] Missed = [17];

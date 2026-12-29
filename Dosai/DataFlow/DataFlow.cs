@@ -3208,7 +3208,7 @@ public static partial class DataFlowAnalyzer
                         }
                         else if (ReceiverMemberOf(current, _currentMethod) is { } captured)
                         {
-                            derivation.Members.Add(captured);
+                            DeriveMember(captured, derivation);
                         }
 
                         break;
@@ -3217,18 +3217,7 @@ public static partial class DataFlowAnalyzer
                         break;
                     case IFieldReferenceOperation or IPropertyReferenceOperation
                         when ReceiverMemberOf(current, _currentMethod) is { } member:
-                        derivation.Members.Add(member);
-                        if (_values.TryReadMember(member.Key, out var storedParameters))
-                        {
-                            derivation.Parameters.UnionWith(storedParameters);
-                        }
-
-                        memberFacts?.AddReader(member, DescribeSymbol(_currentMethod));
-                        if (memberFacts?.SourcesOf(member) is { } memberSources)
-                        {
-                            derivation.AddSources(memberSources.Categories, memberSources.Confidence);
-                        }
-
+                        DeriveMember(member, derivation);
                         if (current is IPropertyReferenceOperation { Property.GetMethod: { } getter } && TryGetCalleeSummary(getter, out var getterSummary))
                         {
                             derivation.Members.UnionWith(getterSummary.ReturnMembers);
@@ -3274,6 +3263,22 @@ public static partial class DataFlowAnalyzer
             return result;
         }
 
+        /// <summary>A member holds what this method stored there and what any method assigns to it.</summary>
+        private void DeriveMember(ReceiverMember member, Derivation derivation)
+        {
+            derivation.Members.Add(member);
+            if (_values.TryReadMember(member.Key, out var storedParameters))
+            {
+                derivation.Parameters.UnionWith(storedParameters);
+            }
+
+            memberFacts?.AddReader(member, DescribeSymbol(_currentMethod!));
+            if (memberFacts?.SourcesOf(member) is { } sources)
+            {
+                derivation.AddSources(sources.Categories, sources.Confidence);
+            }
+        }
+
         private bool TryGetCalleeSummary(IMethodSymbol method, out DataFlowMethodSummary summary) =>
             summaries.TryGetValue(DescribeSymbol(StaticForm(method)), out summary!) ||
             summaries.TryGetValue(DescribeSymbol(StaticForm(method).OriginalDefinition), out summary!);
@@ -3298,6 +3303,18 @@ public static partial class DataFlowAnalyzer
             }
 
             var stripped = Strip(target);
+            if (ReceiverMemberOf(stripped, _currentMethod) is { } member)
+            {
+                RecordMemberWrite(member, Derive(value));
+                return;
+            }
+
+            if (TreeMemberOf(stripped) is { } outside)
+            {
+                RecordOutsideWrite(outside, Derive(value));
+                return;
+            }
+
             if (stripped is ILocalReferenceOperation local)
             {
                 DeriveLocal(local.Local, Derive(value));
@@ -3323,17 +3340,6 @@ public static partial class DataFlowAnalyzer
                 {
                     DeriveLocal(declared, derivation);
                 }
-
-                return;
-            }
-
-            if (stripped is IMemberReferenceOperation && ReceiverMemberOf(stripped, _currentMethod) is { } member)
-            {
-                RecordMemberWrite(member, Derive(value));
-            }
-            else if (TreeMemberOf(stripped) is { } outside)
-            {
-                RecordOutsideWrite(outside, Derive(value));
             }
         }
 
@@ -4472,7 +4478,7 @@ public static partial class DataFlowAnalyzer
                         typeName: GetSymbolType(symbol),
                         code: SafeSyntaxText.Text(argument.Syntax));
                     forwardedNode.Properties[ForwardedHeaders.HeaderProperty] = ForwardedHeaders.HeaderOf(forwardedTryGetValue)!;
-                    _flow.Taint(SymbolKey(symbol), new TaintTrace([forwardedNode.Id], forwardedTryGetValue.TaintKinds, []));
+                    _flow.Taint(WrittenKey(argument, symbol), new TaintTrace([forwardedNode.Id], forwardedTryGetValue.TaintKinds, []));
                 }
 
                 return;
@@ -4485,9 +4491,9 @@ public static partial class DataFlowAnalyzer
                 .ToList();
             if (sanitizers.Count > 0)
             {
-                foreach (var (_, symbol) in writeBacks)
+                foreach (var (argument, symbol) in writeBacks)
                 {
-                    _flow.Forget(SymbolKey(symbol!));
+                    _flow.Forget(WrittenKey(argument, symbol!));
                 }
 
                 if (inTaint is not null)
@@ -4502,17 +4508,18 @@ public static partial class DataFlowAnalyzer
                 Combine([inTaint, ReferenceInputTaint(summary, arguments, writeBack.Argument)]));
             foreach (var ((argument, symbol), taint) in writeBacks.Zip(written))
             {
+                var key = WrittenKey(argument, symbol!);
                 if (taint is not null)
                 {
-                    _flow.Taint(SymbolKey(symbol!), PassedOut(taint, argument, symbol!));
+                    _flow.Taint(key, PassedOut(taint, argument, symbol!));
                 }
                 else if (PassedOutSource(summary, argument, symbol!) is { } source)
                 {
-                    _flow.Taint(SymbolKey(symbol!), source);
+                    _flow.Taint(key, source);
                 }
                 else if (IsOutParameter(argument.Parameter))
                 {
-                    _flow.Overwrite(SymbolKey(symbol!));
+                    _flow.Overwrite(key);
                 }
             }
         }
@@ -4978,7 +4985,8 @@ public static partial class DataFlowAnalyzer
             }
 
             var taintKey = TaintKey(target) ?? SymbolKey(symbol);
-            var isMemberStore = Strip(target) is IFieldReferenceOperation or IPropertyReferenceOperation { Property.IsIndexer: false };
+            var isMemberStore = IsCapturedConstructorParameter(Strip(target)) || Strip(target) is
+                IFieldReferenceOperation or IPropertyReferenceOperation { Property.IsIndexer: false };
             if (valueTaint is not { } taint)
             {
                 if (taintKey != SymbolKey(symbol)) _flow.Forget(SymbolKey(symbol));
@@ -5143,9 +5151,6 @@ public static partial class DataFlowAnalyzer
                 PropagateInitializer(receiverKey, initializer);
             }
         }
-
-        private static bool IsPrimaryConstructor(IMethodSymbol constructor) =>
-            constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax);
 
         private void PropagateInitializer(string receiverKey, IObjectOrCollectionInitializerOperation initializer)
         {
@@ -5354,6 +5359,8 @@ public static partial class DataFlowAnalyzer
             {
                 IFieldReferenceOperation field => ((ISymbol?)field.Field, field.Instance),
                 IPropertyReferenceOperation { Property.IsIndexer: false } property => (property.Property, property.Instance),
+                IParameterReferenceOperation parameter when IsCapturedConstructorParameter(parameter) =>
+                    (parameter.Parameter, null),
                 _ => (null, null)
             };
             if (member is null)
@@ -6205,7 +6212,7 @@ public static partial class DataFlowAnalyzer
                 return new TaintTrace([sourceNode.Id], matchedSourcePatterns.SelectMany(pattern => pattern.TaintKinds.Count > 0 ? pattern.TaintKinds : [pattern.Category ?? "user-input"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), []);
             }
 
-            if (operation is IFieldReferenceOperation or IPropertyReferenceOperation && MemberReadTaint(operation) is { } memberReadTaint)
+            if (MemberReadTaint(operation) is { } memberReadTaint)
             {
                 return Combine([memberReadTaint, Combine(operation.ChildOperations.Select(GetTaint))]);
             }
@@ -6610,12 +6617,18 @@ public static partial class DataFlowAnalyzer
 
         private static string SymbolKey(ISymbol symbol) => DescribeSymbol(symbol);
 
-        private static string? TaintKey(IOperation operation)
+        private bool IsCapturedConstructorParameter(IOperation operation) =>
+            operation is IParameterReferenceOperation && _currentMethod is not null &&
+            ReceiverMemberOf(operation, _currentMethod) is not null;
+
+        private string? TaintKey(IOperation operation)
         {
             operation = Strip(operation);
             return operation switch
             {
                 ILocalReferenceOperation local => SymbolKey(local.Local),
+                IParameterReferenceOperation parameter when IsCapturedConstructorParameter(parameter) =>
+                    $"{SymbolKey(parameter.Parameter)}@this",
                 IParameterReferenceOperation parameter => SymbolKey(parameter.Parameter),
                 IFieldReferenceOperation field => MemberTaintKey(field.Field, field.Instance),
                 IPropertyReferenceOperation property => MemberTaintKey(property.Property, property.Instance),
@@ -7475,13 +7488,18 @@ public static partial class DataFlowAnalyzer
             IPropertyReferenceOperation { Property.IsIndexer: false } property =>
                 MemberOn(property.Property, property.Instance),
             IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } constructor } parameter
-                when !SymbolEqualityComparer.Default.Equals(constructor, currentMethod) => MemberOf(parameter.Parameter),
+                when !SymbolEqualityComparer.Default.Equals(constructor, currentMethod) &&
+                     IsPrimaryConstructor(constructor) => MemberOf(parameter.Parameter),
             _ => null
         };
 
         static ReceiverMember? MemberOn(ISymbol member, IOperation? instance) =>
             member.IsStatic || IsOwnReceiver(instance) ? MemberOf(member) : null;
     }
+
+    private static bool IsPrimaryConstructor(IMethodSymbol constructor) =>
+        constructor.DeclaringSyntaxReferences.Any(reference =>
+            reference.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax);
 
     private static readonly ConditionalWeakTable<ISymbol, StrongBox<ReceiverMember>> Members = [];
 

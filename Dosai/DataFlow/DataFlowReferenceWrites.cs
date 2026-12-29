@@ -117,7 +117,14 @@ public static partial class DataFlowAnalyzer
                     RecordPassedOnInputs(parameter, index, target, callee, argument.Index, arguments, derivation);
                 }
 
-                DeriveLocal(written, derivation);
+                if (ReceiverMemberOf(argument.Value, _currentMethod) is { } member)
+                {
+                    RecordMemberWrite(member, derivation);
+                }
+                else
+                {
+                    DeriveLocal(written, derivation);
+                }
             }
         }
 
@@ -189,6 +196,9 @@ public static partial class DataFlowAnalyzer
 
     private sealed partial class DataFlowOperationWalker
     {
+        private string WrittenKey(CallArgument argument, ISymbol written) =>
+            IsCapturedConstructorParameter(Strip(argument.Value)) ? TaintKey(argument.Value)! : SymbolKey(written);
+
         /// <summary>A value that a callee passes back through an argument, with a step for that argument.</summary>
         private TaintTrace PassedOut(TaintTrace taint, CallArgument argument, ISymbol written)
         {
