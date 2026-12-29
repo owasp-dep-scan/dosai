@@ -48,6 +48,31 @@ jobs:
     - name: Unit tests
       run: dotnet test --no-build Dosai.sln
 
+  # Runs dosai on the packages that defects were reported on (Dosai.Tests/Corpus/cases.json). The
+  # projects of that list are too large for a pull request: reported-defects.yml runs them by hand.
+  reported-defects:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      DOSAI_CORPUS_DIR: ${{ github.workspace }}/corpus
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+        dotnet-quality: ${{ env.DOTNET_QUALITY }}
+    - name: Build
+      run: dotnet build ./Dosai --output "$RUNNER_TEMP/dosai"
+    - name: Download the packages
+      run: python3 Dosai.Tests/Corpus/cases.py fetch --group package
+    - name: Check the reports
+      run: python3 Dosai.Tests/Corpus/cases.py check --group package --dosai "$RUNNER_TEMP/dosai/Dosai"
+
   # File locking and path semantics differ on Windows. A job of its own and not a matrix, which
   # would rename the unit-tests check that main requires.
   unit-tests-windows:

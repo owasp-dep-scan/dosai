@@ -4,9 +4,44 @@
 outside the repository, by default in `~/sandbox/dosai-corpus`. Set `DOSAI_CORPUS_DIR` to keep
 the corpus somewhere else; both the tests and `setup.sh` read it. The value must be an absolute
 path, surrounding white space is ignored and a leading `~` is expanded to your home directory. An
-unset, empty or blank variable means the default. The tests self-skip when the corpus is absent,
-so CI environments without the corpus stay green - but new analysis features should be validated
-against these apps before release.
+unset, empty or blank variable means the default. The tests skip when the corpus is absent, and
+no CI job runs `setup.sh`, so new analysis features should be validated against these apps before
+release.
+
+## Packages and projects that defects were reported on
+
+`cases.json` lists public packages and projects on which dosai once went wrong, each at a fixed
+version or commit, and `cases.py` runs any build of dosai on them. It needs Python 3.10 or later, Git
+and the .NET SDK, and keeps its files in the same corpus directory:
+
+```bash
+dotnet build ./Dosai --output /tmp/dosai
+python3 Dosai.Tests/Corpus/cases.py fetch --group package
+python3 Dosai.Tests/Corpus/cases.py check --group package --dosai /tmp/dosai/Dosai
+```
+
+The cases of the group `package` are small, and the `reported-defects` job of `test.yml` checks them on
+every pull request. The group `project` holds whole repositories. The `reported defects` workflow, which
+is started by hand from the Actions page, checks each of them with the chosen branch, then compares the
+reports with those of another branch, tag or commit and keeps the rows that differ as an artifact.
+`compare --base OLD --head NEW --out DIRECTORY` does the same locally. Unlike the corpus tests, a case whose
+files are missing fails. A Git checkout that is already there is used when it is at the commit of the case;
+otherwise `fetch` stops and leaves it alone.
+
+A case has these fields:
+
+- `id`, `group` and `reports`, the issues and pull requests it comes from.
+- `directory`, below the corpus directory, and `source`: either `packages` with an `id`, a `version` and
+  the `files` to unpack, or a `repository` with a full `commit` and, for a large one, the `paths` to fetch.
+- `prepare`, the commands that restore or build it. `{directory}` stands for the directory of the case.
+- `runs`, each with a dosai `command`, its `arguments`, a `path` below the directory, and what to `expect`.
+
+An expectation counts the rows of one section of the report, such as `MethodCalls`, `CallGraph.Edges` or
+`Diagnostics`. `where` gives a regular expression for each property a row must match, and `count` says how
+many rows there must be: `== 0`, `>= 1` or `<= 5`. In `Slices`, `Source` and `Sink` stand for the nodes
+themselves, as in `Sink.Symbol`. `why` says what was wrong. Write an expectation that fails on a version
+with the defect, and check that it does with a released binary. Prefer the row the report was about to a
+total, which changes with every improvement.
 
 ## Setup
 

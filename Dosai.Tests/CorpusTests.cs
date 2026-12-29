@@ -853,6 +853,24 @@ public class CorpusTests
         Assert.Equal(Greet(Path.Combine(path, "Lib")), Greet(path));
     }
 
+    // Issue #127's repro: each project binds against the base framework of its own target, so
+    // TimeSpan.FromSeconds(5) is the long overload of .NET 10 and the double one of .NET Framework.
+    [SkippableTheory]
+    [InlineData("plain", "System.Runtime, Version=10.0.0.0", "System.TimeSpan.FromSeconds(long)")]
+    [InlineData("detected", "System.Runtime, Version=10.0.0.0", "System.TimeSpan.FromSeconds(long)")]
+    [InlineData("legacy", "mscorlib, Version=4.0.0.0", "System.TimeSpan.FromSeconds(double)")]
+    public void Corpus_Issue127Tfm_CallsBindAgainstTheFrameworkOfTheTarget(string project, string assembly, string method)
+    {
+        var path = CorpusLocation.PathOrSkip($"issue127-tfm/{project}");
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
+
+        var call = Assert.Single(slice.MethodCalls!, call =>
+            call.FileName == "Probe.cs" && call.CalledMethod?.Contains("FromSeconds", StringComparison.Ordinal) == true);
+        Assert.Equal(method, call.CalledMethod);
+        Assert.StartsWith(assembly, call.Assembly, StringComparison.Ordinal);
+    }
+
     // Issue #106: crypto takes the methods and data-flow reports written for the same tree
     // instead of analysing it again; what it reports does not change.
     [SkippableFact]

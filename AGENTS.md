@@ -106,6 +106,9 @@ dotnet test ./Dosai.sln
   (issue #116).
 - Give every fix a test that runs in CI. A test that reads the applications from
   `Dosai.Tests/Corpus/setup.sh` is skipped there, because no job runs that script.
+- When a defect was reported on a public package or project, add it to
+  `Dosai.Tests/Corpus/cases.json` too. CI checks the packages of that list on every pull request,
+  and the `reported defects` workflow, which is started by hand, checks the projects.
 - Test what the documentation and the comments promise, with the case most likely to break it
   (issue #162).
 - Correct a comment, or a sentence in `docs/` or in this file, that the change makes false in the
