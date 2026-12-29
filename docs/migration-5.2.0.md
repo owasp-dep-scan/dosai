@@ -113,6 +113,20 @@ categories and the argument index, and each claimed key carries the claimed sink
 span. Reports of built trees carry fewer duplicate `Slices`; a tree that is only parsed is
 unchanged.
 
+## One slice per flow into a call in source (fix)
+
+The source pass checks a call for sinks by its symbol and by its text, and it used to check the text of
+an assigned value as well. `var stream = System.IO.File.Create(path);` therefore gave two slices, one with
+the argument `path` and one with the argument `System.IO.File.Create(path)` and always the index 0. The
+second one is gone. It could also name an argument that a pattern's `SinkParameters` leaves out, or a flow
+that a sanitizer ends at the call, and those slices are gone too. The text of an assigned value still
+decides when no call in it does, such as for a value stored by an object initializer.
+
+A source that is read inside a sink call, as in `File.Delete(Console.ReadLine())`, was a new node each time
+the call was checked, and could start a slice each time. It is now one node, so reports have fewer
+`Nodes` and `Edges` as well. A suppression whose key ends in the text of a whole assigned call matches
+nothing any more; use the text of the argument.
+
 ## The source pass reports every sink a value reaches (behavioral)
 
 The source pass told two slices apart by their source, sink category, argument index and

@@ -4702,6 +4702,15 @@ public static partial class DataFlowAnalyzer
         private readonly UnboundCallMemo unboundCallMemo = new();
         private Func<IMethodSymbol, bool>? inCallerProject;
 
+        /// <summary>The candidates of an operation that did not bind; null when it is not written as a call.</summary>
+        private UnboundCall? ClassifyUnbound(IOperation operation, bool lateBound)
+        {
+            if (!UnboundCalls.IsCallShape(operation.Syntax)) return null;
+            inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, sourceFilePath);
+            return UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound,
+                unboundCallMemo, inCallerProject);
+        }
+
         /// <summary>
         ///     A call that did not bind cleanly but whose candidates Roslyn named (issue #144): an
         ///     argument the compilation cannot type, or a late-bound <c>dynamic</c> call. The sink
@@ -4713,14 +4722,7 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private bool ProcessCandidateSink(IOperation operation, bool lateBound)
         {
-            if (!UnboundCalls.IsCallShape(operation.Syntax))
-            {
-                return false;
-            }
-
-            inCallerProject ??= UnboundCalls.CallerProjectFilter(basePath, sourceFilePath);
-            var call = UnboundCalls.Classify(model, operation.Syntax, Dosai.FormatMethodSignature, lateBound, unboundCallMemo, inCallerProject);
-            if (call.Candidates.Count == 0)
+            if (ClassifyUnbound(operation, lateBound) is not { Candidates.Count: > 0 } call)
             {
                 return false;
             }
@@ -4955,22 +4957,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            var valueText = _patternIndex.SinkCodeLike.Count == 0 ? null : SyntaxText(value.Syntax);
-            var matchedSinkPatterns = valueText is null ? [] : MatchCode(valueText, SinkCodeFor(value)).ToList();
-            if (matchedSinkPatterns.Count > 0)
-            {
-                var sinkNode = graph.AddNode("Sink", GetOperationName(value), value, model, basePath, sourceFilePath, _currentMethod,
-                    isSource: false,
-                    isSink: true,
-                    matchedPatterns: matchedSinkPatterns,
-                    category: matchedSinkPatterns.FirstOrDefault()?.Category,
-                    symbol: GetOperationSymbol(value),
-                    typeName: Normalize(value.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty),
-                    code: valueText);
-                graph.AddEdges(taint.LastSteps, sinkNode.Id, "SinkExpression", value.Syntax, sourceFilePath, symbol.Name);
-                graph.AddSlice(taint, sinkNode, matchedSinkPatterns.FirstOrDefault(), valueText, 0);
-            }
-
+            ProcessValueTextSink(symbol, value, taint);
             var assignmentNode = graph.AddNode("Assignment", symbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(syntax));
             graph.AddEdges(taint.LastSteps, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
             _flow.Taint(SymbolKey(symbol), taint.Append(assignmentNode.Id));
@@ -7140,7 +7127,9 @@ public static partial class DataFlowAnalyzer
         public DataFlowNode AddNode(string kind, string name, SyntaxNode syntax, SemanticModel model, string basePath, string sourceFilePath, IMethodSymbol? method, bool isSource, bool isSink, IReadOnlyCollection<DataFlowPattern> matchedPatterns, string? category, string? symbol = null, string? typeName = null, string? code = null)
         {
             var place = (syntax, kind, name, symbol);
-            if (_repeats > 0 && _nodesOfRoot.TryGetValue(place, out var known))
+            // Every sink check of a call, and of each call around it, reads the arguments again. What a value
+            // starts from is one place in the code all the same.
+            if ((_repeats > 0 || isSource) && _nodesOfRoot.TryGetValue(place, out var known))
             {
                 return known;
             }

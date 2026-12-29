@@ -472,7 +472,8 @@
     "id": "issue162-lubelog",
     "group": "project",
     "reports": [
-      "https://github.com/owasp-dep-scan/dosai/issues/162"
+      "https://github.com/owasp-dep-scan/dosai/issues/162",
+      "https://github.com/owasp-dep-scan/dosai/pull/203"
     ],
     "directory": "issue162-lubelog/repo",
     "source": {
@@ -502,6 +503,30 @@
             },
             "count": "== 1",
             "why": "a flow that both passes find on a built tree was reported twice"
+          },
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "^Controllers/FilesController\\.cs$",
+              "Source.LineNumber": "^124$",
+              "Sink.Path": "^Controllers/FilesController\\.cs$",
+              "Sink.LineNumber": "^126$",
+              "Sink.Symbol": "^System\\.IO\\.File\\.Create\\("
+            },
+            "count": "== 1",
+            "why": "the source pass reported the flow into an assigned call twice"
+          },
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "^Controllers/APIController\\.cs$",
+              "Source.LineNumber": "^485$",
+              "Sink.Path": "^Controllers/APIController\\.cs$",
+              "Sink.LineNumber": "^487$",
+              "Sink.Symbol": "^System\\.IO\\.File\\.Create\\("
+            },
+            "count": "== 1",
+            "why": "the source pass reported the flow into an assigned call twice"
           }
         ]
       }
