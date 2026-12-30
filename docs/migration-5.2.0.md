@@ -441,6 +441,9 @@ plus the diagnostics additions.
   name, since any type may implement it. A member that only shares the name of such a member still
   counts when a method assigns a source to it on another object, as in
   `session.User = Console.ReadLine()`.
+- `Request.Form`, `Request.Cookies` and `Request.Params` of classic ASP.NET are `http` sources where
+  `System.Web` binds. The patterns that name them match no member of `System.Web`, so these three
+  started no flow there, where `Request.QueryString` and, in C#, `Request["name"]` did.
 - A `nameof` operand is no source and carries no taint, and the names inside `nameof` match no
   source `Code` pattern. A Visual Basic extension method that is called on its receiver hands its
   callers the same flows as one called by its full name. `dataflows` no longer ends with an `ArgumentNullException` on the
