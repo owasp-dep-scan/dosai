@@ -293,8 +293,8 @@ may be kept under another name, and in a Visual Basic method that uses `On Error
 The caller's variable keeps what it held before the call, even when the method writes a constant:
 an override, an exception or an alias can leave the old value in place. A source that a method
 writes into such a parameter reaches the caller, also through a second method that passes the
-parameter on. When the caller passes a field, only the source pass follows it, and only in the
-method that passes the field. Neither pass follows it into an array element.
+parameter on. When the caller passes a field, only the source pass can follow it. An array element
+that is passed this way can be missed by both passes.
 
 The assembly pass lost the value of a field that a method writes to such a parameter, as in
 `void Read(out string value) { value = _text; }`. The caller's variable now gets what the field
@@ -347,8 +347,8 @@ Flows through a parameter that its own method assigns are found in more shapes. 
 follows a swap by tuple assignment, `??=`, a value that goes through a field and back, a value
 assigned later in a loop, one that a call writes into a local by `out`, and one that a call moves from
 one `ref` argument to another. The assembly pass follows a local or parameter that a method passes on by
-`ref`, and a value that it stores in a field and reads back. A field or an array element that is
-itself passed by `ref` is still not followed.
+`ref`, and a value that it stores in a field and reads back. It still does not follow a field or
+an array element that is itself passed by `ref`.
 
 The method summaries of the source pass follow a value into a `StringBuilder`, a collection or an
 array and out of it again, as in `made.Append(text); text = made.ToString();`, also when the
@@ -439,8 +439,15 @@ plus the diagnostics additions.
   member. The source pass went by its name alone, so `FileName` in one class made every `FileName` a
   source. It now goes by the type that declares the member, and for a member of an interface by the
   name, since any type may implement it. A member that only shares the name of such a member still
-  counts when a method assigns a source to it on another object, as in
-  `session.User = Console.ReadLine()`.
+  counts when a source comes into it on another object: in an assignment such as
+  `session.User = Console.ReadLine()`, through a constructor or a helper that stores its parameter
+  there, through an `out` or `ref` argument of a method in the tree, or as an entry of the collection
+  that the member holds. It also counts when its own type copies it from another object, as in
+  `User = login.User`. A source that comes in through a reference of an interface type can be missed
+  where the member is read through the class.
+- A field that a method of the tree fills from a source through an `out` or `ref` argument is also a
+  source for the other methods of its type in the source pass, as in `Read(out _name)` before another
+  method runs `Process.Start(_name)`.
 - `Request.Form`, `Request.Cookies` and `Request.Params` of classic ASP.NET are `http` sources where
   `System.Web` binds. The patterns that name them match no member of `System.Web`, so these three
   started no flow there, where `Request.QueryString` and, in C#, `Request["name"]` did.

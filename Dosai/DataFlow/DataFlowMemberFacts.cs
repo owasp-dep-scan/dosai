@@ -23,7 +23,15 @@ internal readonly record struct ReceiverMember(string Key, string Declared, bool
 internal sealed record MemberOrigin(string FilePath, SyntaxNode Anchor, IMethodSymbol? Owner);
 
 /// <param name="Confidence">The lowest confidence of the patterns behind the categories (issue #167).</param>
-internal sealed record MemberSources(IReadOnlyList<string> Categories, string Confidence, MemberOrigin? Origin);
+internal sealed record MemberSources(IReadOnlyList<string> Categories, string Confidence, MemberOrigin? Origin)
+{
+    public static MemberSources None { get; } = new([], "Medium", Origin: null);
+
+    public MemberSources With(MemberSources other) => new(
+        [.. Categories.Union(other.Categories, StringComparer.Ordinal)],
+        TransparencyBuilder.LowerConfidence(Confidence, other.Confidence),
+        Origin ?? other.Origin);
+}
 
 /// <summary>
 ///     Facts about fields and properties that hold across methods. A member assigned from a
@@ -33,7 +41,10 @@ internal sealed record MemberSources(IReadOnlyList<string> Categories, string Co
 internal sealed class DataFlowMemberFacts
 {
     private readonly Dictionary<string, MemberSources> _sources = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _namesWithSource = new(StringComparer.Ordinal);
     private HashSet<string> _grown = new(StringComparer.Ordinal);
+
+    public StoredArguments StoredArguments { get; } = new();
 
     /// <summary>The methods that read each fact, which a new source in it concerns.</summary>
     public Dictionary<string, HashSet<string>> Readers { get; } = new(StringComparer.Ordinal);
@@ -51,27 +62,22 @@ internal sealed class DataFlowMemberFacts
         }
     }
 
-    public void AddSources(ReceiverMember member, IReadOnlyCollection<string> categories, string confidence)
+    public void AddSources(ReceiverMember member, MemberSources sources)
     {
-        if (categories.Count == 0)
+        if (sources.Categories.Count == 0)
         {
             return;
         }
 
+        _namesWithSource.Add(NameOf(member));
         foreach (var fact in FactsWritten(member))
         {
-            var held = _sources.GetValueOrDefault(fact) ?? new MemberSources([], "Medium", Origin: null);
-            var all = held.Categories.Union(categories, StringComparer.Ordinal).ToList();
-            if (all.Count > held.Categories.Count)
+            var held = _sources.GetValueOrDefault(fact, MemberSources.None);
+            var all = _sources[fact] = held.With(sources);
+            if (all.Categories.Count > held.Categories.Count)
             {
                 _grown.Add(fact);
             }
-
-            _sources[fact] = held with
-            {
-                Categories = all,
-                Confidence = TransparencyBuilder.LowerConfidence(held.Confidence, confidence)
-            };
         }
     }
 
@@ -93,15 +99,19 @@ internal sealed class DataFlowMemberFacts
         {
             if (_sources.TryGetValue(fact, out var held))
             {
-                found = found is null ? held : Join(found, held);
+                found = found?.With(held) ?? held;
             }
         }
 
         return found;
     }
 
-    /// <summary>Whether a member of that name took a source, whichever type declares it.</summary>
-    public bool HasSourceByName(ReceiverMember member) => _sources.ContainsKey(OfAnyType(member));
+    public MemberSources SourcesOf(IEnumerable<ReceiverMember> members) =>
+        members.Select(SourcesOf).OfType<MemberSources>()
+            .Aggregate(MemberSources.None, (all, sources) => all.With(sources));
+
+    /// <summary>Whether a member of that name took a source, whichever type declares it and static or not.</summary>
+    public bool HasSourceByName(ReceiverMember member) => _namesWithSource.Contains(NameOf(member));
 
     /// <summary>The facts that took a new source since the last call.</summary>
     public HashSet<string> TakeGrown()
@@ -110,11 +120,6 @@ internal sealed class DataFlowMemberFacts
         _grown = new HashSet<string>(StringComparer.Ordinal);
         return grown;
     }
-
-    private static MemberSources Join(MemberSources first, MemberSources second) => new(
-        [.. first.Categories.Union(second.Categories, StringComparer.Ordinal)],
-        TransparencyBuilder.LowerConfidence(first.Confidence, second.Confidence),
-        first.Origin ?? second.Origin);
 
     // A value assigned through an interface may be read from every member of that name, and one assigned to any of them
     // may be read through the interface.
@@ -127,4 +132,9 @@ internal sealed class DataFlowMemberFacts
     private static string ThroughInterface(ReceiverMember member) => $"interface:{member.Key}";
 
     private static string OfAnyType(ReceiverMember member) => $"any:{member.Key}";
+
+    private static string NameOf(ReceiverMember member) =>
+        member.Key.StartsWith(DataFlowAnalyzer.GlobalMemberPrefix, StringComparison.Ordinal)
+            ? member.Key[DataFlowAnalyzer.GlobalMemberPrefix.Length..]
+            : member.Key;
 }

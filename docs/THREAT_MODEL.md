@@ -100,9 +100,11 @@ False negatives can occur when:
 - in assembly mode, a method returns a field that is not the backing field of an auto-property, and the input was stored in it by a method other than the caller
 - in source mode, a method stores the input in a static field and a sink is reached with it two or more calls further on: the flow then starts at the method that reads the field, and no slice names the one that stored the input
 - more than 8 sources reach one sink through one value in source mode: each of the first 8 gives a flow, and `Diagnostics` counts such sinks
-- a value is written into a field or an array element that is passed by `ref` or `out`
+- in assembly mode, a value is written into a field or an array element that is passed by `ref` or `out`
+- in source mode, a value is written into an array element that is passed by `ref` or `out`
+- in source mode, a method outside the tree writes the input into a field that is passed to it by `ref` or `out` (`Interlocked.Exchange(ref _name, input)`)
 - in source mode, a primary constructor hands the input to its base class (`class Sized(string text) : Base(text)`)
-- in source mode, the input is assigned to a member of an object that is then passed on (`job.Tool = input; Start(job)`). An object initializer (`new Job { Tool = input }`) is followed
+- in source mode, the input comes into a member of an object that is then passed on (`job.Tool = input; Start(job)`). An object initializer (`new Job { Tool = input }`) is followed
 - in assembly mode, a method puts its argument into a builder or a collection and uses that in the same method, or puts it into one that the caller passed
 - a method gives a member a value without input and then calls another method that stores the input in it (`_text = ""; Load(); Run(_text)`)
 - flow crosses method boundaries that summaries do not model; summaries iterate to a fixpoint whatever the length of a call chain, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than wrappers. The repeated visits to one method end when they have cost a fixed amount of work, and `Diagnostics` then has a line that ends in `flows through them may be missing`

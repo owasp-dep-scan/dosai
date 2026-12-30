@@ -135,14 +135,23 @@ public static partial class DataFlowAnalyzer
                 _members.Clear();
                 foreach (var held in _locals.Values)
                 {
-                    held.Parameters.Clear();
+                    held.ForgetParameters();
                 }
+            }
+        }
+
+        private void BeginBody(int length)
+        {
+            _values.Length = length;
+            if (_currentMethod is not null)
+            {
+                memberFacts?.StoredArguments.BeginBody(DescribeSymbol(_currentMethod), length);
             }
         }
 
         private void WalkBody(IOperation body, Action walk)
         {
-            _values.Length = body.Syntax.Span.Length;
+            BeginBody(body.Syntax.Span.Length);
             if (_currentMethod is not null)
             {
                 GetSummary(_currentMethod).Visits.Spend(_values.Length);

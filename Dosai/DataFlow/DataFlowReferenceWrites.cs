@@ -99,8 +99,7 @@ public static partial class DataFlowAnalyzer
             TryGetCalleeSummary(target, out var callee);
             foreach (var argument in arguments)
             {
-                if (argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref } ||
-                    WrittenVariable(argument.Value) is not { } written)
+                if (argument.Parameter is not { RefKind: RefKind.Out or RefKind.Ref })
                 {
                     continue;
                 }
@@ -109,21 +108,19 @@ public static partial class DataFlowAnalyzer
                 var known = callee is null
                     ? new Derivation()
                     : WrittenBy(callee, argument.Index, arguments, IsOwnReceiver(receiver));
-                if (written is IParameterSymbol { RefKind: RefKind.Out or RefKind.Ref } parameter)
+                if (Strip(argument.Value) is IParameterReferenceOperation
+                    {
+                        Parameter: { RefKind: RefKind.Out or RefKind.Ref } parameter
+                    })
                 {
                     // A method without source may write what any of its other operands carries.
                     RecordHandedBack(parameter, target.DeclaringSyntaxReferences.IsEmpty ? derivation : known);
                 }
 
                 derivation.UnionWith(known);
-                if (ReceiverMemberOf(argument.Value, _currentMethod) is { } member)
-                {
-                    RecordMemberWrite(member, derivation);
-                }
-                else
-                {
-                    DeriveLocal(written, derivation);
-                }
+                // Every method sees what a field holds, so a field takes only what the callee is known to write.
+                var isField = HolderOf(argument.Value) is IMemberReferenceOperation;
+                Store(argument.Value, () => isField ? known : derivation);
             }
         }
 
@@ -156,11 +153,6 @@ public static partial class DataFlowAnalyzer
             return written;
         }
 
-        private static ISymbol? WrittenVariable(IOperation argument) =>
-            Strip(argument) is IParameterReferenceOperation { Parameter: var parameter }
-                ? parameter
-                : DeclaredOrReferencedLocals(argument).FirstOrDefault();
-
         /// <summary>
         ///     What this method's caller finds after the call in a by-reference argument, or in the object that
         ///     another one refers to.
@@ -174,7 +166,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var summary = GetSummary(_currentMethod!);
-            AddOutInputs(summary, index, value.Parameters);
+            AddOutInputs(summary, index, value.ParametersLeft);
             AddOutMembers(summary, index, value.MembersLeft);
             if (value.SourcesLeft.Count == 0)
             {
@@ -229,6 +221,18 @@ public static partial class DataFlowAnalyzer
     {
         private string WrittenKey(CallArgument argument, ISymbol written) =>
             IsCapturedConstructorParameter(Strip(argument.Value)) ? TaintKey(argument.Value)! : SymbolKey(written);
+
+        // A read asks first what the member holds on its own receiver, and a method of the object asks for that alone.
+        private void TaintWritten(CallArgument argument, string key, TaintTrace taint)
+        {
+            if (TaintKey(argument.Value) is { } onReceiver && onReceiver != key &&
+                (IsOutParameter(argument.Parameter) || _flow.TaintOf(onReceiver) is null))
+            {
+                _flow.Taint(onReceiver, taint);
+            }
+
+            _flow.Taint(key, taint);
+        }
 
         /// <summary>A value that a callee passes back through an argument, with a step for that argument.</summary>
         private TaintTrace PassedOut(TaintTrace taint, CallArgument argument, ISymbol written)

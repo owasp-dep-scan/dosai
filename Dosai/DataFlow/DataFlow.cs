@@ -752,6 +752,10 @@ public static partial class DataFlowAnalyzer
             var unsettled = SettleSourceSummaries(new SourceSummaryTables(path, patterns, summaries,
                 summaryCallerIndex, summaryMethodRoots, memberInitializerRoots, memberFacts));
             if (unsettled is not null) result.Diagnostics.Add(unsettled);
+            if (memberFacts.StoredArguments.Diagnostic is { } full)
+            {
+                result.Diagnostics.Add(full);
+            }
         }
         DebugLog.Count("method summaries", summaries.Count);
 
@@ -2801,6 +2805,8 @@ public static partial class DataFlowAnalyzer
         /// <summary>The parameters, source categories and receiver members a value derives from.</summary>
         private sealed class Derivation
         {
+            private readonly HashSet<int> _parametersGone = [];
+
             public HashSet<int> Parameters { get; } = [];
             public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
             public HashSet<ReceiverMember> Members { get; } = [];
@@ -2811,10 +2817,16 @@ public static partial class DataFlowAnalyzer
             /// </summary>
             public HashSet<string> SourcesLeft { get; } = new(StringComparer.Ordinal);
 
+            /// <summary>Those of <see cref="Parameters" /> that the value may still hold, in the same way.</summary>
+            public IReadOnlyCollection<int> ParametersLeft =>
+                _parametersGone.Count == 0 ? Parameters : [.. Parameters.Except(_parametersGone)];
+
             /// <summary>Those of <see cref="Members" /> that the value may still hold, in the same way.</summary>
             public HashSet<ReceiverMember> MembersLeft { get; } = [];
 
-            /// <summary>The members of the tree's own types, on whichever object, that the value may still hold.</summary>
+            /// <summary>
+            ///     The members of the tree's own types, on whichever object, that the value may still hold.
+            /// </summary>
             public HashSet<ReceiverMember> Read { get; } = [];
 
             /// <summary>
@@ -2836,6 +2848,18 @@ public static partial class DataFlowAnalyzer
                 SourceConfidence = TransparencyBuilder.LowerConfidence(SourceConfidence, confidence);
             }
 
+            public void AddParameters(IReadOnlyCollection<int> parameters)
+            {
+                Parameters.UnionWith(parameters);
+                _parametersGone.ExceptWith(parameters);
+            }
+
+            public void ForgetParameters()
+            {
+                Parameters.Clear();
+                _parametersGone.Clear();
+            }
+
             public void AddMembers(IEnumerable<ReceiverMember> members)
             {
                 foreach (var member in members)
@@ -2845,10 +2869,21 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
+            /// <summary>Keeps what the value derives from, but it holds none of that any more.</summary>
+            public void HoldNothing()
+            {
+                _parametersGone.UnionWith(Parameters);
+                SourcesLeft.Clear();
+                MembersLeft.Clear();
+                Read.Clear();
+            }
+
             /// <summary>Adds what another value derives from; whether that was new.</summary>
             public bool UnionWith(Derivation other)
             {
                 var before = Count;
+                _parametersGone.RemoveWhere(other.Holds);
+                _parametersGone.UnionWith(other._parametersGone.Where(parameter => !Parameters.Contains(parameter)));
                 Parameters.UnionWith(other.Parameters);
                 Sources.UnionWith(other.Sources);
                 SourcesLeft.UnionWith(other.SourcesLeft);
@@ -2859,10 +2894,13 @@ public static partial class DataFlowAnalyzer
                 return Count > before;
             }
 
-            public bool IsEmpty => Parameters.Count + Sources.Count + Members.Count == 0;
+            public bool IsEmpty => Parameters.Count + Sources.Count + Members.Count + Read.Count == 0;
+
+            private bool Holds(int parameter) => Parameters.Contains(parameter) && !_parametersGone.Contains(parameter);
 
             private int Count =>
-                Parameters.Count + Sources.Count + SourcesLeft.Count + Members.Count + MembersLeft.Count + Read.Count;
+                2 * Parameters.Count - _parametersGone.Count + Sources.Count + SourcesLeft.Count + Members.Count +
+                MembersLeft.Count + Read.Count;
         }
 
         public override void VisitMethodBodyOperation(IMethodBodyOperation operation) =>
@@ -2949,6 +2987,7 @@ public static partial class DataFlowAnalyzer
             // No owner (a struct without a declared constructor): the walk still derives the
             // assignment, but no method summary can hold it, so nothing is recorded.
             _currentMethod = owners.Count > 0 ? owners[0] : null;
+            BeginBody(initializer.Span.Length);
             _initializerDepth++;
             try
             {
@@ -2989,6 +3028,7 @@ public static partial class DataFlowAnalyzer
             var previousValues = _values;
             _values = new BodyValues();
             _currentMethod = model.GetEnclosingSymbol(root.SpanStart) as IMethodSymbol;
+            BeginBody(root.Span.Length);
             if (_currentMethod is not null && methodRoots is not null)
             {
                 methodRoots.TryAdd(DescribeSymbol(_currentMethod), (operation, model));
@@ -3020,7 +3060,7 @@ public static partial class DataFlowAnalyzer
 
             var previousMethod = _currentMethod;
             _currentMethod = topLevelMain;
-            _values.Length = statementList.Sum(statement => statement.Span.Length);
+            BeginBody(statementList.Sum(statement => statement.Span.Length));
             try
             {
                 foreach (var statement in statementList)
@@ -3189,7 +3229,7 @@ public static partial class DataFlowAnalyzer
                 return result;
             }
 
-            var notLeft = new Derivation();
+            Derivation? notLeft = null;
             var writesAVariable = new Lazy<bool>(() => WritesAVariable(operation));
             var pending = new Stack<(IOperation Operation, bool IsLeft)>();
             pending.Push((operation, true));
@@ -3203,7 +3243,7 @@ public static partial class DataFlowAnalyzer
 
                 var isLeft = next.IsLeft && !IsSanitizerCall(current) &&
                     (current.Type?.SpecialType != SpecialType.System_Boolean || writesAVariable.Value);
-                var derivation = isLeft ? result : notLeft;
+                var derivation = isLeft ? result : notLeft ??= new Derivation();
                 if (TreeMemberOf(current) is { } read)
                 {
                     derivation.Read.Add(read);
@@ -3223,7 +3263,7 @@ public static partial class DataFlowAnalyzer
                         {
                             if (!Overwrites.IsOverwritten(parameterReference))
                             {
-                                derivation.Parameters.Add(index);
+                                derivation.AddParameters([index]);
                             }
                         }
                         else if (ReceiverMemberOf(current, _currentMethod) is { } captured)
@@ -3277,10 +3317,12 @@ public static partial class DataFlowAnalyzer
                 }
             }
 
-            notLeft.SourcesLeft.Clear();
-            notLeft.MembersLeft.Clear();
-            notLeft.Read.Clear();
-            result.UnionWith(notLeft);
+            if (notLeft is not null)
+            {
+                notLeft.HoldNothing();
+                result.UnionWith(notLeft);
+            }
+
             return result;
         }
 
@@ -3290,7 +3332,7 @@ public static partial class DataFlowAnalyzer
             derivation.AddMembers([member]);
             if (_values.TryReadMember(member.Key, out var storedParameters))
             {
-                derivation.Parameters.UnionWith(storedParameters);
+                derivation.AddParameters(storedParameters);
             }
 
             memberFacts?.AddReader(member, DescribeSymbol(_currentMethod!));
@@ -3307,16 +3349,17 @@ public static partial class DataFlowAnalyzer
         private void RecordWrite(IOperation target, IOperation value)
         {
             _values.CurrentAssignment = new Assignment(target, value);
-            Store(target, value);
+            Store(target, () => Derive(value));
             _values.CurrentAssignment = null;
         }
 
         /// <summary>
-        ///     Records what an assignment writes: a local takes the value's derivation, and a
+        ///     Records what is written to a target: a local takes the value's derivation, and a
         ///     receiver member (<c>this.field</c>, a static, an auto property) records which
         ///     parameters are stored into it and which sources it is assigned from.
         /// </summary>
-        private void Store(IOperation target, IOperation value)
+        /// <param name="derive">Called only for a target that is followed, so not for the text of a control.</param>
+        private void Store(IOperation target, Func<Derivation> derive)
         {
             if (_currentMethod is null)
             {
@@ -3326,43 +3369,30 @@ public static partial class DataFlowAnalyzer
             var stripped = Strip(target);
             if (ReceiverMemberOf(stripped, _currentMethod) is { } member)
             {
-                RecordMemberWrite(member, Derive(value));
-                return;
+                RecordMemberWrite(member, derive());
             }
-
-            if (TreeMemberOf(stripped) is { } outside)
+            else if (TreeMemberOf(stripped) is { } outside)
             {
-                RecordOutsideWrite(outside, Derive(value));
-                return;
+                RecordOutsideWrite(outside, derive());
             }
-
-            if (stripped is ILocalReferenceOperation local)
+            else if (IsElement(stripped))
             {
-                DeriveLocal(local.Local, Derive(value));
-                return;
+                PutInto(stripped, derive());
             }
-
-            if (stripped is IParameterReferenceOperation parameter)
+            else if (WrittenVariables(stripped).ToList() is { Count: > 0 } variables)
             {
-                DeriveLocal(parameter.Parameter, Derive(value));
-                return;
-            }
-
-            if (IsElement(stripped))
-            {
-                PutInto(stripped, Derive(value));
-                return;
-            }
-
-            if (stripped is IVariableDeclaratorOperation or IDeclarationExpressionOperation or ITupleOperation)
-            {
-                var derivation = Derive(value);
-                foreach (var declared in DeclaredOrReferencedLocals(stripped))
+                var derivation = derive();
+                foreach (var variable in variables)
                 {
-                    DeriveLocal(declared, derivation);
+                    DeriveLocal(variable, derivation);
                 }
             }
         }
+
+        private static IEnumerable<ISymbol> WrittenVariables(IOperation target) =>
+            target is IParameterReferenceOperation parameter
+                ? [parameter.Parameter]
+                : DeclaredOrReferencedLocals(target);
 
         /// <summary>
         ///     Records a member assignment into the current method's summary and the shared
@@ -3377,6 +3407,7 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
+            memberFacts?.StoredArguments.Copy(written.Read, member);
             if (written.Parameters.Count == 0 && written.Sources.Count == 0)
             {
                 // Nothing to record: an initializer of constants must not leave an empty
@@ -3385,6 +3416,7 @@ public static partial class DataFlowAnalyzer
             }
 
             _values.AddMember(member.Key, written.Parameters);
+            memberFacts?.StoredArguments.Store(DescribeSymbol(_currentMethod), written.ParametersLeft, member);
             var summary = GetSummary(_currentMethod);
             foreach (var parameterIndex in written.Parameters)
             {
@@ -3395,7 +3427,8 @@ public static partial class DataFlowAnalyzer
             if (written.Sources.Count > 0)
             {
                 AddReached(summary.MemberSources, member.Key, [.. written.Sources]);
-                memberFacts?.AddSources(member, written.Sources, written.SourceConfidence);
+                memberFacts?.AddSources(member,
+                    new MemberSources([.. written.Sources], written.SourceConfidence, Origin: null));
             }
         }
 
@@ -3592,7 +3625,7 @@ public static partial class DataFlowAnalyzer
                 var summary = GetSummary(_currentMethod);
                 AddUnique(summary.OutParameterIndexes, parameterIndex);
                 RecordOutOrigins(summary, parameterIndex, value);
-                AddOutInputs(summary, parameterIndex, Derive(value).Parameters);
+                AddOutInputs(summary, parameterIndex, Derive(value).ParametersLeft);
             }
         }
 
@@ -3688,6 +3721,7 @@ public static partial class DataFlowAnalyzer
             if (!summaries.TryGetValue(DescribeSymbol(targetMethod), out var calleeSummary) &&
                 !summaries.TryGetValue(DescribeSymbol(targetMethod.OriginalDefinition), out calleeSummary))
             {
+                RecordPassedArguments(targetMethod, arguments);
                 return;
             }
 
@@ -3708,6 +3742,7 @@ public static partial class DataFlowAnalyzer
                 var parameterIndex = argument.Index;
                 var derivation = Derive(argument.Value);
                 RecordCalleeMemberWrites(calleeSummary, parameterIndex, derivation, onOwnReceiver);
+                RecordPassedArgument(callerSummary.Method, calleeSummary.Method, argument, derivation);
                 if (calleeSummary.ParameterSinkCategories.TryGetValue(parameterIndex, out var reached))
                 {
                     AddSinkMembers(callerSummary, derivation.Members, reached);
@@ -4535,11 +4570,11 @@ public static partial class DataFlowAnalyzer
                 var key = WrittenKey(argument, symbol!);
                 if (taint is not null)
                 {
-                    _flow.Taint(key, PassedOut(taint, argument, symbol!));
+                    TaintWritten(argument, key, PassedOut(taint, argument, symbol!));
                 }
                 else if (PassedOutSource(summary, argument, symbol!) is { } source)
                 {
-                    _flow.Taint(key, source);
+                    TaintWritten(argument, key, source);
                 }
                 else if (IsOutParameter(argument.Parameter))
                 {
@@ -5162,7 +5197,7 @@ public static partial class DataFlowAnalyzer
                         }
 
                         SetMemberTaint($"{MemberName(parameter)}@{receiverKey}", taint, parameter.Name, creation, creation.Syntax, "PrimaryConstructorCapture");
-                        if (constructor.ContainingType.IsRecord && constructor.ContainingType.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault() is { } positional)
+                        if (PositionalProperty(parameter) is { } positional)
                         {
                             SetMemberTaint($"{MemberName(positional)}@{receiverKey}", taint, positional.Name, creation, creation.Syntax, "PrimaryConstructorCapture");
                         }
@@ -7491,7 +7526,7 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    private const string GlobalMemberPrefix = "global:";
+    internal const string GlobalMemberPrefix = "global:";
 
     /// <summary>
     ///     The key of a receiver member a method reads or writes, as the walker's member taint
@@ -7520,6 +7555,12 @@ public static partial class DataFlowAnalyzer
         static ReceiverMember? MemberOn(ISymbol member, IOperation? instance) =>
             member.IsStatic || IsOwnReceiver(instance) ? MemberOf(member) : null;
     }
+
+    private static IPropertySymbol? PositionalProperty(IParameterSymbol parameter) =>
+        parameter.ContainingSymbol is IMethodSymbol { ContainingType: { IsRecord: true } type } constructor &&
+        IsPrimaryConstructor(constructor)
+            ? type.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault()
+            : null;
 
     private static bool IsPrimaryConstructor(IMethodSymbol constructor) =>
         constructor.DeclaringSyntaxReferences.Any(reference =>

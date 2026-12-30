@@ -41,6 +41,7 @@ public static partial class DataFlowAnalyzer
             grownMembers = tables.MemberFacts.TakeGrown();
         } while (grownMembers.Count > 0);
 
+        tables.MemberFacts.StoredArguments.AddSourcesTo(tables.MemberFacts);
         return RevisitLimit.Diagnostic("Source method summaries",
             tables.Summaries.Values.Select(summary => summary.Visits));
     }

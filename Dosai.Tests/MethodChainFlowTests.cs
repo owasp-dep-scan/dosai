@@ -111,6 +111,37 @@ public sealed class MethodChainFlowTests
         Assert.Equal(["Hub", "Shift"], TypesWithSink([shift, hub], isBuilt));
     }
 
+    // RevisitLimit lets a method as long as Write be visited ten times.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DataFlows_LongMethodAboveLinksThatStore_IsFollowed(bool isBuilt)
+    {
+        const int links = 14;
+        var chain = Enumerable.Range(0, links).Select(number =>
+            $"static string kept{number};\n" +
+            $"static void M{number}(string p) {{ kept{number} = p; " +
+            $"{(number == links - 1 ? "Process.Start" : $"M{number + 1}")}(p); }}");
+        var report = string.Concat(Enumerable.Repeat(
+            "note = mark + \"the next line of the report, for the log at the end\";\n", 330));
+        var stores = $$"""
+            static class Stores
+            {
+                public static void Start() => Write(Console.ReadLine());
+                static void Write(string text)
+                {
+                    string note = "", mark = "* ";
+                    {{report}}
+                    M0(text);
+                }
+                {{string.Join("\n", chain)}}
+            }
+
+            """;
+
+        Assert.Equal(["Stores"], TypesWithSink([stores], isBuilt));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

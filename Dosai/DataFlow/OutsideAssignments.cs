@@ -21,27 +21,48 @@ public static partial class DataFlowAnalyzer
 
     private sealed partial class DataFlowSummaryCollector
     {
-        /// <summary>
-        ///     Records the sources in a value that goes into a member of another object, those included that the
-        ///     value takes from an object which assigned them itself, as in <c>session.User = login.User</c>.
-        /// </summary>
         private void RecordOutsideWrite(ReceiverMember member, Derivation written)
         {
-            if (memberFacts is null)
+            if (memberFacts is not null)
+            {
+                memberFacts.AddSources(member.FromOutside, SourcesLeftIn(written));
+                memberFacts.StoredArguments.Store(DescribeSymbol(_currentMethod!), written.ParametersLeft, member);
+                memberFacts.StoredArguments.Copy(written.Read, member);
+            }
+        }
+
+        private void RecordPassedArguments(IMethodSymbol callee, IReadOnlyList<CallArgument> arguments)
+        {
+            if (callee.DeclaringSyntaxReferences.IsEmpty)
             {
                 return;
             }
 
-            memberFacts.AddSources(member.FromOutside, written.SourcesLeft, written.SourceConfidence);
-            foreach (var read in written.Read)
+            var callerKey = DescribeSymbol(_currentMethod!);
+            var calleeKey = DescribeSymbol(callee.OriginalDefinition);
+            foreach (var argument in arguments)
             {
-                memberFacts.AddReader(read, DescribeSymbol(_currentMethod!));
-                if (memberFacts.SourcesOf(read) is { } held)
-                {
-                    memberFacts.AddSources(member.FromOutside, held.Categories, held.Confidence);
-                }
+                RecordPassedArgument(callerKey, calleeKey, argument, Derive(argument.Value));
             }
         }
+
+        private void RecordPassedArgument(string callerKey, string calleeKey, CallArgument argument, Derivation value)
+        {
+            if (memberFacts is null || value.IsEmpty)
+            {
+                return;
+            }
+
+            memberFacts.StoredArguments.PassOn(callerKey, value.ParametersLeft, calleeKey, argument.Index);
+            memberFacts.StoredArguments.Pass(SourcesLeftIn(value), value.Read, calleeKey, argument.Index);
+            if (argument.Parameter is { } parameter && PositionalProperty(parameter) is { } property)
+            {
+                RecordOutsideWrite(MemberOf(property), value);
+            }
+        }
+
+        private static MemberSources SourcesLeftIn(Derivation value) =>
+            new([.. value.SourcesLeft], value.SourceConfidence, Origin: null);
     }
 
     private sealed partial class DataFlowOperationWalker

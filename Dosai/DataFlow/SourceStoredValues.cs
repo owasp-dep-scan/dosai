@@ -99,6 +99,10 @@ public static partial class DataFlowAnalyzer
                     RecordMemberWrite(member, value);
                 }
             }
+            else if (TreeMemberOf(holder) is { } outside)
+            {
+                RecordOutsideWrite(outside, value);
+            }
             else if (holder is ILocalReferenceOperation { Local: var local })
             {
                 DeriveLocal(local, value);
