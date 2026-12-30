@@ -125,6 +125,8 @@ public static partial class DataFlowAnalyzer
 
         public void Forget(string key) => Assign(key, default);
 
+        public void Restore(string key, HeldValue value) => Assign(key, value);
+
         /// <summary>
         ///     An assignment of a value without taint. What a validator accepted stays clean: a parameter whose name
         ///     makes it a source would be one again without the mark.
@@ -133,6 +135,9 @@ public static partial class DataFlowAnalyzer
         {
             if (!this[key].IsClean) Forget(key);
         }
+
+        public List<string> CleanMembersOf(string receiver) =>
+            _memberKeysByReceiver.GetValueOrDefault(receiver)?.Where(key => this[key].IsClean).ToList() ?? [];
 
         /// <summary>A receiver that is assigned a new object loses what was known of the old one's members.</summary>
         public void ForgetMembersOf(string receiver)

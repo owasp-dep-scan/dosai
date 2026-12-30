@@ -181,7 +181,10 @@ public static partial class DataFlowAnalyzer
         {
             if (TaintKey(HolderOf(target)) is { } key)
             {
-                _flow.Taint(key, Join([_flow[key], new HeldValue(value, IsClean: false)], at).Taint!);
+                var before = new HeldValue(MemberTaint(key), IsClean: false);
+                var held = Join([before, new HeldValue(value, IsClean: false)], at).Taint!;
+                _flow.Taint(key, held);
+                KeepList(key, held, at);
             }
         }
     }

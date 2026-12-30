@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Dosai.Tests;
 
-// The Visual Basic forms of BranchFlowTests and AccessorFlowTests.
+// The Visual Basic forms of BranchFlowTests, AccessorFlowTests and ReusedObjectFlowTests.
 public sealed class VisualBasicBranchFlowTests
 {
     private const string Cases = """
@@ -215,6 +215,39 @@ public sealed class VisualBasicBranchFlowTests
         Sub Accessors()
             Outer = Console.ReadLine()
             Process.Start(Outer)
+        End Sub
+        Class Row
+            Public Name As String = "ls"
+            Public Title As String = "ls"
+            Public Sub Ask()
+                Title = Console.ReadLine()
+            End Sub
+        End Class
+        Sub TwoLoops()
+            Dim rows = {New Row(), New Row()}
+            For Each row In rows
+                row.Name = Console.ReadLine()
+            Next
+            For Each row In rows
+                Process.Start(row.Name)
+            Next
+        End Sub
+        Sub NextRow_Clean()
+            For Each row In {New Row(), New Row()}
+                Process.Start(row.Name)
+                row.Name = Console.ReadLine()
+            Next
+        End Sub
+        Sub RowAfterACleanOne()
+            Dim rows = {New Row(), New Row()}
+            For Each asked In rows
+                asked.Ask()
+            Next
+            Dim row = New Row()
+            row.Title = "ls"
+            For Each row In rows
+                Process.Start(row.Title)
+            Next
         End Sub
         """;
 

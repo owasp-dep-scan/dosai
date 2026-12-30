@@ -255,7 +255,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var receiverKey = ReceiverKeyFor(receiver);
-            return Combine(members.Select(member => _flow.TaintOf(MemberKeyAt(member.Key, receiverKey))));
+            return Combine(members.Select(member => MemberTaint(MemberKeyAt(member.Key, receiverKey))));
         }
 
         /// <summary>

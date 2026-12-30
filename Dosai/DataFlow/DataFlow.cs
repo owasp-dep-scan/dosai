@@ -4995,7 +4995,7 @@ public static partial class DataFlowAnalyzer
 
         private void AssignSymbol(ISymbol symbol, IOperation value, SyntaxNode syntax, string edgeKind)
         {
-            _flow.ForgetMembersOf(SymbolKey(symbol));
+            ReplaceObject(symbol, value);
             PropagateConstruction(SymbolKey(symbol), value);
             if (GetTaint(value) is not { } taint)
             {
@@ -5014,7 +5014,7 @@ public static partial class DataFlowAnalyzer
             MarkHardenedAssignment(target, value);
             if (GetReferencedSymbol(Strip(target)) is { } receiverSymbol && Strip(target) is not IPropertyReferenceOperation { Property.IsIndexer: true })
             {
-                _flow.ForgetMembersOf(SymbolKey(receiverSymbol));
+                ReplaceObject(receiverSymbol, value);
                 PropagateConstruction(SymbolKey(receiverSymbol), value);
             }
 
@@ -5051,7 +5051,7 @@ public static partial class DataFlowAnalyzer
                 if (taintKey != SymbolKey(symbol)) _flow.Forget(SymbolKey(symbol));
                 if (isMemberStore && taintKey.Contains('@', StringComparison.Ordinal))
                 {
-                    _flow.Clean(taintKey);
+                    CleanMember(taintKey);
                 }
                 else
                 {
@@ -5065,7 +5065,12 @@ public static partial class DataFlowAnalyzer
             if (taint.TaintKinds.Count > 0) assignmentNode.Properties["taintKinds"] = string.Join(',', taint.TaintKinds);
             if (taint.FieldPaths.Count > 0) assignmentNode.Properties["fieldPaths"] = string.Join(',', taint.FieldPaths);
             graph.AddEdges(taint.LastSteps, assignmentNode.Id, edgeKind, syntax, sourceFilePath, symbol.Name);
-            _flow.Taint(taintKey, taint.Append(assignmentNode.Id).WithFieldPath(TaintKey(target)));
+            var held = taint.Append(assignmentNode.Id).WithFieldPath(TaintKey(target));
+            _flow.Taint(taintKey, held);
+            if (isMemberStore)
+            {
+                ReplaceList(taintKey, held, syntax);
+            }
         }
 
         private void SetMemberTaint(string memberKey, TaintTrace taint, string name, IOperation at, SyntaxNode syntax, string edgeKind)
@@ -5178,6 +5183,12 @@ public static partial class DataFlowAnalyzer
         /// </summary>
         private void PropagateConstruction(string receiverKey, IOperation value)
         {
+            if (Strip(value) is IWithOperation { Initializer: { } replaced })
+            {
+                PropagateInitializer(receiverKey, replaced);
+                return;
+            }
+
             if (Strip(value) is not IObjectCreationOperation creation)
             {
                 return;
@@ -5213,13 +5224,17 @@ public static partial class DataFlowAnalyzer
 
         private void PropagateInitializer(string receiverKey, IObjectOrCollectionInitializerOperation initializer)
         {
-            foreach (var element in initializer.Initializers)
+            // Read before any member changes: `held with { Lines = new(), Old = held.Lines }`.
+            var values = initializer.Initializers
+                .Select(element => element is ISimpleAssignmentOperation { Value: var value } ? GetTaint(value) : null)
+                .ToList();
+            foreach (var (element, value) in initializer.Initializers.Zip(values))
             {
                 switch (element)
                 {
                     case ISimpleAssignmentOperation assignment when Strip(assignment.Target) is IMemberReferenceOperation member && member is not IPropertyReferenceOperation { Property.IsIndexer: true }:
                         var memberKey = member.Member.IsStatic ? SymbolKey(member.Member) : $"{SymbolKey(member.Member)}@{receiverKey}";
-                        if (GetTaint(assignment.Value) is { } taint)
+                        if (value is { } taint)
                         {
                             SetMemberTaint(memberKey, taint, member.Member.Name, assignment, assignment.Syntax, "InitializerStore");
                             if (member is IPropertyReferenceOperation { Property.SetMethod: { } setter })
@@ -5229,7 +5244,7 @@ public static partial class DataFlowAnalyzer
                         }
                         else
                         {
-                            _flow.Clean(memberKey);
+                            CleanMember(memberKey);
                         }
 
                         // A nested object is read back as receiver.Member.Inner, keyed by Member.
@@ -5296,7 +5311,7 @@ public static partial class DataFlowAnalyzer
 
             var receiverKey = ReceiverKeyFor(instance);
             var reached = summary.MemberSinkCategories
-                .Select(entry => (Taint: _flow.TaintOf(MemberKeyAt(entry.Key, receiverKey)), Categories: entry.Value))
+                .Select(entry => (Taint: MemberTaint(MemberKeyAt(entry.Key, receiverKey)), Categories: entry.Value))
                 .Where(member => member.Taint is not null)
                 .ToList();
             if (Combine(reached.Select(member => member.Taint)) is not { } taint)
@@ -5356,7 +5371,7 @@ public static partial class DataFlowAnalyzer
                 var receiverKey = ReceiverKeyFor(instance);
                 foreach (var member in summary.ReturnMembers)
                 {
-                    if (MemberKeyAt(member.Key, receiverKey) is { } key && _flow.TaintOf(key) is { } memberTaint)
+                    if (MemberTaint(MemberKeyAt(member.Key, receiverKey)) is { } memberTaint)
                     {
                         traces.Add(memberTaint);
                     }
@@ -5450,7 +5465,6 @@ public static partial class DataFlowAnalyzer
         {
             foreach (var symbol in ForEachLoopVariables(operation.LoopControlVariable))
             {
-                _flow.ForgetMembersOf(SymbolKey(symbol));
                 _flow.Overwrite(SymbolKey(symbol));
             }
 
@@ -6230,7 +6244,7 @@ public static partial class DataFlowAnalyzer
             }
 
             var operationKey = TaintKey(operation);
-            if (_flow.TaintOf(operationKey) is { } operationTaint)
+            if (MemberTaint(operationKey) is { } operationTaint)
             {
                 return operationTaint;
             }

@@ -309,6 +309,7 @@ public static partial class DataFlowAnalyzer
             }
 
             _flow.Follow(Join(after, exit.Arrived, operation.Syntax));
+            ForgetLocals(operation, operation.Locals);
         }
 
         /// <summary>
@@ -515,15 +516,25 @@ public static partial class DataFlowAnalyzer
         public override void VisitForEachLoop(IForEachLoopOperation operation)
         {
             Visit(operation.Collection);
+            var rows = ForEachLoopVariables(operation.LoopControlVariable).Select(SymbolKey).ToList();
+            List<string> cleaned = [];
             WalkLoop(operation, head =>
             {
                 var after = _flow.PathSince(head);
+                rows.ForEach(row => BeginNextRow(row, after));
                 AssignLoopVariables(operation);
                 Visit(operation.LoopControlVariable);
                 VisitLoopBody(operation);
+                cleaned = rows.SelectMany(_flow.CleanMembersOf).ToList();
                 foreach (var variable in operation.NextVariables) Visit(variable);
                 return after;
             });
+            // A loop that cleans a member of every row leaves none with what it held before.
+            if (!_exits[operation.ExitLabel].Arrived.IsReachable)
+            {
+                cleaned.ForEach(ForgetMember);
+            }
+
             ForgetLocals(operation, operation.Locals);
         }
 
@@ -811,6 +822,12 @@ public static partial class DataFlowAnalyzer
 
         // Scopes
 
+        public override void VisitUsing(IUsingOperation operation)
+        {
+            base.VisitUsing(operation);
+            ForgetLocals(operation, operation.Locals);
+        }
+
         /// <summary>
         ///     Ends the scope of C# locals, whose names other scopes of the method can use again. A Visual Basic
         ///     local keeps its value from one round of a loop to the next.
@@ -820,9 +837,8 @@ public static partial class DataFlowAnalyzer
             if (scope.Language != LanguageNames.CSharp) return;
             foreach (var local in locals)
             {
-                var key = SymbolKey(local);
-                _flow.ForgetMembersOf(key);
-                _flow.Forget(key);
+                _flow.CleanMembersOf(SymbolKey(local)).ForEach(_flow.Forget);
+                _flow.Forget(SymbolKey(local));
             }
         }
     }
