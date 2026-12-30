@@ -42,21 +42,26 @@ public static partial class DataFlowAnalyzer
 
         /// <summary>
         ///     Joins the present values into the path. Only a key that was written since the last jump can hold
-        ///     something that the path does not include, so many jumps to one place do not each copy the log. A key
-        ///     that the join leaves as it was is kept as well, since the log gives the next jump the value that the
-        ///     walk had here and not the one that the path has.
+        ///     something that the path does not include, so many jumps to one place do not each copy the log. Of
+        ///     those, a key is new to the path only when the way here wrote it: one that a branch wrote, which the
+        ///     walk has left, holds what it held at the fork.
         /// </summary>
         public void Add(FlowState state, Func<HeldValue, HeldValue, HeldValue> join)
         {
             if (!state.IsReachable) return;
             if (Path.IsReachable)
             {
-                foreach (var (key, before) in state.TouchedSince(Touched))
+                var written = state.BeforeWritesSince(Touched);
+                foreach (var key in state.TouchedSince(Touched))
                 {
-                    var known = Path.Changes.TryGetValue(key, out var change)
-                        ? change
-                        : (Before: before, After: before);
-                    Path.Changes[key] = (known.Before, join(known.After, state[key]));
+                    if (Path.Changes.TryGetValue(key, out var known))
+                    {
+                        Path.Changes[key] = (known.Before, join(known.After, state[key]));
+                    }
+                    else if (written.TryGetValue(key, out var held))
+                    {
+                        Path.Changes[key] = (held, join(held, state[key]));
+                    }
                 }
             }
             else
@@ -103,11 +108,11 @@ public static partial class DataFlowAnalyzer
     private sealed class FlowState
     {
         private readonly Dictionary<string, HeldValue> _values = new(StringComparer.Ordinal);
-        private readonly List<(string Key, HeldValue Before)> _log = [];
+        private readonly List<(string Key, HeldValue Before, int Number)> _log = [];
         private readonly Stack<PassedValues> _watches = new();
 
-        // Every write and every step back, which the log forgets, with the value before it.
-        private readonly List<(string Key, HeldValue Before)> _touched = [];
+        // Every write and every step back, which the log forgets.
+        private readonly LastWrites _touched = new();
 
         // Every member key (`member@receiver`) that was ever set, by its receiver.
         private readonly Dictionary<string, HashSet<string>> _memberKeysByReceiver = new(StringComparer.Ordinal);
@@ -165,19 +170,31 @@ public static partial class DataFlowAnalyzer
         {
             var before = this[key];
             if (before.IsSameAs(value)) return;
-            _log.Add((key, before));
             Store(key, value);
+            _log.Add((key, before, TouchCount));
         }
 
         public int TouchCount => _touched.Count;
 
-        /// <summary>The keys written since, each with the value it had then.</summary>
-        public IEnumerable<(string Key, HeldValue Before)> TouchedSince(int count) =>
-            _touched.Skip(count).DistinctBy(entry => entry.Key, StringComparer.Ordinal);
+        public List<string> TouchedSince(int count) => _touched.KeysSince(count);
+
+        /// <summary>
+        ///     The keys that the way here has written since that many writes, each with what it held before.
+        /// </summary>
+        public Dictionary<string, HeldValue> BeforeWritesSince(int count)
+        {
+            var held = new Dictionary<string, HeldValue>(StringComparer.Ordinal);
+            for (var index = _log.Count - 1; index >= 0 && _log[index].Number > count; index--)
+            {
+                held[_log[index].Key] = _log[index].Before;
+            }
+
+            return held;
+        }
 
         private void Store(string key, HeldValue value)
         {
-            _touched.Add((key, this[key]));
+            _touched.Add(key);
             if (value.IsSameAs(default))
             {
                 _values.Remove(key);
@@ -188,7 +205,7 @@ public static partial class DataFlowAnalyzer
             }
         }
 
-        public FlowFork Fork() => new(_log.Count, IsReachable, _touched.Count);
+        public FlowFork Fork() => new(_log.Count, IsReachable, TouchCount);
 
         /// <summary>What changed since the fork.</summary>
         public FlowPath PathSince(FlowFork fork)
@@ -196,7 +213,7 @@ public static partial class DataFlowAnalyzer
             var changes = new Dictionary<string, (HeldValue Before, HeldValue After)>(StringComparer.Ordinal);
             for (var index = fork.Position; index < _log.Count; index++)
             {
-                var (key, before) = _log[index];
+                var (key, before, _) = _log[index];
                 changes.TryAdd(key, (before, this[key]));
             }
 

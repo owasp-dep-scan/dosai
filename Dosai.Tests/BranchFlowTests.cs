@@ -288,12 +288,29 @@ public sealed class BranchFlowTests
             switch (value) { case null: a = "ls"; break; case true: a = "ls"; break; case false: a = "ls"; break; }
             Process.Start(a);
         }
+
+        // Each jump to a label brings what its own way holds, whatever the jumps before it brought.
+        static void Case57()
+        {
+            var a = ""; if (Flag()) goto done; a = Console.ReadLine(); if (Flag()) { a = ""; goto done; }
+            if (Flag()) goto done; return; done: Process.Start(a);
+        }
+        static void Case58()
+        {
+            var a = ""; if (Flag()) goto done; a = Console.ReadLine(); if (Flag()) goto done; return;
+            done: Process.Start(a);
+        }
+        static void Case59()
+        {
+            var a = ""; if (Flag()) goto done; a = Console.ReadLine(); a = ""; if (Flag()) goto done; return;
+            done: Process.Start(a);
+        }
         """;
 
     private static readonly int[] WithFlow =
     [
         1, 3, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 22, 23, 24, 27, 28, 29, 31, 33, 35, 36, 37, 38, 42, 44, 46,
-        47, 49, 50, 51, 52, 54, 55
+        47, 49, 50, 51, 52, 54, 55, 57, 58
     ];
 
     // The parameter is a source by its name, so an assignment must not make it one again.
