@@ -2079,7 +2079,10 @@ public static partial class DataFlowAnalyzer
 
             if (opCode == OpCodes.Throw || opCode == OpCodes.Rethrow)
             {
-                var thrownTaint = opCode == OpCodes.Throw ? state.Pop() : flow.Rethrown(instructionIndex, state);
+                var (thrownTaint, thrownOrigin) = opCode == OpCodes.Throw
+                    ? state.PopWithOrigin()
+                    : (flow.Rethrown(instructionIndex, state), null);
+                FlushInstance(state, context, thrownOrigin);
                 flow.Enqueue(instructionIndex, state, worklist, thrownTaint);
                 continue;
             }
@@ -2816,7 +2819,7 @@ public static partial class DataFlowAnalyzer
     }
 
     /// <summary>
-    ///     An object this method created escapes (passed to a call, stored, returned): its member
+    ///     An object this method created escapes (passed to a call, stored, returned, thrown): its member
     ///     taints become stored field taints every reader sees, as they were before identities.
     /// </summary>
     private static void FlushInstance(AssemblyMethodState state, AssemblyDataFlowContext context, int? origin)
