@@ -4021,19 +4021,6 @@ public static partial class DataFlowAnalyzer
             }
             return operation;
         }
-
-        private static string DescribeSymbol(ISymbol symbol)
-        {
-            if (symbol is IMethodSymbol methodSymbol)
-            {
-                var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
-                var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
-                return $"{containingType}.{methodName}({parameters})";
-            }
-
-            return Normalize(symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        }
     }
 
     private sealed partial class DataFlowOperationWalker(SemanticModel model, DataFlowGraphBuilder graph, DataFlowPatternSet patterns, Dictionary<string, DataFlowMethodSummary> summaries, string basePath, string sourceFilePath, FrameworkTaintSeedIndex? frameworkSeeds = null, DataFlowMemberFacts? memberFacts = null) : DepthBoundedOperationWalker
@@ -6734,19 +6721,6 @@ public static partial class DataFlowAnalyzer
         private static string GetOperationName(IOperation operation) => GetReferencedSymbol(operation)?.Name ?? operation.Kind.ToString();
 
         private static string? GetOperationSymbol(IOperation operation) => GetReferencedSymbol(operation) is { } symbol ? DescribeSymbol(symbol) : null;
-
-        private static string DescribeSymbol(ISymbol symbol)
-        {
-            if (symbol is IMethodSymbol methodSymbol)
-            {
-                var containingType = Normalize(methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
-                var methodName = methodSymbol.MethodKind == MethodKind.Constructor ? ".ctor" : methodSymbol.Name ?? string.Empty;
-                var parameters = string.Join(",", methodSymbol.Parameters.Select(p => Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
-                return $"{containingType}.{methodName}({parameters})";
-            }
-
-            return Normalize(symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        }
     }
 
     /// <param name="SanitizedFor">
@@ -7499,6 +7473,27 @@ public static partial class DataFlowAnalyzer
                 return Path.GetFileName(sourcePath);
             }
         }
+    }
+
+    private static readonly SymbolDescriptions Descriptions = new(RenderSymbol);
+
+    private static string DescribeSymbol(ISymbol symbol) => Descriptions.Of(symbol);
+
+    private static string RenderSymbol(ISymbol symbol)
+    {
+        if (symbol is IMethodSymbol methodSymbol)
+        {
+            var containingType = Normalize(
+                methodSymbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? string.Empty);
+            var methodName = methodSymbol.MethodKind == MethodKind.Constructor
+                ? ".ctor"
+                : methodSymbol.Name ?? string.Empty;
+            var parameters = string.Join(",", methodSymbol.Parameters.Select(p =>
+                Normalize(p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))));
+            return $"{containingType}.{methodName}({parameters})";
+        }
+
+        return Normalize(symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
     }
 
     private static string Normalize(string symbolName) => symbolName
