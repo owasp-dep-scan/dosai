@@ -91,12 +91,24 @@ False positives can occur when:
 
 - validation/sanitization is not modeled or a custom validator has different semantics than a configured sanitizer pattern (suppressed flows are recorded in `SanitizedFlows`, so the negative evidence is visible)
 - a variable is tainted by name but constrained by control flow
+- in source mode, the input went into a list, an array or a builder of an object and the variable is then given another object (`row.Cells.Add(input); row = new Row(); Run(row.Cells[0])`): what went into it stays under the variable's name
 - syntax fallback captures an unresolved API shape
 - inferred framework, DI, dispatch, or reflection evidence over-approximates runtime behavior
 
 False negatives can occur when:
 
-- flow crosses method boundaries that summaries do not model; since schema 4.1.0 summaries iterate to a fixpoint, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than simple wrappers
+- a lambda is written before the variable that it reads is given the input, in source mode: its body is followed with the values at the place where it is written
+- in assembly mode, a method returns a field that is not the backing field of an auto-property, and the input was stored in it by a method other than the caller
+- in source mode, a method stores the input in a static field and a sink is reached with it two or more calls further on: the flow then starts at the method that reads the field, and no slice names the one that stored the input
+- more than 8 sources reach one sink through one value in source mode: each of the first 8 gives a flow, and `Diagnostics` counts such sinks
+- in assembly mode, a value is written into a field or an array element that is passed by `ref` or `out`
+- in source mode, a value is written into an array element that is passed by `ref` or `out`
+- in source mode, a method outside the tree writes the input into a field that is passed to it by `ref` or `out` (`Interlocked.Exchange(ref _name, input)`)
+- in source mode, a primary constructor hands the input to its base class (`class Sized(string text) : Base(text)`)
+- in source mode, the input comes into a member of an object in another method than the one that reads it, or the object gets another name (`job.Tool = input; Start(job)`, `Fill(job, input); Run(job.Tool)`, `var next = job; Run(next.Tool)`). `Start(new Job { Tool = input })` is followed
+- in assembly mode, a method puts its argument into a builder or a collection and uses that in the same method, or puts it into one that the caller passed
+- a method gives a member a value without input and then calls another method that stores the input in it (`_text = ""; Load(); Run(_text)`)
+- flow crosses method boundaries that summaries do not model; summaries iterate to a fixpoint whatever the length of a call chain, cover `ref`/`out` writes, and seed lambda and async propagation, so the remaining gap is deep object graphs and unmodeled helpers rather than wrappers. The repeated visits to one method end when they have cost a fixed amount of work, and `Diagnostics` then has a line that ends in `flows through them may be missing`
 - taint is stored in object graphs not tracked field-sensitively; `foreach` variables and element/indexer stores are tracked, but arbitrary aliasing is not
 - dynamic/reflection calls hide sink invocations
 - dynamic framework dispatch is driven by configuration not visible in source or IL metadata

@@ -175,6 +175,9 @@ public static partial class DataFlowAnalyzer
         // The value the clause about to be visited catches.
         private TaintTrace? _caught;
 
+        // What the filter of the clause that was visited last changed; null when it has none.
+        private FlowPath? _filtered;
+
         private sealed class ThrownValues
         {
             // Every trace after the first only lengthens the node list the catch variable
@@ -206,31 +209,6 @@ public static partial class DataFlowAnalyzer
             public TaintTrace? Combined() => Combine(_traces);
         }
 
-        public override void VisitTry(ITryOperation operation)
-        {
-            var enclosing = _thrown;
-            var thrown = operation.Catches.IsEmpty && enclosing is null ? null : new ThrownValues();
-            _thrown = thrown;
-            try
-            {
-                Visit(operation.Body);
-            }
-            finally
-            {
-                _thrown = enclosing;
-            }
-
-            var caught = thrown?.Combined();
-            enclosing?.Add(caught);
-            foreach (var clause in operation.Catches)
-            {
-                _caught = caught;
-                Visit(clause);
-            }
-
-            Visit(operation.Finally);
-        }
-
         public override void VisitCatchClause(ICatchClauseOperation operation)
         {
             var declaration = operation.ExceptionDeclarationOrExpression;
@@ -246,29 +224,23 @@ public static partial class DataFlowAnalyzer
                 return;
             }
 
-            // Visual Basic may catch into a variable that already exists. It holds the exception
-            // inside the clause, and keeps what it had when nothing was thrown.
+            // Visual Basic may catch into a variable that already exists.
             var existing = declaration is not IVariableDeclaratorOperation;
             var key = (existing ? TaintKey(declaration!) : null) ?? SymbolKey(symbol);
-            var before = existing ? _taintedSymbols.GetValueOrDefault(key) : null;
-            ForgetReceiver(key);
+            _flow.ForgetMembersOf(key);
             if (_caught is { } caught)
             {
                 var syntax = declaration!.Syntax;
                 var node = graph.AddNode("Assignment", symbol.Name, syntax, model, basePath, sourceFilePath, _currentMethod, isSource: false, isSink: false, matchedPatterns: [], category: null, symbol: symbol.ToDisplayString(), typeName: GetSymbolType(symbol), code: SyntaxText(syntax));
-                graph.AddEdges(caught.NodeIds, node.Id, "ExceptionAssignment", syntax, sourceFilePath, symbol.Name);
-                _taintedSymbols[key] = caught.Append(node.Id);
+                graph.AddEdges(caught.LastSteps, node.Id, "ExceptionAssignment", syntax, sourceFilePath, symbol.Name);
+                _flow.Taint(key, caught.Append(node.Id));
             }
             else
             {
-                _taintedSymbols.Remove(key);
+                _flow.Forget(key);
             }
 
             VisitFilterAndHandler(operation);
-            if (before is not null)
-            {
-                _taintedSymbols[key] = Combine([before, _taintedSymbols.GetValueOrDefault(key)])!;
-            }
         }
 
         private void VisitFilterAndHandler(ICatchClauseOperation operation)
@@ -276,6 +248,7 @@ public static partial class DataFlowAnalyzer
             // The runtime swallows what a filter raises.
             var enclosing = _thrown;
             _thrown = null;
+            var start = _flow.Fork();
             try
             {
                 Visit(operation.Filter);
@@ -285,7 +258,9 @@ public static partial class DataFlowAnalyzer
                 _thrown = enclosing;
             }
 
+            var filtered = operation.Filter is null ? null : _flow.PathSince(start);
             Visit(operation.Handler);
+            _filtered = filtered;
         }
 
         public override void VisitThrow(IThrowOperation operation)
@@ -296,6 +271,8 @@ public static partial class DataFlowAnalyzer
             }
 
             base.VisitThrow(operation);
+            // After `On Error Resume Next` the next statement runs.
+            if (_function is not { HasErrorJumps: true }) _flow.IsReachable = false;
         }
 
         private void HandOverCallTaint(IOperation call, IMethodSymbol? target,

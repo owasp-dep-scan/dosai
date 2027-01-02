@@ -128,12 +128,13 @@ public static partial class DataFlowAnalyzer
     ///     Writes what a call leaves in the slots it takes by reference. A local takes the value; an
     ///     argument keeps what it held beside it, since the callee need not write what it is given.
     /// </summary>
-    private static void WriteCallTargets(AssemblyMethodState state, List<ByRefSlot?> targets, AssemblyTaint? written)
+    private static void WriteCallTargets<TTaint>(IReferenceState<TTaint> state, List<ByRefSlot?> targets,
+        TTaint? written, Func<TTaint?, TTaint?, TTaint?> join)
+        where TTaint : class
     {
         foreach (var target in targets)
         {
-            target?.Write(state,
-                target.Value.IsArgument ? JoinTaint(target.Value.Read(state), written) : written);
+            target?.Write(state, target.Value.IsArgument ? join(target.Value.Read(state), written) : written);
         }
     }
 
@@ -150,27 +151,10 @@ public static partial class DataFlowAnalyzer
         return ByRefSlot.FromOrigin(origin) is { } slot ? (slot.Read(state), null, target) : (taint, origin, target);
     }
 
-    /// <summary>
-    ///     What a reference to an object gives now in the summary interpreter: the value its slot
-    ///     holds, or none for the address of a local, which was pushed without one.
-    /// </summary>
+    /// <summary>What an operand gives in the summary interpreter: a reference gives what its slot holds now.</summary>
     private static AssemblySummaryTaint? ReadHeld(AssemblySummaryState state, AssemblySummaryTaint? taint,
         int? origin) =>
-        taint is not null && ByRefSlot.FromOrigin(origin) is { } slot ? slot.Read(state) : taint;
-
-    /// <summary>
-    ///     Pops a call's operand in the summary interpreter, with the slot it refers to. An address
-    ///     gives the value of its slot only when <paramref name="readsAddress" /> is set, which is
-    ///     for the receiver of a <c>constrained.</c> call: that may be a value of any type.
-    /// </summary>
-    private static (AssemblySummaryTaint? Taint, int? Origin, ByRefSlot? Target) PopReferred(
-        AssemblySummaryState state, bool readsAddress)
-    {
-        var (taint, origin) = state.PopWithOrigin();
-        return ByRefSlot.FromOrigin(origin) is { } slot
-            ? (readsAddress ? slot.Read(state) : ReadHeld(state, taint, origin), null, slot)
-            : (taint, origin, null);
-    }
+        ByRefSlot.FromOrigin(origin) is { } slot ? slot.Read(state) : taint;
 
     /// <summary>The stack of the summary interpreter, with the value of its slot for each reference on it.</summary>
     private static List<AssemblySummaryTaint?> ReferredValues(AssemblySummaryState state) =>
@@ -186,17 +170,60 @@ public static partial class DataFlowAnalyzer
         }
     }
 
-    /// <summary>The sources a return leaves in the by-reference parameters, for the summary.</summary>
-    private static void RecordRefSources(AssemblySummaryState state, AssemblyMethodSummary summary,
+    /// <summary>The sources and fields a return leaves in the by-reference parameters, for the summary.</summary>
+    private static void RecordRefWrites(AssemblySummaryState state, AssemblyMethodSummary summary,
         HashSet<int> byRefArguments, bool hasThis)
     {
         foreach (var argument in byRefArguments)
         {
-            foreach (var source in state.Arguments.GetValueOrDefault(argument)?.Sources ?? [])
+            var parameter = hasThis ? argument - 1 : argument;
+            var written = state.Arguments.GetValueOrDefault(argument);
+            foreach (var source in written?.Sources ?? [])
             {
-                summary.AddRefSource(hasThis ? argument - 1 : argument, source);
+                summary.AddRefSource(parameter, source);
+            }
+
+            foreach (var field in written?.Fields ?? [])
+            {
+                summary.AddRefField(parameter, field);
             }
         }
+    }
+
+    /// <summary>
+    ///     Leaves the fields a callee writes through its by-reference parameters in the slots the call
+    ///     passed. A field of the callee's receiver is one of the caller's own receiver only when the two
+    ///     are the same object.
+    /// </summary>
+    private static void WriteRefFields(AssemblyMethodSummary callee, List<ByRefSlot?> targets,
+        AssemblySummaryState state, bool isOwnReceiver)
+    {
+        foreach (var (parameter, field) in callee.RefFields)
+        {
+            if (targets.ElementAtOrDefault(parameter) is { } slot)
+            {
+                var read = field with { OnReceiver = field.OnReceiver && isOwnReceiver };
+                slot.Write(state, JoinTaint(slot.Read(state), new AssemblySummaryTaint([], [read])));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     What a field that a callee read holds at the call: the value in the object this method created,
+    ///     else the last one this method stored, else, with <paramref name="readsStoredTaint" />, what any
+    ///     method stored.
+    /// </summary>
+    private static AssemblyTaint? CalleeFieldTaint(AssemblyFieldRef field, int? receiverOrigin,
+        AssemblyMethodState state, AssemblyDataFlowContext context, bool readsStoredTaint)
+    {
+        if (field.OnReceiver && receiverOrigin is { } owner &&
+            state.InstanceFields.TryGetValue((owner, field.Symbol), out var instance))
+        {
+            return instance.Taint;
+        }
+
+        if (state.Fields.TryGetValue(field.Symbol, out var local)) return local;
+        return readsStoredTaint && context.TryGetFieldTaint(field.Key, out var stored) ? stored : null;
     }
 
     /// <summary>

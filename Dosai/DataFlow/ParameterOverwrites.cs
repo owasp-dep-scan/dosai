@@ -94,7 +94,8 @@ internal sealed class ParameterOverwrites
         call is IInvocationOperation { TargetMethod: var method } &&
         (method.ReturnsByRef || method.ReturnsByRefReadonly);
 
-    private static bool ResumesAfterErrors(SyntaxNode syntax) =>
+    /// <summary>Whether a Visual Basic body goes on after an error, without a statement that jumps.</summary>
+    public static bool ResumesAfterErrors(SyntaxNode syntax) => syntax.Language == LanguageNames.VisualBasic &&
         syntax.DescendantNodesAndSelf().Any(node => node is VisualBasicSyntax.OnErrorGoToStatementSyntax or
             VisualBasicSyntax.OnErrorResumeNextStatementSyntax);
 

@@ -106,6 +106,9 @@ dotnet test ./Dosai.sln
   (issue #116).
 - Give every fix a test that runs in CI. A test that reads the applications from
   `Dosai.Tests/Corpus/setup.sh` is skipped there, because no job runs that script.
+- When a defect was reported on a public package or project, add it to
+  `Dosai.Tests/Corpus/cases.json` too. CI checks the packages of that list on every pull request,
+  and the `reported defects` workflow, which is started by hand, checks the projects.
 - Test what the documentation and the comments promise, with the case most likely to break it
   (issue #162).
 - Correct a comment, or a sentence in `docs/` or in this file, that the change makes false in the
@@ -349,8 +352,12 @@ review and change it without an agent.
   IL analysis" in docs/compiler-engineering.md.
 - The data-flow IL pass must give the same flows in every file and method order (a second copy
   used to hide the order dependence as an accidental second pass). Build every assembly's method
-  summaries before any body, callee assemblies first (`CalleesFirst`), and re-analyze bodies whose
-  recorded field reads went stale (`AssemblyDataFlowContext.IsStale`, bounded rounds). Key stored
+  summaries before any body, callee assemblies first (`CalleesFirst`). Do not add a fixed number of
+  rounds to a fixpoint: a chain longer than the number loses its flow in some declaration orders
+  (issue #200). Bring a method back when something it read changed (`RevisitQueue`, and
+  `SourceSummaryRounds.cs` in the source pass), with `RevisitLimit` and its diagnostic as the bound
+  on untrusted code. It counts work, since one method can need a visit for every link of a chain. Whatever a summary learns must grow and be counted (`SummaryCellCount`,
+  `AssemblyMethodSummary.Merge`), or its callers are not visited again. Key stored
   field taints through `FieldTaintKey` (declaring assembly plus symbol): compiler-generated field
   names repeat in every assembly.
 - In `Dosai/`, read a method body only through `IlMethodBody.Read`, which gives no body for a
@@ -491,10 +498,9 @@ review and change it without an agent.
   subdirectories, sorted by name with an ordinal comparison. File systems list a directory in
   hash order that differs between machines (ext4, APFS), and that order becomes the order of
   the syntax trees, the analyzed assemblies, every id counter and every first-wins choice made
-  from them: the data-flow IL pass still keeps the first trace of a slice key and stops its
-  summary and field-taint rounds at a bound, so its flows are only reproducible because the
-  input order is. Any other directory listing whose order reaches the output must be sorted
-  the same way. Always parse with the scan root
+  from them: the data-flow IL pass still keeps the first trace of a slice key, so its steps
+  are only reproducible because the input order is. Any other directory listing whose order reaches
+  the output must be sorted the same way. Always parse with the scan root
   (`CSharpSourceParser.Parse(text, file, rootPath)`): the nearest-project walk is bounded by
   it and memoized per directory. Never go back to recursive TFM detection per source
   directory - one recursive enumeration per distinct directory, and a project's
@@ -587,6 +593,14 @@ review and change it without an agent.
 - The `dataflows` CI smoke test intentionally analyzes the full `Dosai` source tree (`--path ./Dosai`) rather than a tiny fixture.
 - Preserve the current scaling optimizations in `Dosai/DataFlow/DataFlow.cs`: indexed pattern subsets (`DataFlowPatternIndex`), cached syntax text in the operation walker, edge de-duplication, and source-indexed outgoing edges for slice construction.
 - When adding new source/sink/passthrough/sanitizer matching, route repeated lookups through the pattern index and avoid calling `SyntaxNode.ToString()` unless the selected pattern kind needs code text.
+- Draw an edge to a new step from the value's `LastSteps` only, in both passes, and keep every step
+  in its `NodeIds`. `DataFlowEdgeGrowthTests` fails when edges grow with the square of the code. What
+  reads the graph follows edges to see what a value passed (`PassedCodeByNode`).
+- In the graph walk of the source pass, change what a variable holds only through `FlowState`, and walk
+  anything that may be skipped, repeated or left early with the methods of `SourceFlowPaths.cs`. A
+  value set beside them leaks from one branch into the next.
+- After a change to how either pass follows values, run `GeneratedFlowTests`, which compares both
+  passes with programs that are run, also with other seeds (`DOSAI_FLOW_SEEDS=5-60`).
 - When changing slice construction, keep it near-linear in trace size by using indexed edges; avoid scanning every graph edge for every slice.
 - Do not render an invocation's or receiver's text for every call without a cheap gate first
   (a file keyword check, the invoked name): the text of a call in a fluent chain spans the whole

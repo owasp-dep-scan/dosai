@@ -1,0 +1,861 @@
+[
+  {
+    "id": "issue189-slimdx",
+    "group": "package",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/pull/189",
+      "https://github.com/owasp-dep-scan/dosai/issues/196"
+    ],
+    "directory": "issue189-slimdx",
+    "source": {
+      "packages": [
+        {
+          "id": "SlimDX",
+          "version": "4.0.13.44",
+          "files": "lib/*"
+        }
+      ]
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "CallGraph.Edges",
+            "where": {},
+            "count": ">= 20000",
+            "why": "the call graph of a mixed-mode assembly was cut short"
+          },
+          {
+            "rows": "Diagnostics",
+            "where": "not read.*mixed-mode.*lib/NET40/SlimDX\\.dll",
+            "count": ">= 1",
+            "why": "an assembly that the runtime refuses to load was left out without a word"
+          }
+        ]
+      },
+      {
+        "command": "dataflows",
+        "path": "lib/NET40",
+        "expect": [
+          {
+            "rows": "Nodes",
+            "where": {},
+            "count": ">= 1",
+            "why": "a method with native code ended the analysis"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue196-serilog-alone",
+    "group": "package",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/196"
+    ],
+    "directory": "issue196-serilog/alone",
+    "source": {
+      "packages": [
+        {
+          "id": "Serilog.Sinks.Console",
+          "version": "6.0.0",
+          "files": "lib/net8.0/Serilog.Sinks.Console.dll",
+          "flat": true
+        }
+      ]
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "Methods",
+            "where": {
+              "Path": "^Serilog\\.Sinks\\.Console\\.dll$"
+            },
+            "count": "== 115",
+            "why": "one missing dependency emptied the inventory of the assembly"
+          },
+          {
+            "rows": "Diagnostics",
+            "where": "read in part \\(missing dependency Serilog\\)",
+            "count": "== 1",
+            "why": "the members that were left out were not reported"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue196-serilog-both",
+    "group": "package",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/196"
+    ],
+    "directory": "issue196-serilog/both",
+    "source": {
+      "packages": [
+        {
+          "id": "Serilog.Sinks.Console",
+          "version": "6.0.0",
+          "files": "lib/net8.0/Serilog.Sinks.Console.dll",
+          "flat": true
+        },
+        {
+          "id": "Serilog",
+          "version": "4.0.0",
+          "files": "lib/net8.0/Serilog.dll",
+          "flat": true
+        }
+      ]
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "Methods",
+            "where": {
+              "Path": "^Serilog\\.Sinks\\.Console\\.dll$"
+            },
+            "count": "== 159",
+            "why": "an assembly whose dependency is beside it is read whole"
+          },
+          {
+            "rows": "Diagnostics",
+            "where": "read in part",
+            "count": "== 0",
+            "why": "an assembly that was read whole was reported as incomplete"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue143-conventional-routes",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/143"
+    ],
+    "directory": "practical-aspnetcore",
+    "source": {
+      "repository": "https://github.com/dodyg/practical-aspnetcore",
+      "commit": "91fb02ba0ea97266c58c04fd0cadfdaa1b899022",
+      "paths": [
+        "projects/mvc/model-binding-from-route",
+        "projects/mailkit/mailkit-2"
+      ]
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "path": "projects/mvc/model-binding-from-route",
+        "expect": [
+          {
+            "rows": "ApiEndpoints",
+            "where": {
+              "HttpMethod": "^GET$",
+              "ClassName": "^HomeController$"
+            },
+            "count": "== 6",
+            "why": "the six attribute routes of the controller"
+          },
+          {
+            "rows": "ApiEndpoints",
+            "where": {
+              "HttpMethod": "^ANY$"
+            },
+            "count": "== 0",
+            "why": "actions with an attribute route also got a conventional one"
+          }
+        ]
+      },
+      {
+        "command": "methods",
+        "path": "projects/mailkit/mailkit-2",
+        "expect": [
+          {
+            "rows": "ApiEndpoints",
+            "where": {
+              "Path": "^/Mailkit/Index$"
+            },
+            "count": "== 1",
+            "why": "an action without an attribute lost its conventional route beside one that has an attribute"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue160-package-folder",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/160"
+    ],
+    "directory": "issue160-repository/repo",
+    "source": {
+      "repository": "https://github.com/matthewschrager/Repository",
+      "commit": "ec93f934ad908d771881c58e675b32ab9285ad22"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "Methods",
+            "where": {
+              "Path": "^packages/"
+            },
+            "count": "== 0",
+            "why": "assemblies of the packages folder were read as the application's own"
+          },
+          {
+            "rows": "Methods",
+            "where": {
+              "Path": "^Repository\\.EntityFramework/Dependencies/"
+            },
+            "count": ">= 1",
+            "why": "an assembly outside the packages folder is still read"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue160-codeinside-samples",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/160"
+    ],
+    "directory": "issue160-codeinside-samples/repo",
+    "source": {
+      "repository": "https://github.com/Code-Inside/Samples",
+      "commit": "e157c6aaf97727986389724174a0eeca5a62a74b"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "Methods",
+            "where": {
+              "Path": "(^|/)packages/"
+            },
+            "count": "== 0",
+            "why": "assemblies of the packages folders were read as the applications' own"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue161-eshoponweb-vb",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/161"
+    ],
+    "directory": "issue161-eshoponweb-vb/repo",
+    "source": {
+      "repository": "https://github.com/VBAndCs/eShopOnWeb_VB.NET",
+      "commit": "68f7922de7fcca0ae9a264fd25e12addc81c38b7"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "ApiEndpoints",
+            "where": {
+              "Path": "^/Account/Register$",
+              "ClassName": "^AccountController$",
+              "AuthorizationRequired": "^True$"
+            },
+            "count": ">= 1",
+            "why": "a Visual Basic action lacked the route and the Authorize of its controller"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue163-imagesharp",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/163"
+    ],
+    "directory": "issue163-imagesharp/repo",
+    "source": {
+      "repository": "https://github.com/SixLabors/ImageSharp",
+      "commit": "c6708863a809188e8c8886732cf2d1994fbf6586"
+    },
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Nodes",
+            "where": {
+              "IsSink": "^True$",
+              "Category": "^file$",
+              "Symbol": "System\\.(Array|String|Span<.*>|ReadOnlySpan<.*>|Memory<.*>)\\.CopyTo|^string\\.CopyTo"
+            },
+            "count": "== 0",
+            "why": "copies in memory were file sinks"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue163-practical-aspnetcore",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/163"
+    ],
+    "directory": "issue163-practical-aspnetcore/repo",
+    "source": {
+      "repository": "https://github.com/dodyg/practical-aspnetcore",
+      "commit": "d4acfb416cbd8475279899ba3677487a1d1ece0f"
+    },
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Nodes",
+            "where": {
+              "IsSink": "^True$",
+              "Symbol": "IFormFile\\.CopyToAsync"
+            },
+            "count": ">= 1",
+            "why": "saving an uploaded file with CopyToAsync was no sink"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue164-immutable",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/164"
+    ],
+    "directory": "issue164-immutable",
+    "source": {
+      "repository": "https://github.com/dotnet/runtime",
+      "commit": "9cd5ee2658b471b8910e6112ab89c2aa983a9369",
+      "paths": [
+        "src/libraries/System.Collections.Immutable/src"
+      ]
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "CallGraph.Nodes",
+            "where": {
+              "Id": "\\.AddRange`1\\("
+            },
+            "count": ">= 1",
+            "why": "a generic method had the id of the overload that is not generic"
+          },
+          {
+            "rows": "CallGraph.Nodes",
+            "where": {
+              "Id": "\\(.*&"
+            },
+            "count": ">= 1",
+            "why": "overloads that differ by ref shared one id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue165-gitextensions",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/165"
+    ],
+    "directory": "issue165-gitextensions/repo",
+    "source": {
+      "repository": "https://github.com/gitextensions/gitextensions",
+      "commit": "232ffdc6f3591fbfab9209d04a5df548e79d22d0"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "restore",
+        "{directory}/src/app/GitUI/GitUI.csproj",
+        "-p:EnableWindowsTargeting=true",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Nodes",
+            "where": {
+              "IsSource": "^True$",
+              "Path": "RepoHosting/CreatePullRequestForm\\.cs$",
+              "Code": "^_titleTB\\.Text$"
+            },
+            "count": ">= 1",
+            "why": "a text box with an unusual field name was no source"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue165-wpf-samples",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/165"
+    ],
+    "directory": "issue165-wpf-samples/repo",
+    "source": {
+      "repository": "https://github.com/microsoft/WPF-Samples",
+      "commit": "0cf356469b29e246ba5d16589ed5ec3e59c88b45"
+    },
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Nodes",
+            "where": {
+              "IsSource": "^True$",
+              "MatchedPatterns": "Windows.*Controls.*(TextBox|Slider)"
+            },
+            "count": ">= 50",
+            "why": "WPF controls were sources only under conventional names"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue166-spectre-examples",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/166"
+    ],
+    "directory": "issue166-spectre-examples/repo",
+    "source": {
+      "repository": "https://github.com/spectreconsole/examples",
+      "commit": "981c31dae78de630020ac708b94bdbadbe369766"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "EntryPoints",
+            "where": {
+              "Kind": "^Cli$",
+              "Path": "^examples/Console/Minimal/Program\\.cs$"
+            },
+            "count": "== 1",
+            "why": "programs whose Main has the same id shared one entry point"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue162-lubelog",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/162",
+      "https://github.com/owasp-dep-scan/dosai/pull/203"
+    ],
+    "directory": "issue162-lubelog/repo",
+    "source": {
+      "repository": "https://github.com/hargata/lubelog",
+      "commit": "b515838bf084d5c26a759b1d33ed476df6d93db8"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "build",
+        "{directory}/CarCareTracker.csproj",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "^Program\\.cs$",
+              "Source.Symbol": "^string\\[\\] args$",
+              "Sink.Path": "^Program\\.cs$",
+              "Sink.Symbol": "InitMessage"
+            },
+            "count": "== 1",
+            "why": "a flow that both passes find on a built tree was reported twice"
+          },
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "^Controllers/FilesController\\.cs$",
+              "Source.LineNumber": "^124$",
+              "Sink.Path": "^Controllers/FilesController\\.cs$",
+              "Sink.LineNumber": "^126$",
+              "Sink.Symbol": "^System\\.IO\\.File\\.Create\\("
+            },
+            "count": "== 1",
+            "why": "the source pass reported the flow into an assigned call twice"
+          },
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "^Controllers/APIController\\.cs$",
+              "Source.LineNumber": "^485$",
+              "Sink.Path": "^Controllers/APIController\\.cs$",
+              "Sink.LineNumber": "^487$",
+              "Sink.Symbol": "^System\\.IO\\.File\\.Create\\("
+            },
+            "count": "== 1",
+            "why": "the source pass reported the flow into an assigned call twice"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue167-dnn",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/167"
+    ],
+    "directory": "issue167-dnn/repo",
+    "source": {
+      "repository": "https://github.com/dnnsoftware/Dnn.Platform",
+      "commit": "40cf9e8246925faf109a44b3ed4c4d0c0b71d1e1"
+    },
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Slices",
+            "where": {
+              "Confidence": "^Low$",
+              "SinkCategory": "^xss$",
+              "Severity": "^medium$",
+              "Sink.Path": "ViewProfile/ViewProfile\\.ascx\\.cs$"
+            },
+            "count": ">= 1",
+            "why": "a flow through a pattern of low confidence is one severity rank lower"
+          },
+          {
+            "rows": "Slices",
+            "where": {
+              "Confidence": "^Low$",
+              "Severity": "^(high|critical)$"
+            },
+            "count": "== 0",
+            "why": "a pattern of low confidence did not lower the severity"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue168-dapper",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/168"
+    ],
+    "directory": "issue168-dapper/repo",
+    "source": {
+      "repository": "https://github.com/DapperLib/Dapper",
+      "commit": "050288cf5c186af282848fbe760322c25de9a9ae"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "build",
+        "{directory}/Dapper/Dapper.csproj",
+        "-f",
+        "net8.0",
+        "-o",
+        "{directory}/out",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "CallGraph.Edges",
+            "where": {
+              "SourceId": "UnderlyingReadViaGetFieldValueFactory>b__0",
+              "TargetId": "\\.SqlMapper\\.Parse`1\\(object\\)"
+            },
+            "count": ">= 1",
+            "why": "the compiled call of Parse<T>(object) went to the overload that takes an IDataReader"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue168-newtonsoft",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/168"
+    ],
+    "directory": "issue168-newtonsoft/repo",
+    "source": {
+      "repository": "https://github.com/JamesNK/Newtonsoft.Json",
+      "commit": "52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "build",
+        "{directory}/Src/Newtonsoft.Json/Newtonsoft.Json.csproj",
+        "-f",
+        "net6.0",
+        "-o",
+        "{directory}/out",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "CallGraph.Edges",
+            "where": {
+              "EvidenceKind": "^AssemblyIlDirect$",
+              "TargetId": "CollectionUtils\\.AddRange`1\\("
+            },
+            "count": ">= 1",
+            "why": "the compiled call of a generic method had the id of a method that is not generic"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue174-efcore",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/174"
+    ],
+    "directory": "issue174-efcore/repo",
+    "source": {
+      "repository": "https://github.com/dotnet/efcore",
+      "commit": "28cb116c33f751762ad1e08c1a38c2084dc259b2"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "MethodCalls",
+            "where": {
+              "EvidenceKind": "^SourceUnresolved$",
+              "Path": "NonSharedModelTestBase\\.cs$",
+              "CalledMethod": "^AddSingleton$",
+              "LineNumber": "^103$"
+            },
+            "count": "== 0",
+            "why": "a call on the result of a call that did not bind had an unresolved row of its own"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue176-masstransit",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/176"
+    ],
+    "directory": "issue174-masstransit/repo",
+    "source": {
+      "repository": "https://github.com/MassTransit/MassTransit",
+      "commit": "d9f61f764c802785cc9a4be92547d8f5b63018d4"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "MethodCalls",
+            "where": {
+              "Path": "ConfigureConsumeTopologyAttribute\\.cs$",
+              "CalledMethod": "Attribute",
+              "LineNumber": "^15$"
+            },
+            "count": ">= 1",
+            "why": "the base constructor call that the compiler adds was missing"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue176-spectre-console",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/176"
+    ],
+    "directory": "issue166-spectre-console/repo",
+    "source": {
+      "repository": "https://github.com/spectreconsole/spectre.console",
+      "commit": "04b5dac6398dce0838c48cc3a3b6d1cc8a7f1747"
+    },
+    "runs": [
+      {
+        "command": "methods",
+        "expect": [
+          {
+            "rows": "MethodCalls",
+            "where": {
+              "Path": "Spectre\\.Console\\.Json/JsonBuilder\\.cs$",
+              "CalledMethod": "JsonSyntaxVisitor",
+              "LineNumber": "^27$"
+            },
+            "count": ">= 1",
+            "why": "the base constructor call that the compiler adds was missing"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue188-bitwarden",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/pull/188"
+    ],
+    "directory": "issue188-bitwarden",
+    "source": {
+      "repository": "https://github.com/bitwarden/server",
+      "commit": "416c90ae0a4025ac4ce9b209c9d78beabebfe60c"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "restore",
+        "{directory}/bitwarden-server.slnx",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "crypto",
+        "arguments": [
+          "--crypto-dataflows",
+          "none"
+        ],
+        "expect": [
+          {
+            "rows": "Operations",
+            "where": {
+              "Symbol": "TaskAwaiter<.*X509Certificate2>\\.GetResult|HashSet<.*X509Certificate2>\\.Add|Enumerable\\.ToArray"
+            },
+            "count": "== 0",
+            "why": "calls that only have a certificate as a type argument were cryptographic operations"
+          },
+          {
+            "rows": "Operations",
+            "where": {
+              "Symbol": "X509CertificateLoader\\.LoadPkcs12"
+            },
+            "count": ">= 1",
+            "why": "the calls that load a certificate are still operations"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "issue76-orchardcore",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/76"
+    ],
+    "directory": "issue76-orchardcore",
+    "source": {
+      "repository": "https://github.com/OrchardCMS/OrchardCore",
+      "commit": "988c29a40665d5bc4e91bf6103a9cfb6f4e3ec55"
+    },
+    "prepare": [
+      [
+        "dotnet",
+        "build",
+        "{directory}/src/OrchardCore.Cms.Web",
+        "-c",
+        "Release",
+        "-v",
+        "quiet"
+      ]
+    ],
+    "runs": [
+      {
+        "command": "methods",
+        "path": "src/OrchardCore.Cms.Web/bin/Release/net10.0",
+        "expect": [
+          {
+            "rows": "AssemblyInformation",
+            "where": {
+              "Name": "^OrchardCore"
+            },
+            "count": ">= 150",
+            "why": "assemblies of the application were left out"
+          }
+        ],
+        "timeout": 300
+      }
+    ]
+  },
+  {
+    "id": "issue200-sharex",
+    "group": "project",
+    "reports": [
+      "https://github.com/owasp-dep-scan/dosai/issues/200"
+    ],
+    "directory": "issue200-sharex",
+    "source": {
+      "repository": "https://github.com/ShareX/ShareX",
+      "commit": "f37106affc5753ffee424b78fdd45c4a698e9bd4"
+    },
+    "runs": [
+      {
+        "command": "dataflows",
+        "expect": [
+          {
+            "rows": "Slices",
+            "where": {
+              "Source.Path": "OAuth/GoogleOAuth2\\.cs$",
+              "Source.Code": "Client_Secret",
+              "SinkCategory": "^network$"
+            },
+            "count": ">= 1",
+            "why": "a value that passes four methods on its way to the network was lost"
+          }
+        ]
+      }
+    ]
+  }
+]

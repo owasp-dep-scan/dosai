@@ -384,13 +384,9 @@ public sealed class Issue162BuiltTreeFlowTests
         Emit(fixture, Path.Combine(fixture.Root, "bin", "Release", "net11.0", "App.dll"), CompoundStatementSource);
 
         var flows = AnalyzeFlows(fixture.Root);
-        // The using header holds two source slices at one site: the source walk visits the
-        // resource expression as the statement's expression and as the initializer's value, and
-        // that double is older than issue #162 (the base build reports it too), so the
-        // once-per-site assertion does not apply to this fixture and the rows are pinned as
-        // they are.
+        AssertEachFlowReportedOnce(flows);
         Assert.Equal(
-            ["13 SourceRoslynDirect", "15 SourceRoslynDirect", "21 SourceRoslynDirect", "21 SourceRoslynDirect", "23 SourceRoslynDirect"],
+            ["13 SourceRoslynDirect", "15 SourceRoslynDirect", "21 SourceRoslynDirect", "23 SourceRoslynDirect"],
             flows
                 .Where(flow => flow.Key == "Program.cs|input|Start|input|command|0")
                 .Select(flow => $"{flow.Sink.LineNumber} {(flow.Sink.Evidence.Count > 0 ? flow.Sink.Evidence[0].Kind.ToString() : "no evidence")}")

@@ -95,6 +95,11 @@ public sealed class Issue186ExceptionFlowTests
             static void RethrowInnerCatch_NO() { var t = Console.ReadLine(); try { throw new Exception(t); } catch (Exception) { try { try { throw new Exception("c"); } catch (Exception) { throw; } } catch (Exception e) { Process.Start(e.Message); } } }
             static void ThrowWrapped_YES() { var t = Console.ReadLine(); try { try { throw new Exception(t); } catch (Exception i) { throw new Exception("x", i); } } catch (Exception e) { Process.Start(e.ToString()); } }
 
+            // What the thrown object holds in a field of its own.
+            class Refused : Exception { public string? Path, Other; }
+            static void ThrownField_YES() { var t = Console.ReadLine(); try { throw new Refused { Path = t }; } catch (Refused e) { Process.Start(e.Path!); } }
+            static void ThrownOtherField_NO() { var t = Console.ReadLine(); try { throw new Refused { Path = t }; } catch (Refused e) { Process.Start(e.Other!); } }
+
             // A validator's branch inside a try.
             static void GuardedValidator_YES() { var t = Console.ReadLine(); try { if (Regex.IsMatch(t!, "a")) Environment.ExitCode = 1; } catch (Exception e) { Process.Start(e.Message); } }
             static void ValueBelowValidator_NO() { var t = Console.ReadLine(); var x = "a"; try { x = t + (Regex.IsMatch("x", "a") ? "y" : "z"); } catch (Exception e) { Process.Start(e.Message); } }

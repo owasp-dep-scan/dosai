@@ -8,8 +8,8 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Depscan.DataFlow;
 
 /// <summary>
-///     What a program's source calls, reads and instantiates, named as metadata names it, for
-///     <c>--dependency-flows reachable</c> to start its walk from: the part an application
+///     What a program's source calls, reads and instantiates, named as metadata names it, for the
+///     walk into the packages to start from: the part an application
 ///     assembly's instructions play on a built tree (issue #183). A call counts whether or not
 ///     a tainted value passes through it.
 /// </summary>

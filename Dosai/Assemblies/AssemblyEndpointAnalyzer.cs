@@ -42,7 +42,7 @@ internal static class AssemblyEndpointAnalyzer
     ///     The assembly that exposes the route: the controller's file for an action (an inherited
     ///     action's method may live in a package), the registering assembly for a minimal API.
     /// </param>
-    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route, string ExposingAssemblyPath);
+    internal sealed record Handler(string AssemblyPath, int MetadataToken, string MethodId, string Route, string ExposingAssemblyPath, EntryPoint EntryPoint);
 
     internal sealed record Result(List<ApiEndpoint> Endpoints, List<EntryPoint> EntryPoints, List<Handler> Handlers)
     {
@@ -1496,7 +1496,7 @@ internal static class AssemblyEndpointAnalyzer
         operationId = Frameworks.FrameworkIds.UniqueOperation(result.OperationIds, operationId, string.Empty, methodId);
         endpoint.OperationId = operationId;
         result.Endpoints.Add(endpoint);
-        result.EntryPoints.Add(new EntryPoint
+        var entryPoint = new EntryPoint
         {
             Id = $"ep:{operationId}",
             Kind = kind,
@@ -1512,10 +1512,11 @@ internal static class AssemblyEndpointAnalyzer
             AuthorizationPolicies = endpoint.AuthorizationPolicies,
             Roles = endpoint.Roles,
             AllowAnonymous = endpoint.AllowAnonymous
-        });
+        };
+        result.EntryPoints.Add(entryPoint);
         if (methodId is not null)
         {
-            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty, exposingAssemblyPath ?? assemblyPath));
+            result.Handlers.Add(new Handler(assemblyPath, token, methodId, endpoint.Path ?? string.Empty, exposingAssemblyPath ?? assemblyPath, entryPoint));
         }
     }
 

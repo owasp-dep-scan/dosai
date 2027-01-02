@@ -113,6 +113,20 @@ categories and the argument index, and each claimed key carries the claimed sink
 span. Reports of built trees carry fewer duplicate `Slices`; a tree that is only parsed is
 unchanged.
 
+## One slice per flow into a call in source (fix)
+
+The source pass checks a call for sinks by its symbol and by its text, and it used to check the text of
+an assigned value as well. `var stream = System.IO.File.Create(path);` therefore gave two slices, one with
+the argument `path` and one with the argument `System.IO.File.Create(path)` and always the index 0. The
+second one is gone. It could also name an argument that a pattern's `SinkParameters` leaves out, or a flow
+that a sanitizer ends at the call, and those slices are gone too. The text of an assigned value still
+decides when no call in it does, such as for a value stored by an object initializer.
+
+A source that is read inside a sink call, as in `File.Delete(Console.ReadLine())`, was a new node each time
+the call was checked, and could start a slice each time. It is now one node, so reports have fewer
+`Nodes` and `Edges` as well. A suppression whose key ends in the text of a whole assigned call matches
+nothing any more; use the text of the argument.
+
 ## The source pass reports every sink a value reaches (behavioral)
 
 The source pass told two slices apart by their source, sink category, argument index and
@@ -133,6 +147,19 @@ methods.
 An argument passed by name is now matched to the parameter it names. `Run(program: input,
 label: "x")` was judged by the order the arguments were written in, which reported the wrong
 argument or none.
+
+## A flow through a helper has the category of its own argument's sink (behavioral)
+
+An argument that a helper passes on to several sinks is reported under one category. The source pass
+took the category of the sink it had found first in the helper, and both passes counted the sinks of
+every parameter. A value that was run could be listed as `log`, `low`, and one that was only logged
+as `command`, `high`. Both passes now keep the sink categories of each parameter, and the flow has
+the most severe category that its own argument reaches and that the value is not sanitized for. The
+same holds in the source pass for a value that reaches the sink through a member of an object, as in
+`runner.Tool = tool; runner.Go();`, which was `interprocedural`, `medium`, or had the first category
+of the helper. The assembly pass still gives such a value one flow for each category that it
+reaches. A suppression that names the old category of a flow no longer matches it.
+`MethodSummaries[].SinkCategories` still holds the categories of all parameters.
 
 ## Visual Basic methods hand their flows to their callers (behavioral)
 
@@ -266,8 +293,16 @@ may be kept under another name, and in a Visual Basic method that uses `On Error
 The caller's variable keeps what it held before the call, even when the method writes a constant:
 an override, an exception or an alias can leave the old value in place. A source that a method
 writes into such a parameter reaches the caller, also through a second method that passes the
-parameter on. When the caller passes a field, only the source pass follows it, and only in the
-method that passes the field. Neither pass follows it into an array element.
+parameter on. When the caller passes a field, only the source pass can follow it. An array element
+that is passed this way can be missed by both passes.
+
+The assembly pass lost the value of a field that a method writes to such a parameter, as in
+`void Read(out string value) { value = _text; }`. The caller's variable now gets what the field
+holds at the call, whichever method stored it. The step through the call is a
+`CallSummary` node. An application's value can reach a package this way, and the `Confidence` of that
+package in `PackageReachability` is then `High`. The source pass did so only for a source that a
+method stores in the field. It now knows what the caller stored there as well, also in a collection,
+as with `store.Put(name, input)` before `store.TryGet(name, out var value)`.
 
 A source that the written value no longer holds does not reach the caller: one that a sanitizer
 has cleaned, as in `port = int.Parse(Console.ReadLine())`, and one that only decides which value is
@@ -280,6 +315,58 @@ Basic, so a tree that is not built reports the flows through a caught exception 
 reports. The catch variable is an `Assignment` node reached over an `ExceptionAssignment` edge.
 One case is still reported wrongly by the assembly pass: in an async method, a `finally` block
 that overwrites a tainted value with a clean one does not end the flow.
+
+## Edges lead from the last steps of a value (behavioral)
+
+A step used to get an edge from every step its value had passed before, so the edges grew with the
+square of a flow's length. An edge now leads only from the steps the value can have passed last.
+After `var b = a.Trim();` a call to `Concat(a, b)` has one edge from `a` and one from `b`, and none
+from the steps before them. This holds for both passes.
+
+In the assembly pass a field that a value is stored in is a step of its own, a `DataFlowNode` of kind
+`Field` that `AssemblyFieldStore` edges lead to. Without it every reader of the field had an edge
+from every store. The step has the place of the first step that leads to it, and a flow through a
+field has one step more.
+
+`Slices[].NodeIds` still lists every step of a flow, and `Slices[].EdgeIds` lists the edges between
+them. `PackageReachability` still lists the lines a value reached after it passed a package. A
+consumer that read "passed before" from a single edge has to follow the edges instead. The exported
+graphs have fewer edges.
+
+## Flows through long chains and reassigned parameters are found (issue #200, fix)
+
+Both passes stopped after three rounds of method summaries, and the assembly pass after three rounds
+over the method bodies. A flow through four methods or four static fields could be lost, depending
+on the order they were declared in. A method is now visited again whenever a summary or field it read
+has changed. The visits to one method end when they have cost a fixed amount of work, and
+`Diagnostics` then has a line that ends in `flows through them may be missing`. The source pass now
+also follows a parameter that one constructor hands to another, but not always where one of the two
+is a primary constructor.
+
+Flows through a parameter that its own method assigns are found in more shapes. The source pass
+follows a swap by tuple assignment, `??=`, a value that goes through a field and back, a value
+assigned later in a loop, one that a call writes into a local by `out`, and one that a call moves from
+one `ref` argument to another. The assembly pass follows a local or parameter that a method passes on by
+`ref`, and a value that it stores in a field and reads back. It still does not follow a field or
+an array element that is itself passed by `ref`.
+
+The method summaries of the source pass follow a value into a `StringBuilder`, a collection or an
+array and out of it again, as in `made.Append(text); text = made.ToString();`, also when the
+container is a field of the method's own object or one that the caller passed. In the method that
+reads the input, a container that takes several values through calls such as `Append` or `Add` keeps
+them all, where at most the last one counted.
+
+In the method that reads the input, the source pass took the last assignment to a variable, whatever
+branch it was in. It now follows each path, so `if (text == "") text = "ls";` keeps the flow, and so
+does a value that moves through locals from one round of a loop to the next. A flow is gone when the
+source and the sink are in branches that exclude each other. `text += "x"` no longer ends a flow, an
+`out` argument ends it unless the callee writes a source or a tainted argument to it, and a property
+accessor that uses another accessor passes the value on. A variable that has different sources on
+different paths gives a slice for each. Where many paths meet, the graph has a `DataFlowNode` of the
+new kind `Join`, with edges of the same kind.
+
+An application with deep call chains reports more flows than before. Most of the new ones in packages
+stay inside dependency code, with `Scope: dependency` and severity `low`.
 
 ## The call graph lists the calls the compiler adds (issue #176, behavioral)
 
@@ -348,6 +435,22 @@ plus the diagnostics additions.
   where the stream is written out: `File.WriteAllBytes(path, buffer.ToArray())`, a
   further copy to a file, or `MemoryStream.WriteTo`, which is a file sink like
   `Stream.CopyTo`.
+- A field or property that a method assigns from a source is a source where other methods read that
+  member. The source pass went by its name alone, so `FileName` in one class made every `FileName` a
+  source. It now goes by the type that declares the member, and for a member of an interface by the
+  name, since any type may implement it. A member that only shares the name of such a member still
+  counts when a source comes into it on another object: in an assignment such as
+  `session.User = Console.ReadLine()`, through a constructor or a helper that stores its parameter
+  there, through an `out` or `ref` argument of a method in the tree, or as an entry of the collection
+  that the member holds. It also counts when its own type copies it from another object, as in
+  `User = login.User`. A source that comes in through a reference of an interface type can be missed
+  where the member is read through the class.
+- A field that a method of the tree fills from a source through an `out` or `ref` argument is also a
+  source for the other methods of its type in the source pass, as in `Read(out _name)` before another
+  method runs `Process.Start(_name)`.
+- `Request.Form`, `Request.Cookies` and `Request.Params` of classic ASP.NET are `http` sources where
+  `System.Web` binds. The patterns that name them match no member of `System.Web`, so these three
+  started no flow there, where `Request.QueryString` and, in C#, `Request["name"]` did.
 - A `nameof` operand is no source and carries no taint, and the names inside `nameof` match no
   source `Code` pattern. A Visual Basic extension method that is called on its receiver hands its
   callers the same flows as one called by its full name. `dataflows` no longer ends with an `ArgumentNullException` on the
@@ -444,6 +547,17 @@ plus the diagnostics additions.
 
 ### Dependency flows
 
+- `PackageReachability` in `dataflows` and `agent-context` has `Medium` confidence for a package whose
+  flows all lie in dependency code when calls from application code lead to a method with such a flow,
+  directly or through another package. It was `Low`, as for a package that nothing uses. The slices
+  keep `Scope: dependency` and severity `low`.
+- A controller of a package is an entry point when the application serves it: the application's
+  assembly carries the SDK's `ApplicationPartAttribute` for the package and calls `MapControllers`,
+  `MapControllerRoute`, `UseMvc` or a similar method. Flows from its parameters then have no
+  `Scope`, keep their severity and get exploit chains. Razor pages and minimal APIs of a package, and
+  parts that code adds with `AddApplicationPart`, are not covered.
+- An assembly that a project references by path (`HintPath`) and that the tree does not build is a
+  dependency, and so is the copy in `bin/`. `methods` no longer lists its members and calls.
 - `--dependency-flows reachable` starts its walk from what the source pass saw in
   addition to application assemblies: the members the C# and Visual Basic sources call
   or read, with the implementations those calls dispatch to, the base constructors of

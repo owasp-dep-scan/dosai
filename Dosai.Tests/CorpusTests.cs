@@ -214,15 +214,14 @@ public class CorpusTests
         var packageSliceIds = packageSlices.Select(slice => slice.Id).ToHashSet(StringComparer.Ordinal);
         Assert.All(result.WeaknessCandidates.Where(weakness => weakness.SliceId is { } id && packageSliceIds.Contains(id)), weakness => Assert.Equal(TransparencyBuilder.DependencyScope, weakness.Scope));
         Assert.All(result.DangerousApiReachability.Where(api => api.NodeIds.All(id => TransparencyBuilder.IsDependencyNode(nodes[id]))), api => Assert.Equal("Low", api.Confidence));
-        // MimeKit is reached by the repro's own `args` flow (MailboxAddress.Parse), so its
-        // reachability is the application's. MailKit's SmtpClient calls were never a pattern sink,
-        // and the copy sinks that carried its old High confidence were in-memory copies (issue
-        // #163), so it ships as Low, as does BouncyCastle, which only appears in flows confined to
-        // the packages.
+        // The repro's `args` is the address a message is sent to: it passes through MimeKit
+        // (MailboxAddress.Parse) and MailKit's SmtpClient puts it into its RCPT TO command, so the
+        // application's value reaches both. BouncyCastle's flows stay inside the packages, and the
+        // repro's calls lead to them, so it is Medium.
         foreach (var name in new[] { "BouncyCastle.Cryptography", "MailKit", "MimeKit" })
         {
             var package = Assert.Single(result.PackageReachability, package => package.Purl.StartsWith($"pkg:nuget/{name}@", StringComparison.Ordinal));
-            Assert.Equal(name == "MimeKit" ? "High" : "Low", package.Confidence);
+            Assert.Equal(name == "BouncyCastle.Cryptography" ? "Medium" : "High", package.Confidence);
         }
 
         // The generic `stelem` drift sent every typed-array loop into the state budget
@@ -853,6 +852,24 @@ public class CorpusTests
         Assert.Equal(Greet(Path.Combine(path, "Lib")), Greet(path));
     }
 
+    // Issue #127's repro: each project binds against the base framework of its own target, so
+    // TimeSpan.FromSeconds(5) is the long overload of .NET 10 and the double one of .NET Framework.
+    [SkippableTheory]
+    [InlineData("plain", "System.Runtime, Version=10.0.0.0", "System.TimeSpan.FromSeconds(long)")]
+    [InlineData("detected", "System.Runtime, Version=10.0.0.0", "System.TimeSpan.FromSeconds(long)")]
+    [InlineData("legacy", "mscorlib, Version=4.0.0.0", "System.TimeSpan.FromSeconds(double)")]
+    public void Corpus_Issue127Tfm_CallsBindAgainstTheFrameworkOfTheTarget(string project, string assembly, string method)
+    {
+        var path = CorpusLocation.PathOrSkip($"issue127-tfm/{project}");
+
+        var slice = JsonSerializer.Deserialize<MethodsSlice>(Depscan.Dosai.GetMethods(path), JsonOptions)!;
+
+        var call = Assert.Single(slice.MethodCalls!, call =>
+            call.FileName == "Probe.cs" && call.CalledMethod?.Contains("FromSeconds", StringComparison.Ordinal) == true);
+        Assert.Equal(method, call.CalledMethod);
+        Assert.StartsWith(assembly, call.Assembly, StringComparison.Ordinal);
+    }
+
     // Issue #106: crypto takes the methods and data-flow reports written for the same tree
     // instead of analysing it again; what it reports does not change.
     [SkippableFact]
@@ -1028,5 +1045,31 @@ public class CorpusTests
             {
             }
         }
+    }
+
+    // The review of pull request #198: main wrote 1.3 GB for this program and the pull request 5.9 GB.
+    [SkippableFact]
+    public void Corpus_ClosedXml_ReportStaysSmall()
+    {
+        var result = DataFlowAnalyzer.Analyze(
+            CorpusLocation.PathOrSkip("pr198-closedxml/Teapot/bin/Release/net10.0"));
+
+        Assert.NotEmpty(result.Slices);
+        Assert.InRange(result.Edges.Count, result.Nodes.Count / 2, 8 * result.Nodes.Count);
+        Assert.All(result.Slices, slice => Assert.True(slice.EdgeIds.Count <= 10 * slice.NodeIds.Count,
+            $"{slice.Id} has {slice.EdgeIds.Count} edges between {slice.NodeIds.Count} nodes."));
+    }
+
+    // Issue #200.
+    [SkippableTheory]
+    [InlineData("issue200-chains")]
+    [InlineData("issue200-chains/bin/Release/net10.0")]
+    public void Corpus_LongChains_AreFollowedInBothOrders(string path)
+    {
+        var result = DataFlowAnalyzer.Analyze(CorpusLocation.PathOrSkip(path));
+
+        var sinks = result.Slices.Select(slice => slice.SinkId).ToHashSet(StringComparer.Ordinal);
+        var lines = result.Nodes.Where(node => sinks.Contains(node.Id)).Select(node => node.LineNumber).Distinct();
+        Assert.Equal(4, lines.Count());
     }
 }

@@ -46,7 +46,7 @@ public static partial class DataFlowAnalyzer
         return points;
     }
 
-    private sealed class IlWorklist<TState, TTaint>(Func<HashSet<int>> joinPoints)
+    private sealed class IlWorklist<TState, TTaint>(Func<HashSet<int>> joinPoints, Action<int> spend)
         where TState : IFlowState<TState, TTaint>
         where TTaint : class
     {
@@ -154,7 +154,9 @@ public static partial class DataFlowAnalyzer
                 return false;
             }
 
-            _work += _joined is null ? 0 : 1 + state.SlotCount;
+            var work = 1 + state.SlotCount;
+            spend(work);
+            _work += _joined is null ? 0 : work;
             return true;
         }
     }
@@ -425,7 +427,7 @@ public static partial class DataFlowAnalyzer
 
     private sealed partial class AssemblySummaryState
     {
-        public int SlotCount => Stack.Count + Locals.Count + Arguments.Count;
+        public int SlotCount => Stack.Count + Locals.Count + Arguments.Count + StoredFields.Count;
 
         private Slots<AssemblySummaryTaint> LocalSlots => new(Locals, LocalOrigins);
 
@@ -455,6 +457,8 @@ public static partial class DataFlowAnalyzer
             grown |= JoinSlots(LocalSlots, other.LocalSlots, Union);
             grown |= JoinSlots(ArgumentSlots, other.ArgumentSlots, Union);
             grown |= Regions.Join(other.Regions, Union);
+            grown |= JoinSlots(new Slots<AssemblySummaryTaint>(StoredFields, []),
+                new Slots<AssemblySummaryTaint>(other.StoredFields, []), Union);
             var sites = DelegateCtorSites.Count;
             DelegateCtorSites.UnionWith(other.DelegateCtorSites);
             return grown | DelegateCtorSites.Count > sites;

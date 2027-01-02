@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Depscan.CallGraphs;
@@ -517,14 +518,22 @@ public static class TransparencyBuilder
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         // Evidence from dependency code alone (a package's own IL, issue #78) shows what the
         // package does internally, not that the application reaches it: a package with no node,
-        // edge or slice outside dependency code is reported at Low confidence.
+        // edge or slice outside dependency code is reported at Low confidence, or at Medium when
+        // the application's calls lead to the package method that holds the evidence.
         foreach (var node in result.Nodes) Add(node.Purl, "DataFlowNode", !IsDependencyNode(node), node.Id, category: node.Category, evidenceKinds: node.Evidence.Select(evidence => evidence.Kind), sourceLocation: SourceLocationFromDataFlowNode(node, "DataFlowNode"));
+        var passedByNode = PassedCodeByNode(result);
         foreach (var edge in result.Edges)
         {
             var sourceLocation = SourceLocationFromDataFlowEdge(edge, "DataFlowEdge");
-            var fromApplication = !IsDependencyEndpoint(edge.SourceId) || !IsDependencyEndpoint(edge.TargetId);
+            var toApplication = !IsDependencyEndpoint(edge.TargetId);
+            var passed = passedByNode.GetValueOrDefault(edge.SourceId);
+            var fromApplication = passed?.HasApplicationCode != false || toApplication;
             Add(edge.SourcePurl, "DataFlowEdge", fromApplication, edge.SourceId, edge.Id, sourceLocation: sourceLocation);
             Add(edge.TargetPurl, "DataFlowEdge", fromApplication, edge.TargetId, edge.Id, sourceLocation: sourceLocation);
+            foreach (var purl in passed?.Purls ?? [])
+            {
+                Add(purl, "DataFlowEdge", toApplication, sourceLocation: sourceLocation);
+            }
         }
         foreach (var slice in result.Slices)
         {
@@ -534,7 +543,7 @@ public static class TransparencyBuilder
             }
         }
         var confinedToDependencies = byPurl.Values.Where(accumulator => !accumulator.HasApplicationEvidence).Select(accumulator => accumulator.Facts.Purl).ToHashSet(StringComparer.Ordinal);
-        FinalizeConfidence(byPurl.Values.Select(accumulator => accumulator.Facts), confinedToDependencies);
+        FinalizeConfidence(byPurl.Values.Select(accumulator => accumulator.Facts), confinedToDependencies, result.PackagesReachedThroughPackages);
         return byPurl.Values.Select(accumulator => accumulator.Facts).OrderBy(p => p.Purl, StringComparer.Ordinal).ToList();
 
         bool IsDependencyEndpoint(string nodeId) => nodesById.TryGetValue(nodeId, out var node) && IsDependencyNode(node);
@@ -550,6 +559,41 @@ public static class TransparencyBuilder
             reachability.Remember(nodeId, edgeId, sliceId, category, evidenceKinds, confidence, sourceLocation, sourceLocations);
             if (fromApplication) reachability.HasApplicationEvidence = true;
         }
+    }
+
+    /// <summary>The packages a value has passed at a node, and whether it has passed the application.</summary>
+    private sealed record PassedCode(ImmutableHashSet<string> Purls, bool HasApplicationCode);
+
+    /// <summary>
+    ///     What a value has passed at each node. An edge leads from the last steps of a value only, so the steps
+    ///     before them are found by following the edges.
+    /// </summary>
+    private static Dictionary<string, PassedCode> PassedCodeByNode(DataFlowResult result)
+    {
+        var passedByNode = new Dictionary<string, PassedCode>(StringComparer.Ordinal);
+        foreach (var node in result.Nodes)
+        {
+            ImmutableHashSet<string> purls = string.IsNullOrWhiteSpace(node.Purl) ? [] : [node.Purl];
+            passedByNode.TryAdd(node.Id, new PassedCode(purls, !IsDependencyNode(node)));
+        }
+
+        var targets = result.Edges.ToLookup(edge => edge.SourceId, edge => edge.TargetId, StringComparer.Ordinal);
+        var waiting = new Queue<string>(passedByNode.Keys);
+        while (waiting.TryDequeue(out var nodeId))
+        {
+            var passed = passedByNode[nodeId];
+            foreach (var targetId in targets[nodeId])
+            {
+                if (!passedByNode.TryGetValue(targetId, out var known)) continue;
+                var purls = known.Purls.Union(passed.Purls);
+                var hasApplicationCode = known.HasApplicationCode || passed.HasApplicationCode;
+                if (purls.Count == known.Purls.Count && hasApplicationCode == known.HasApplicationCode) continue;
+                passedByNode[targetId] = new PassedCode(purls, hasApplicationCode);
+                waiting.Enqueue(targetId);
+            }
+        }
+
+        return passedByNode;
     }
 
     /// <summary>The <see cref="DataFlowSlice.Scope" /> and <see cref="WeaknessCandidate.Scope" /> of a flow confined to dependency code.</summary>
@@ -783,11 +827,16 @@ public static class TransparencyBuilder
         foreach (var evidenceKind in edge.Evidence.Select(evidence => evidence.Kind)) yield return evidenceKind;
     }
 
-    private static void FinalizeConfidence(IEnumerable<PackageReachability> reachabilityFacts, IReadOnlySet<string>? confinedToDependencies = null)
+    private static void FinalizeConfidence(IEnumerable<PackageReachability> reachabilityFacts, IReadOnlySet<string>? confinedToDependencies = null, IReadOnlySet<string>? reachedThroughPackages = null)
     {
         foreach (var reachability in reachabilityFacts)
         {
-            if (confinedToDependencies?.Contains(reachability.Purl) == true)
+            if (confinedToDependencies?.Contains(reachability.Purl) == true && reachedThroughPackages?.Contains(reachability.Purl) == true)
+            {
+                reachability.Confidence = "Medium";
+                AddConfidenceReason(reachability, "Application code reaches a method with this evidence through calls into a package, although no data flow of the application does.");
+            }
+            else if (confinedToDependencies?.Contains(reachability.Purl) == true)
             {
                 reachability.Confidence = "Low";
                 AddConfidenceReason(reachability, "All evidence lies inside dependency code: no application node, edge or slice reaches this package in the data-flow graph.");

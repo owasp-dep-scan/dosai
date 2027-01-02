@@ -17,8 +17,9 @@ namespace Depscan.Assemblies;
 ///         <c>&lt;Reference&gt;</c> copies, tools a package drops in a subdirectory - is a dependency.
 ///         Without a <c>*.deps.json</c> (.NET Framework output, loose copies) an assembly is a
 ///         dependency only when the tree's restore metadata names a package that ships it, by whole
-///         name, or when it sits in a package repository folder (issue #160), which names its
-///         package and version whatever the restore tables say. An assembly the tree builds from
+///         name, when a project of the tree references the file by path, or when it sits in a package
+///         repository folder (issue #160), which names its package and version whatever the restore
+///         tables say. An assembly the tree builds from
 ///         source is always the application's, and so is every assembly when the scan targets a
 ///         single file: the caller asked about that file. The package-folder rule stops at the
 ///         scan root the same way: a folder that is the root or sits above it is the package the
@@ -171,7 +172,25 @@ internal sealed class DependencyAssemblies
             return output.IsProjectAssembly(fullPath) ? AssemblyEvidence.Application : AssemblyEvidence.Dependency;
         }
 
-        return !askedAboutThesePackages && _resolver.Value.ResolvePackagedAssembly(fullPath) is not null ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
+        if (!askedAboutThesePackages && _resolver.Value.ResolvePackagedAssembly(fullPath) is not null)
+        {
+            return AssemblyEvidence.Dependency;
+        }
+
+        return IsReferencedByPath(fullPath) ? AssemblyEvidence.Dependency : AssemblyEvidence.Unknown;
+    }
+
+    /// <summary>
+    ///     Whether a project of the tree references this file by path (a <c>HintPath</c>), or the
+    ///     file is the copy a build put into its <c>bin</c> directory. The caller has already ruled
+    ///     out that the tree builds the assembly.
+    /// </summary>
+    private bool IsReferencedByPath(string fullPath)
+    {
+        var referenced = PackageUrlResolver.ReferencedAssemblyFiles(_root);
+        return referenced.Contains(fullPath) ||
+            (MsBuildImports.IsUnderBuildDirectory(_root!, fullPath) &&
+                referenced.Any(file => string.Equals(Path.GetFileName(file), Path.GetFileName(fullPath), StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>
